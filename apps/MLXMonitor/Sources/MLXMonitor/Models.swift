@@ -5,6 +5,52 @@ enum DisplayDensity: String, CaseIterable {
     case detailed
 }
 
+enum QuerySnippetFormat: String, CaseIterable, Identifiable {
+    case curl
+    case python
+    case url
+    case claude
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .curl: return "curl"
+        case .python: return "Python"
+        case .url: return "URL"
+        case .claude: return "Claude"
+        }
+    }
+
+    func snippet(port: Int, model: String) -> String {
+        let safeModel = model.replacingOccurrences(of: "\"", with: "\\\"")
+        let portStr = String(port)
+        switch self {
+        case .curl:
+            return """
+            curl http://127.0.0.1:\(portStr)/v1/chat/completions \\
+              -H 'Content-Type: application/json' \\
+              -d '{"model":"\(safeModel)","messages":[{"role":"user","content":"Hi"}],"stream":true}'
+            """
+        case .python:
+            return """
+            from openai import OpenAI
+            c = OpenAI(base_url="http://127.0.0.1:\(portStr)/v1", api_key="local")
+            for ch in c.chat.completions.create(
+                model="\(safeModel)",
+                messages=[{"role": "user", "content": "Hi"}],
+                stream=True,
+            ):
+                print(ch.choices[0].delta.content or "", end="", flush=True)
+            """
+        case .url:
+            return "http://127.0.0.1:\(portStr)/v1"
+        case .claude:
+            return "ANTHROPIC_BASE_URL=http://127.0.0.1:\(portStr) claude"
+        }
+    }
+}
+
 enum InstanceState: Equatable {
     case booting
     case loading

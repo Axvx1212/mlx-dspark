@@ -9,6 +9,7 @@ struct PopoverView: View {
     var onContentSizeChange: ((CGSize) -> Void)? = nil
 
     @State private var expandedPorts: Set<Int> = []
+    @State private var snippetPort: Int? = nil
     @State private var gpuChartMode: GPUChartMode = .utilization
     @Namespace private var glassNamespace
 
@@ -38,6 +39,13 @@ struct PopoverView: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: store.instances.count)
         .animation(.spring(response: 0.26, dampingFraction: 0.86), value: store.displayDensity)
         .animation(.spring(response: 0.26, dampingFraction: 0.86), value: expandedPorts)
+        .animation(.spring(response: 0.26, dampingFraction: 0.86), value: snippetPort)
+        .animation(.spring(response: 0.22, dampingFraction: 0.86), value: store.snippetFormat)
+        .onChange(of: store.isPopoverOpen) { _, open in
+            if !open {
+                snippetPort = nil
+            }
+        }
         .onGeometryChange(for: CGSize.self) { proxy in
             proxy.size
         } action: { newSize in
@@ -159,8 +167,8 @@ struct PopoverView: View {
 
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                // Row 1: Dot + Model Name + Right Metric
-                HStack(spacing: 7) {
+                // Row 1: Dot + Model Name + Port + Right Metric
+                HStack(spacing: 6) {
                     QuietStatusDot(
                         color: dotColor(inst.state),
                         size: 6,
@@ -170,6 +178,11 @@ struct PopoverView: View {
                     Text(inst.modelName)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Text(":\(String(inst.port))")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.tertiary)
                         .lineLimit(1)
 
                     Spacer(minLength: 6)
@@ -193,7 +206,7 @@ struct PopoverView: View {
 
                     if inst.state == .generating {
                         if inst.effectiveMemoryBytes > 0 {
-                            Text(ByteFormatter.gbCompact(inst.effectiveMemoryBytes))
+                            Text(ByteFormatter.gbTenth(inst.effectiveMemoryBytes))
                                 .font(.system(size: 10, design: .monospaced).monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
@@ -230,6 +243,12 @@ struct PopoverView: View {
             .padding(.horizontal, 13)
             .padding(.vertical, 11)
 
+            // Inline Query Example Drawer (opens when Copy is clicked)
+            if snippetPort == inst.port && inst.state != .stopped {
+                hairline
+                querySnippetDrawer(inst)
+            }
+
             // Detailed 2×2 Spec Grid (Hairline Separated, Zero Nested Boxes)
             if showGrid {
                 hairline
@@ -257,9 +276,10 @@ struct PopoverView: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
 
-                    Text(":\(String(inst.port))")
+                    Text(":\(String(inst.port)) · \(inst.isPrimary ? "main" : "parallel")")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.tertiary)
+                        .lineLimit(1)
 
                     Spacer(minLength: 4)
 
@@ -310,6 +330,11 @@ struct PopoverView: View {
             }
             .padding(.horizontal, 13)
             .padding(.vertical, 9)
+
+            if snippetPort == inst.port && inst.state != .stopped {
+                hairline
+                querySnippetDrawer(inst)
+            }
 
             if isExpanded && inst.state != .stopped {
                 hairline
@@ -394,6 +419,62 @@ struct PopoverView: View {
             }
             .padding(.top, 7)
         }
+    }
+
+    // MARK: - Inline Query Snippet Drawer
+
+    private func querySnippetDrawer(_ inst: ModelInstanceSnapshot) -> some View {
+        let snippet = store.snippetFormat.snippet(port: inst.port, model: inst.modelName)
+        let isCopied = (store.copiedPort == inst.port)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                ForEach(QuerySnippetFormat.allCases) { fmt in
+                    let active = (store.snippetFormat == fmt)
+                    Button {
+                        store.copyQuerySnippet(port: inst.port, model: inst.modelName, format: fmt)
+                    } label: {
+                        Text(fmt.label)
+                            .font(.system(size: 9.5, weight: active ? .semibold : .regular, design: .monospaced))
+                            .foregroundStyle(active ? .primary : .tertiary)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2.5)
+                            .background(
+                                active ? Color.primary.opacity(0.12) : Color.clear,
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer(minLength: 4)
+
+                if isCopied {
+                    Text("Copied")
+                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Color(red: 0.22, green: 0.82, blue: 0.54))
+                }
+
+                BorderlessIconButton(systemName: "xmark", help: "Close snippet") {
+                    snippetPort = nil
+                }
+            }
+
+            Text(snippet)
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(.primary.opacity(0.84))
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    store.copyQuerySnippet(port: inst.port, model: inst.modelName)
+                }
+                .help("Click to copy snippet again")
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 8.5)
+        .background(Color.black.opacity(0.10))
     }
 
     // MARK: - Clean 2×2 Engine Spec Grid (Detailed / Click-to-Inspect)
@@ -537,6 +618,22 @@ struct PopoverView: View {
                         )
                     }
                 }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Label("Fans", systemImage: "fanblades")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Spacer()
+                        Text(store.fanStatus)
+                            .font(.system(size: 10))
+                    }
+                    if !store.fanDetail.isEmpty {
+                        Text(store.fanDetail)
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .help("MLX Spark requests 60% fan speed when two or more model instances are ready.")
 
                 // Unified Memory Section
                 VStack(alignment: .leading, spacing: 5) {
@@ -722,38 +819,38 @@ struct PopoverView: View {
     }
 
     private func singleMetaLine(_ inst: ModelInstanceSnapshot) -> String {
-        if inst.state == .stopped { return ":\(String(inst.port)) · offline" }
-        var parts = [":\(String(inst.port))"]
+        if inst.state == .stopped { return "offline" }
         if inst.state == .generating {
             let streams = max(1, max(inst.activeRequests, inst.activeStreamIds))
-            parts.append("\(streams) stream\(streams == 1 ? "" : "s")")
+            var parts = ["\(streams) stream\(streams == 1 ? "" : "s")"]
+            if let m = inst.mode { parts.insert(m, at: 0) }
             if inst.liveAcceptLen > 0.1 {
                 parts.append(String(format: "%.1f tok/rd", inst.liveAcceptLen))
             }
             return parts.joined(separator: " · ")
         }
+        var parts: [String] = []
         if let m = inst.mode { parts.append(m) }
         if let p = inst.turboPrecision { parts.append(p) }
         if inst.effectiveMemoryBytes > 0 {
-            parts.append(ByteFormatter.gbCompact(inst.effectiveMemoryBytes))
+            parts.append(ByteFormatter.gbTenth(inst.effectiveMemoryBytes))
         }
-        return parts.joined(separator: " · ")
+        return parts.isEmpty ? "mlx-dspark" : parts.joined(separator: " · ")
     }
 
     private func multiMetaLine(_ inst: ModelInstanceSnapshot) -> String {
         if inst.state == .stopped { return "offline" }
         var parts: [String] = []
-        if inst.isPrimary { parts.append("main") }
+        if let m = inst.mode { parts.append(m) }
         if inst.state == .generating && inst.liveAcceptLen > 0.1 {
             parts.append(String(format: "%.1f tok/rd", inst.liveAcceptLen))
-        } else {
-            if let m = inst.mode { parts.append(m) }
-            if let p = inst.turboPrecision { parts.append(p) }
+        } else if let p = inst.turboPrecision {
+            parts.append(p)
         }
         if inst.effectiveMemoryBytes > 0 {
-            parts.append(ByteFormatter.gbShort(inst.effectiveMemoryBytes))
+            parts.append(ByteFormatter.gbTenth(inst.effectiveMemoryBytes))
         }
-        return parts.joined(separator: " · ")
+        return parts.isEmpty ? "mlx-dspark" : parts.joined(separator: " · ")
     }
 
     private func loadingCaption(_ inst: ModelInstanceSnapshot) -> String {
@@ -852,10 +949,11 @@ struct PopoverView: View {
                 if !inst.state.isLoadingLike {
                     BorderlessIconButton(
                         systemName: store.copiedPort == inst.port ? "checkmark" : "doc.on.doc",
-                        tint: store.copiedPort == inst.port ? .green : nil,
-                        help: "Copy base URL (http://127.0.0.1:\(String(inst.port))/v1)"
+                        tint: store.copiedPort == inst.port ? .green : (snippetPort == inst.port ? .primary : nil),
+                        help: "Copy runnable \(store.snippetFormat.label) query for :\(String(inst.port)) and show examples"
                     ) {
-                        store.copyBaseURL(port: inst.port)
+                        store.copyQuerySnippet(port: inst.port, model: inst.modelName)
+                        snippetPort = inst.port
                     }
                 }
 

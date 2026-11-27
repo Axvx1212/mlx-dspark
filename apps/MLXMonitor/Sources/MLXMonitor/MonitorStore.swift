@@ -11,11 +11,20 @@ final class MonitorStore: ObservableObject {
     nonisolated static let baseDataDir = "\(NSHomeDirectory())/.local/share/inkling-mlx"
 
     @Published var instances: [ModelInstanceSnapshot] = []
+    @Published private(set) var fanStatus = "Checking fan control"
+    @Published private(set) var fanDetail = ""
+    private var lastFanCheck = Date.distantPast
+
     @Published var hardware: HardwareSnapshot = HardwareSnapshot()
     @Published var displayDensity: DisplayDensity {
         didSet {
             UserDefaults.standard.set(displayDensity.rawValue, forKey: "mlxMonitor.displayDensity")
             onStatusBarNeedsResize?()
+        }
+    }
+    @Published var snippetFormat: QuerySnippetFormat {
+        didSet {
+            UserDefaults.standard.set(snippetFormat.rawValue, forKey: "mlxMonitor.snippetFormat")
         }
     }
     @Published var statusBanner: String?
@@ -47,6 +56,8 @@ final class MonitorStore: ObservableObject {
     init() {
         let saved = UserDefaults.standard.string(forKey: "mlxMonitor.displayDensity")
         self.displayDensity = saved.flatMap(DisplayDensity.init(rawValue:)) ?? .compact
+        let savedFmt = UserDefaults.standard.string(forKey: "mlxMonitor.snippetFormat")
+        self.snippetFormat = savedFmt.flatMap(QuerySnippetFormat.init(rawValue:)) ?? .curl
     }
 
     func start() {
@@ -189,11 +200,37 @@ final class MonitorStore: ObservableObject {
 
         self.hardware = hwSnap
         self.instances = polled
+        if isPopoverOpen { await refreshFanStatus() }
 
         let sig = computeStatusBarSignature()
         if sig != lastBarLayoutSignature {
             lastBarLayoutSignature = sig
             onStatusBarNeedsResize?()
+        }
+    }
+
+    private func refreshFanStatus() async {
+        guard Date().timeIntervalSince(lastFanCheck) >= 2 else { return }
+        lastFanCheck = Date()
+        struct RouterHealth: Decodable {
+            struct Cooling: Decodable {
+                let label: String
+                let rpm: [Int]?
+                let detail: String?
+            }
+            let fan_control: Cooling
+        }
+        let url = URL(string: "http://127.0.0.1:18128/health")!
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1.5)
+        do {
+            let (data, _) = try await URLSession.shared.data(for: request)
+            let cooling = try JSONDecoder().decode(RouterHealth.self, from: data).fan_control
+            fanStatus = cooling.label
+            fanDetail = cooling.rpm.map { $0.map(String.init).joined(separator: " / ") + " RPM" }
+                ?? cooling.detail ?? ""
+        } catch {
+            fanStatus = "Router status unavailable"
+            fanDetail = ""
         }
     }
 
@@ -339,13 +376,17 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    func copyBaseURL(port: Int) {
-        let urlString = "http://127.0.0.1:\(port)/v1"
+    func copyQuerySnippet(port: Int, model: String, format: QuerySnippetFormat? = nil) {
+        let fmt = format ?? snippetFormat
+        if let format {
+            snippetFormat = format
+        }
+        let text = fmt.snippet(port: port, model: model)
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(urlString, forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
         copiedPort = port
         Task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
             if self.copiedPort == port {
                 self.copiedPort = nil
             }
