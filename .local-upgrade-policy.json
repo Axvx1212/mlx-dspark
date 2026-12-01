@@ -54,7 +54,12 @@
       "on_progress=None"
     ],
     "src/mlx_dspark/generate.py": [
-      "from .tree_sampling import SAMPLED_TREE_ENABLED, device_sampled_tree, verify_sampled_tree_sparse_gpu",
+      "from .tree_sampling import (",
+      "SAMPLED_TREE_ENABLED,",
+      "device_sampled_tree,",
+      "device_tree_dcut,",
+      "verify_sampled_tree_sparse_gpu,",
+      "walk_masked,",
       "sampled_tree_on =",
       "verify_sampled_tree_sparse_gpu("
     ],

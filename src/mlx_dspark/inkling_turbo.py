@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import sys
 import types
+from contextlib import contextmanager
 from functools import lru_cache
 
 import mlx.core as mx
@@ -27,6 +28,19 @@ from . import inkling_kernels as K
 
 _TURBO_TAG = "_mlx_dspark_turbo_installed"
 _TURBO_PREC = "_mlx_dspark_turbo_precision"
+_ACTIVE_ROW_MASK: mx.array | None = None
+
+
+@contextmanager
+def row_mask_scope(mask: mx.array | None):
+    """Scope a GPU `[rows]` uint8 active-row mask for MegaMoESConvOp (zero host sync)."""
+    global _ACTIVE_ROW_MASK
+    prev = _ACTIVE_ROW_MASK
+    _ACTIVE_ROW_MASK = mask
+    try:
+        yield
+    finally:
+        _ACTIVE_ROW_MASK = prev
 
 
 def turbo_enabled() -> bool:
@@ -505,6 +519,330 @@ def fused_attn_ctrl_norm_3(layer, mixed: mx.array, messages: mx.array):
     return out3[0], out3[1], out3[2]
 
 
+# ==================================== 3b. Fused MLP Controller + RMSNormCast & Res + RMSNormCast
+
+def _mlp_ctrl_blend_norm_source(hidden: int, rank: int, norm_eps: float) -> str:
+    return f"""
+    constexpr int NR = {_NR};
+    constexpr int H = {hidden};
+    constexpr int RANK = {rank};
+    const uint lid = thread_position_in_threadgroup.x;
+    const uint lane = thread_index_in_simdgroup;
+    const uint sg = simdgroup_index_in_threadgroup;
+    const int h0 = int(lid) * NR;
+    threadgroup float tg_hid[RANK];
+    threadgroup float tg_sq[32];
+    threadgroup float tg_inv[1];
+    const uint row = threadgroup_position_in_grid.x;
+    const float4 xv = *(const device packed_float4*)(
+        x + size_t(row) * x_strides[x_ndim - 2] + h0);
+    const float4 mv = *(const device packed_float4*)(
+        message + size_t(row) * message_strides[message_ndim - 2] + h0);
+    const device float* hr = hid + size_t(row) * RANK;
+    const device uint16_t* fbase = (const device uint16_t*)forget;
+    const device uint16_t* gbase = (const device uint16_t*)gain;
+    device bfloat16_t* obase = out + size_t(row) * H;
+    if (lid < uint(RANK)) tg_hid[lid] = hr[lid];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float ov[NR];
+    float acc = 0;
+    for (int j = 0; j < NR; ++j) {{
+        const int h = h0 + j;
+        const device packed_ushort4* fp = (const device packed_ushort4*)(fbase + size_t(h) * RANK);
+        const device packed_ushort4* gp = (const device packed_ushort4*)(gbase + size_t(h) * RANK);
+        float4 fa = 0, ga = 0;
+        for (int r = 0; r < RANK / 4; ++r) {{
+            const float4 hv = float4(tg_hid[4 * r], tg_hid[4 * r + 1], tg_hid[4 * r + 2], tg_hid[4 * r + 3]);
+            fa += hv * as_type<float4>(uint4(fp[r]) << 16);
+            ga += hv * as_type<float4>(uint4(gp[r]) << 16);
+        }}
+        const float fo = metal::precise::tanh((fa.x + fa.y) + (fa.z + fa.w));
+        const float gg = metal::precise::tanh((ga.x + ga.y) + (ga.z + ga.w));
+        const float keep = 1.0f - fo;
+        const float a = keep * xv[j];
+        const float b = gg * mv[j];
+        const float v = a + b;
+        ov[j] = v;
+        acc += v * v;
+    }}
+    acc = simd_sum(acc);
+    if (sg == 0) tg_sq[lane] = 0;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lane == 0) tg_sq[sg] = acc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg == 0) {{
+        acc = simd_sum(tg_sq[lane]);
+        if (lane == 0) tg_inv[0] = metal::precise::rsqrt(acc / float(H) + {norm_eps!r}f);
+    }}
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float inv = tg_inv[0];
+    for (int j = 0; j < NR; ++j) {{
+        obase[h0 + j] = bfloat16_t(float(nweight[h0 + j]) * (ov[j] * inv));
+    }}
+"""
+
+
+@lru_cache(maxsize=16)
+def _mlp_ctrl_blend_norm_kernel(hidden: int, rank: int, norm_eps: float):
+    return mx.fast.metal_kernel(
+        name=f"inkling_turbo_mlp_ctrl_blend_norm_{hidden}_{rank}",
+        input_names=["x", "message", "hid", "forget", "gain", "nweight"],
+        output_names=["out"],
+        ensure_row_contiguous=False,
+        compile_options={"math_mode": "safe"},
+        source=_mlp_ctrl_blend_norm_source(hidden, rank, norm_eps),
+    )
+
+
+def fused_mlp_ctrl_norm(ctrl, norm, x: mx.array, message: mx.array) -> mx.array:
+    rows, hidden = int(x.shape[-2]), int(x.shape[-1])
+    rank = int(ctrl.down_weight.shape[0])
+    group = hidden // _NR
+    code, _ = F._ctrl_kernels(hidden, rank, float(ctrl.eps))
+    hid = code(
+        inputs=[x, message, ctrl.down_weight],
+        grid=(rows * (rank // _CODE_GROUP) * group, 1, 1),
+        threadgroup=(group, 1, 1),
+        output_shapes=[(rows, rank)],
+        output_dtypes=[mx.float32],
+    )[0]
+    return _mlp_ctrl_blend_norm_kernel(hidden, rank, float(norm.eps))(
+        inputs=[x, message, hid, ctrl.forget_weight, ctrl.gain_weight, norm.weight],
+        grid=(rows * group, 1, 1),
+        threadgroup=(group, 1, 1),
+        output_shapes=[(1, rows, hidden)],
+        output_dtypes=[mx.bfloat16],
+    )[0]
+
+
+def _res_norm_cast_source(n: int, hidden: int, norm_eps: float) -> str:
+    load = "\n".join(
+        f"    for (int j = 0; j < NR; ++j) xs[{i}][j] = float(s{i}[base + j]);"
+        for i in range(n)
+    )
+    return f"""
+    constexpr int NR = {_NR};
+    constexpr int N = {n};
+    constexpr int H = {hidden};
+    const uint lid = thread_position_in_threadgroup.x;
+    const uint lane = thread_index_in_simdgroup;
+    const uint sg = simdgroup_index_in_threadgroup;
+    const uint row = threadgroup_position_in_grid.x;
+    const size_t base = size_t(row) * H + lid * NR;
+    threadgroup float tg_part[N * 32];
+    threadgroup float tg_norm[N];
+    threadgroup float tg_w[N];
+    threadgroup float tg_sq[32];
+    threadgroup float tg_inv[1];
+    float xs[N][NR];
+{load}
+    float ss[N];
+    for (int i = 0; i < N; ++i) {{
+        float acc = 0;
+        for (int j = 0; j < NR; ++j) acc += xs[i][j] * xs[i][j];
+        ss[i] = simd_sum(acc);
+    }}
+    if (sg == 0) {{
+        for (int i = 0; i < N; ++i) tg_part[i * 32 + lane] = 0;
+    }}
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lane == 0) {{
+        for (int i = 0; i < N; ++i) tg_part[i * 32 + sg] = ss[i];
+    }}
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg == 0) {{
+        for (int i = 0; i < N; ++i) {{
+            float t = simd_sum(tg_part[i * 32 + lane]);
+            if (lane == 0) tg_norm[i] = metal::precise::rsqrt(t / float(H) + 1e-06f);
+        }}
+    }}
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float keys[N][NR];
+    for (int i = 0; i < N; ++i) {{
+        const float inv = tg_norm[i];
+        for (int j = 0; j < NR; ++j) keys[i][j] = xs[i][j] * inv;
+    }}
+    float qv[NR];
+    for (int j = 0; j < NR; ++j) qv[j] = float(query[lid * NR + j]);
+    float d[N];
+    for (int i = 0; i < N; ++i) {{
+        float acc = 0;
+        for (int j = 0; j < NR; ++j) acc += keys[i][j] * qv[j];
+        d[i] = simd_sum(acc);
+    }}
+    if (sg == 0) {{
+        for (int i = 0; i < N; ++i) tg_part[i * 32 + lane] = 0;
+    }}
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lane == 0) {{
+        for (int i = 0; i < N; ++i) tg_part[i * 32 + sg] = d[i];
+    }}
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg == 0) {{
+        float sc[N];
+        for (int i = 0; i < N; ++i) sc[i] = simd_sum(tg_part[i * 32 + lane]) * {hidden ** -0.5!r}f;
+        if (lane == 0) {{
+            float top = sc[0];
+            for (int i = 1; i < N; ++i) top = max(top, sc[i]);
+            float e[N];
+            float z = 0;
+            for (int i = 0; i < N; ++i) {{
+                e[i] = metal::precise::exp(sc[i] - top);
+                z += e[i];
+            }}
+            for (int i = 0; i < N; ++i) tg_w[i] = e[i] / z;
+        }}
+    }}
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float ov[NR];
+    float sq_acc = 0;
+    for (int j = 0; j < NR; ++j) {{
+        float acc = 0;
+        for (int i = 0; i < N; ++i) acc += tg_w[i] * keys[i][j];
+        ov[j] = acc;
+        sq_acc += acc * acc;
+    }}
+    sq_acc = simd_sum(sq_acc);
+    if (sg == 0) tg_sq[lane] = 0;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lane == 0) tg_sq[sg] = sq_acc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg == 0) {{
+        float tot = simd_sum(tg_sq[lane]);
+        if (lane == 0) tg_inv[0] = metal::precise::rsqrt(tot / float(H) + {norm_eps!r}f);
+    }}
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float inv_o = tg_inv[0];
+    for (int j = 0; j < NR; ++j) {{
+        out[base + j] = bfloat16_t(float(nweight[lid * NR + j]) * (ov[j] * inv_o));
+    }}
+"""
+
+
+@lru_cache(maxsize=32)
+def _res_norm_cast_kernel(n: int, hidden: int, norm_eps: float):
+    return mx.fast.metal_kernel(
+        name=f"inkling_turbo_res_norm_cast_{n}_{hidden}",
+        input_names=[f"s{i}" for i in range(n)] + ["query", "nweight"],
+        output_names=["out"],
+        compile_options={"math_mode": "safe"},
+        source=_res_norm_cast_source(n, hidden, norm_eps),
+    )
+
+
+def fused_res_norm_cast(states: list[mx.array], query: mx.array, norm) -> mx.array:
+    _, rows, hidden = states[-1].shape
+    group = hidden // _NR
+    return _res_norm_cast_kernel(len(states), hidden, float(norm.eps))(
+        inputs=[*states, query, norm.weight],
+        grid=(rows * group, 1, 1),
+        threadgroup=(group, 1, 1),
+        output_shapes=[(1, rows, hidden)],
+        output_dtypes=[mx.bfloat16],
+    )[0]
+
+
+def _strided_head_prep_source(nh: int, nkv: int, hd: int, drel: int, thr: float, rel_thr: float, eps: float) -> str:
+    return f"""
+    constexpr int NH = {nh};
+    constexpr int NKV = {nkv};
+    constexpr int HD = {hd};
+    constexpr int DREL = {drel};
+    constexpr int PER = HD / 32;
+    constexpr int SLOTS = 2 * NH + 2 * NKV;
+    const uint lane = thread_index_in_simdgroup;
+    const uint sid = threadgroup_position_in_grid.y;
+    const uint row = sid / SLOTS;
+    const int slot = int(sid % SLOTS);
+    if (slot < NH) {{
+        const size_t off = size_t(slot) * HD + lane * PER;
+        const size_t base = size_t(row) * qraw_strides[1] + off;
+        float xs[PER];
+        float acc = 0;
+        for (int j = 0; j < PER; ++j) {{
+            xs[j] = float(qraw[base + j]) * float(qscale[off + j]);
+            const float sq = xs[j] * xs[j];
+            acc = sq + acc;
+        }}
+        acc = simd_sum(acc);
+        const float f = min({thr!r}f / (metal::precise::sqrt(acc) + 1e-06f), 1.0f);
+        const size_t obase = size_t(row) * (NH * HD) + off;
+        for (int j = 0; j < PER; ++j) qo[obase + j] = bfloat16_t(xs[j] * f);
+    }} else if (slot < NH + NKV) {{
+        const size_t off = size_t(slot - NH) * HD + lane * PER;
+        const size_t base = size_t(row) * kraw_strides[1] + off;
+        float xs[PER];
+        float acc = 0;
+        for (int j = 0; j < PER; ++j) {{
+            xs[j] = float(kraw[base + j]);
+            const float sq = xs[j] * xs[j];
+            acc = sq + acc;
+        }}
+        acc = simd_sum(acc);
+        const float f = min({thr!r}f / (metal::precise::sqrt(acc) + 1e-06f), 1.0f);
+        const size_t obase = size_t(row) * (NKV * HD) + off;
+        for (int j = 0; j < PER; ++j) ko[obase + j] = bfloat16_t(xs[j] * f);
+    }} else if (slot < NH + 2 * NKV) {{
+        const size_t off = size_t(slot - NH - NKV) * HD + lane * PER;
+        const size_t base = size_t(row) * vraw_strides[1] + off;
+        float xs[PER];
+        float acc = 0;
+        for (int j = 0; j < PER; ++j) {{
+            xs[j] = float(vraw[base + j]);
+            acc += xs[j] * xs[j];
+        }}
+        acc = simd_sum(acc);
+        const float inv = metal::precise::rsqrt(acc / float(HD) + {eps!r}f);
+        const size_t obase = size_t(row) * (NKV * HD) + off;
+        for (int j = 0; j < PER; ++j) vo[obase + j] = bfloat16_t(xs[j] * inv);
+    }} else {{
+        if (lane >= uint(DREL)) return;
+        const int head = slot - NH - 2 * NKV;
+        const size_t hbase = size_t(row) * rraw_strides[1] + size_t(head) * DREL;
+        float acc = 0;
+        float mine = 0;
+        for (int j = 0; j < DREL; ++j) {{
+            const float xj = float(rraw[hbase + j]) * float(rscale[size_t(head) * DREL + j]);
+            const float sq = xj * xj;
+            acc = sq + acc;
+            if (uint(j) == lane) mine = xj;
+        }}
+        const float f = min({rel_thr!r}f / (metal::precise::sqrt(acc) + 1e-06f), 1.0f);
+        ro[(size_t(row) * NH + size_t(head)) * DREL + lane] = bfloat16_t(mine * f);
+    }}
+"""
+
+
+@lru_cache(maxsize=16)
+def _strided_head_prep_kernel(nh: int, nkv: int, hd: int, drel: int, thr: float, rel_thr: float, eps: float):
+    return mx.fast.metal_kernel(
+        name=f"inkling_turbo_head_prep_strided_{nh}_{nkv}_{hd}_{drel}",
+        input_names=["qraw", "kraw", "vraw", "rraw", "qscale", "rscale"],
+        output_names=["qo", "ko", "vo", "ro"],
+        ensure_row_contiguous=False,
+        compile_options={"math_mode": "safe"},
+        source=_strided_head_prep_source(nh, nkv, hd, drel, thr, rel_thr, eps),
+    )
+
+
+def fused_head_prep_strided(qraw, kraw, vraw, rraw, q_scale, rel_scale, *, n_heads: int, n_kv: int,
+                            head_dim: int, d_rel: int, clip: float, rel_clip: float, eps: float):
+    rows = int(qraw.shape[1])
+    slots = 2 * n_heads + 2 * n_kv
+    return _strided_head_prep_kernel(
+        n_heads, n_kv, head_dim, d_rel, float(clip), float(rel_clip), float(eps)
+    )(
+        inputs=[qraw, kraw, vraw, rraw, q_scale, rel_scale],
+        grid=(32, rows * slots, 1),
+        threadgroup=(32, 1, 1),
+        output_shapes=[
+            (1, rows, n_heads, head_dim), (1, rows, n_kv, head_dim),
+            (1, rows, n_kv, head_dim), (1, rows, n_heads, d_rel),
+        ],
+        output_dtypes=[mx.bfloat16] * 4,
+    )
+
+
 # =============================================== 4. Target: Fused MoE Combine + MLP SConv + Resid
 
 def _combine_sconv_source(tree: bool) -> str:
@@ -668,6 +1006,350 @@ def _kv_update_lazy_sink(kv, keys: mx.array, values: mx.array, need_sink_row: bo
         return kv.keys[..., :end, :], kv.values[..., :end, :]
 
 
+# ================================================ 5b. Zero-Copy Strided Packed Attention P2 + QVG/KRS
+
+def _strided_packed_p2_source(nh: int, nkv: int, hd: int) -> str:
+    g = nh // nkv
+    return f"""
+    constexpr int NH = {nh};
+    constexpr int G = {g};
+    constexpr int DH = {hd};
+    const int d = int(thread_position_in_grid.x);
+    const int r = int(thread_position_in_grid.y);
+    const int hk = int(thread_position_in_grid.z);
+    const int NB = meta[0];
+    const int qi = r % QL;
+    const int hq = hk * G + r / QL;
+    const device float* mp = mpart + int64_t(hk) * NB * RP + r;
+    const device float* lp = lpart + int64_t(hk) * NB * RP + r;
+    const device float* op = opart + (int64_t(hk) * NB * RP + r) * DH + d;
+    const float sk = float(sinks[size_t(qi) * sinks_strides[1] + size_t(hq) * sinks_strides[2]]);
+    float M = sk;
+    for (int j = 0; j < NB; ++j) M = max(M, mp[j * RP]);
+    float den = metal::fast::exp(sk - M);
+    float num = 0.0f;
+    for (int j = 0; j < NB; ++j) {{
+        const float w = metal::fast::exp(mp[j * RP] - M);
+        den += w * lp[j * RP];
+        num += w * op[int64_t(j) * RP * DH];
+    }}
+    const float a = float(bfloat16_t(num / den));
+    const size_t out_at = (size_t(qi) * NH + hq) * DH + d;
+    const size_t gate_at = size_t(qi) * gate_strides[1] + (size_t(hq) * DH + d) * gate_strides[2];
+    const float gv = float(gate[gate_at]);
+    const float y = 1.0f / (1.0f + metal::precise::exp(metal::abs(gv)));
+    out[out_at] = bfloat16_t(a * ((gv < 0.0f) ? y : 1.0f - y));
+"""
+
+
+@lru_cache(maxsize=32)
+def _strided_packed_p2_kernel(nh: int, nkv: int, hd: int):
+    return mx.fast.metal_kernel(
+        name=f"inkling_turbo_packed_attn_p2_strided_{nh}_{nkv}_{hd}",
+        input_names=["opart", "mpart", "lpart", "sinks", "gate", "meta"],
+        output_names=["out"],
+        ensure_row_contiguous=False,
+        source=_strided_packed_p2_source(nh, nkv, hd),
+    )
+
+
+def packed_attention_strided(
+    attn,
+    q: mx.array,
+    k: mx.array,
+    v: mx.array,
+    r: mx.array,
+    rel_t: mx.array,
+    sinks: mx.array,
+    gate: mx.array,
+    tree=None,
+) -> mx.array:
+    """Bit-identical to F.packed_attention without mx.contiguous copies on strided sinks/gate."""
+    import math as _math
+
+    _, length, nh, hd = q.shape
+    nkv, size = int(k.shape[1]), int(k.shape[2])
+    rows = (nh // nkv) * length
+    nsg = _math.ceil(rows / 8)
+    rp = nsg * 8
+    p1, _ = F._packed_kernels(
+        nh, nkv, hd, int(r.shape[-1]), float(hd) ** -0.5,
+        int(attn.rel_extent), int(attn.sliding or 0), tree is not None,
+    )
+    p2 = _strided_packed_p2_kernel(nh, nkv, hd)
+    meta, nb = F._packed_meta(size)
+    template = [("QL", length), ("RP", rp)]
+    opart, mpart, lpart = p1(
+        inputs=[q, k, v, r, rel_t, meta] + ([tree.depth, tree.bits] if tree is not None else []),
+        template=template,
+        grid=(nkv * 32 * nsg, 1, nb),
+        threadgroup=(32 * nsg, 1, 1),
+        output_shapes=[(nkv, nb, rp, hd), (nkv, nb, rp), (nkv, nb, rp)],
+        output_dtypes=[mx.float32] * 3,
+    )
+    return p2(
+        inputs=[opart, mpart, lpart, sinks, gate, meta],
+        template=template,
+        grid=(hd, rows, nkv),
+        threadgroup=(hd, 1, 1),
+        output_shapes=[(1, length, nh * hd)],
+        output_dtypes=[mx.bfloat16],
+    )[0]
+
+
+def _packed_p1_kv8_source(
+    nh: int, nkv: int, hd: int, drel: int, scale: float, rel_extent: int, gs: int, tree: bool = False
+) -> str:
+    g = nh // nkv
+    q_abs = (
+        """const int n_ctx = TOTAL_S - QL;
+    const int q_depth = depth[qi];
+    const uint q_bits = bits[qi];"""
+        if tree
+        else "const int q_abs = (TOTAL_S - QL) + qi;"
+    )
+    dist = (
+        """int dist;
+            if (key < n_ctx) {
+                dist = n_ctx + q_depth - key;
+            } else {
+                const int trow = key - n_ctx;
+                dist = (trow < QL && ((q_bits >> uint(trow)) & 1u)) ? q_depth - depth[trow] : -1;
+            }"""
+        if tree
+        else "const int dist = q_abs - key;"
+    )
+    bias = " + ".join(
+        f"dot(rv{i}, as_type<float4>(uint4(*(const device packed_ushort4*)(p + {4 * i})) << 16))"
+        for i in range(drel // 4)
+    )
+    rload = "\n".join(
+        f"    const float4 rv{i} = as_type<float4>(uint4(*(const device packed_ushort4*)(rp + {4 * i})) << 16);"
+        for i in range(drel // 4)
+    )
+    return f"""
+    constexpr int DH = {hd};
+    constexpr int DT = DH / 8;
+    constexpr int GS = {gs};
+    constexpr int DREL = {drel};
+    constexpr int NH = {nh};
+    constexpr int G = {g};
+    constexpr int REL_EXTENT = {rel_extent};
+    const int hk = int(threadgroup_position_in_grid.x);
+    const int blk = int(threadgroup_position_in_grid.z);
+    const uint sg = simdgroup_index_in_threadgroup;
+    const uint lane = thread_index_in_simdgroup;
+    const uint tid = thread_position_in_threadgroup.x;
+    const uint nthr = threads_per_threadgroup.x;
+    const int NB = meta[0];
+    const int TOTAL_S = meta[1];
+    const int chunk = meta[2];
+    const int k0 = blk * chunk;
+    const int k1 = min(TOTAL_S, k0 + chunk);
+
+    const short qid = lane / 4;
+    const short fm = (qid & 4) + ((lane / 2) % 4);
+    const short fn = (qid & 2) * 2 + (lane % 2) * 2;
+    const int row = int(sg) * 8 + fm;
+    const int valid_row = min(row, G * QL - 1);
+    const int qi = valid_row % QL;
+    const int hq = hk * G + valid_row / QL;
+    {q_abs}
+
+    const device bfloat16_t* qrow = q + (size_t(qi) * NH + hq) * DH;
+    simdgroup_matrix<bfloat16_t, 8, 8> Qf[DT];
+    #pragma unroll
+    for (int dt = 0; dt < DT; ++dt) {{
+        Qf[dt].thread_elements()[0] = qrow[dt * 8 + fn];
+        Qf[dt].thread_elements()[1] = qrow[dt * 8 + fn + 1];
+    }}
+    simdgroup_matrix<float, 8, 8> Of[DT];
+    #pragma unroll
+    for (int dt = 0; dt < DT; ++dt) Of[dt] = simdgroup_matrix<float, 8, 8>(0.0f);
+
+    const device uint16_t* rp = (const device uint16_t*)r + (size_t(qi) * NH + hq) * DREL;
+{rload}
+    const device uint16_t* relp = (const device uint16_t*)rel_t;
+
+    const device uint32_t* kqb = kq + int64_t(hk) * kq_strides[1];
+    const device bfloat16_t* ksb = ks + int64_t(hk) * ks_strides[1];
+    const device bfloat16_t* kbb = kb + int64_t(hk) * kb_strides[1];
+    const device uint32_t* vqb = vq + int64_t(hk) * vq_strides[1];
+    const device bfloat16_t* vsb = vs + int64_t(hk) * vs_strides[1];
+    const device bfloat16_t* vbb = vb + int64_t(hk) * vb_strides[1];
+    const int64_t kqs = kq_strides[2], kss = ks_strides[2], kbs = kb_strides[2];
+    const int64_t vqs = vq_strides[2], vss = vs_strides[2], vbs = vb_strides[2];
+
+    threadgroup bfloat16_t kstage[16 * DH];
+    threadgroup bfloat16_t vstage[16 * DH];
+
+    float m = -1e30f, l = 0.0f;
+    for (int kt = k0; kt < k1; kt += 16) {{
+        // Cooperative tile dequantization from 8-bit affine KV directly into threadgroup bf16
+        for (uint idx = tid; idx < 16 * (DH / 4); idx += nthr) {{
+            const int j = int(idx) / (DH / 4);
+            const int d4 = (int(idx) % (DH / 4)) * 4;
+            const int grp = d4 / GS;
+            if (kt + j < k1) {{
+                const uint32_t kw = kqb[int64_t(kt + j) * kqs + (d4 >> 2)];
+                const float ksc = float(ksb[int64_t(kt + j) * kss + grp]);
+                const float kbi = float(kbb[int64_t(kt + j) * kbs + grp]);
+                kstage[j * DH + d4 + 0] = bfloat16_t(float(kw & 0xFFu) * ksc + kbi);
+                kstage[j * DH + d4 + 1] = bfloat16_t(float((kw >> 8) & 0xFFu) * ksc + kbi);
+                kstage[j * DH + d4 + 2] = bfloat16_t(float((kw >> 16) & 0xFFu) * ksc + kbi);
+                kstage[j * DH + d4 + 3] = bfloat16_t(float((kw >> 24) & 0xFFu) * ksc + kbi);
+
+                const uint32_t vw = vqb[int64_t(kt + j) * vqs + (d4 >> 2)];
+                const float vsc = float(vsb[int64_t(kt + j) * vss + grp]);
+                const float vbi = float(vbb[int64_t(kt + j) * vbs + grp]);
+                vstage[j * DH + d4 + 0] = bfloat16_t(float(vw & 0xFFu) * vsc + vbi);
+                vstage[j * DH + d4 + 1] = bfloat16_t(float((vw >> 8) & 0xFFu) * vsc + vbi);
+                vstage[j * DH + d4 + 2] = bfloat16_t(float((vw >> 16) & 0xFFu) * vsc + vbi);
+                vstage[j * DH + d4 + 3] = bfloat16_t(float((vw >> 24) & 0xFFu) * vsc + vbi);
+            }} else {{
+                *(threadgroup packed_ushort4*)(kstage + j * DH + d4) = packed_ushort4(0);
+                *(threadgroup packed_ushort4*)(vstage + j * DH + d4) = packed_ushort4(0);
+            }}
+        }}
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        simdgroup_matrix<float, 8, 8> S0 = simdgroup_matrix<float, 8, 8>(0.0f);
+        simdgroup_matrix<float, 8, 8> S1 = simdgroup_matrix<float, 8, 8>(0.0f);
+        for (int dt = 0; dt < DT; ++dt) {{
+            simdgroup_matrix<bfloat16_t, 8, 8> K0, K1;
+            simdgroup_load(K0, kstage + dt * 8, DH, ulong2(0, 0), true);
+            simdgroup_load(K1, kstage + 8 * DH + dt * 8, DH, ulong2(0, 0), true);
+            simdgroup_multiply_accumulate(S0, Qf[dt], K0, S0);
+            simdgroup_multiply_accumulate(S1, Qf[dt], K1, S1);
+        }}
+
+        float s[4] = {{S0.thread_elements()[0], S0.thread_elements()[1],
+                      S1.thread_elements()[0], S1.thread_elements()[1]}};
+        float top = -INFINITY;
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {{
+            const int key = kt + (j >> 1) * 8 + fn + (j & 1);
+            {dist}
+            if (key >= k1 || dist < 0) {{
+                s[j] = -INFINITY;
+            }} else {{
+                float bias = 0.0f;
+                if (dist < REL_EXTENT) {{
+                    const device uint16_t* p = relp + size_t(dist) * DREL;
+                    bias = float(bfloat16_t({bias}));
+                }}
+                s[j] = s[j] * {scale!r}f + bias;
+            }}
+            top = max(top, s[j]);
+        }}
+        top = max(top, simd_shuffle_xor(top, 1));
+        top = max(top, simd_shuffle_xor(top, 8));
+        const float mn = max(m, top);
+        const float f = metal::fast::exp(m - mn);
+        float ps = 0.0f;
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {{
+            s[j] = metal::fast::exp(s[j] - mn);
+            ps += s[j];
+        }}
+        ps += simd_shuffle_xor(ps, 1);
+        ps += simd_shuffle_xor(ps, 8);
+        l = l * f + ps;
+        m = mn;
+
+        simdgroup_matrix<float, 8, 8> P0, P1;
+        P0.thread_elements()[0] = s[0];
+        P0.thread_elements()[1] = s[1];
+        P1.thread_elements()[0] = s[2];
+        P1.thread_elements()[1] = s[3];
+        const threadgroup bfloat16_t* vs_ptr = vstage + int(fm) * DH + fn;
+        for (int dt = 0; dt < DT; ++dt) {{
+            Of[dt].thread_elements()[0] *= f;
+            Of[dt].thread_elements()[1] *= f;
+            simdgroup_matrix<float, 8, 8> V0, V1;
+            V0.thread_elements()[0] = float(vs_ptr[dt * 8]);
+            V0.thread_elements()[1] = float(vs_ptr[dt * 8 + 1]);
+            V1.thread_elements()[0] = float(vs_ptr[8 * DH + dt * 8]);
+            V1.thread_elements()[1] = float(vs_ptr[8 * DH + dt * 8 + 1]);
+            simdgroup_multiply_accumulate(Of[dt], P0, V0, Of[dt]);
+            simdgroup_multiply_accumulate(Of[dt], P1, V1, Of[dt]);
+        }}
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }}
+
+    const int64_t pbase = (int64_t(hk) * NB + blk) * RP;
+    device float* op = opart + (pbase + int(sg) * 8) * DH;
+    for (int dt = 0; dt < DT; ++dt) simdgroup_store(Of[dt], op + dt * 8, DH);
+    if (fn == 0) {{
+        mpart[pbase + row] = m;
+        lpart[pbase + row] = l;
+    }}
+"""
+
+
+@lru_cache(maxsize=32)
+def _packed_p1_kv8_kernel(
+    nh: int, nkv: int, hd: int, drel: int, scale: float, rel_extent: int, gs: int, tree: bool
+):
+    return mx.fast.metal_kernel(
+        name=f"inkling_turbo_packed_attn_p1_kv8_{nh}_{nkv}_{hd}_{drel}_{gs}" + ("_tree" if tree else ""),
+        input_names=["q", "kq", "ks", "kb", "vq", "vs", "vb", "r", "rel_t", "meta"]
+        + (["depth", "bits"] if tree else []),
+        output_names=["opart", "mpart", "lpart"],
+        ensure_row_contiguous=False,
+        source=_packed_p1_kv8_source(nh, nkv, hd, drel, scale, rel_extent, gs, tree),
+    )
+
+
+def packed_attention_kv8_strided(
+    attn,
+    q: mx.array,
+    kq_tuple: tuple[mx.array, mx.array, mx.array],
+    vq_tuple: tuple[mx.array, mx.array, mx.array],
+    r: mx.array,
+    rel_t: mx.array,
+    sinks: mx.array,
+    gate: mx.array,
+    group_size: int,
+    tree=None,
+) -> mx.array:
+    """Fused 8-bit affine global KV packed attention (streams uint8 K/V straight into threadgroup
+    memory without full-cache dequantization; halves global KV bandwidth at >4k context)."""
+    import math as _math
+
+    _, length, nh, hd = q.shape
+    kq, ks, kb = kq_tuple
+    vq, vs, vb = vq_tuple
+    nkv, size = int(kq.shape[1]), int(kq.shape[2])
+    rows = (nh // nkv) * length
+    nsg = _math.ceil(rows / 8)
+    rp = nsg * 8
+    p1 = _packed_p1_kv8_kernel(
+        nh, nkv, hd, int(r.shape[-1]), float(hd) ** -0.5,
+        int(attn.rel_extent), int(group_size), tree is not None,
+    )
+    p2 = _strided_packed_p2_kernel(nh, nkv, hd)
+    meta, nb = F._packed_meta(size)
+    template = [("QL", length), ("RP", rp)]
+    opart, mpart, lpart = p1(
+        inputs=[q, kq, ks, kb, vq, vs, vb, r, rel_t, meta]
+        + ([tree.depth, tree.bits] if tree is not None else []),
+        template=template,
+        grid=(nkv * 32 * nsg, 1, nb),
+        threadgroup=(32 * nsg, 1, 1),
+        output_shapes=[(nkv, nb, rp, hd), (nkv, nb, rp), (nkv, nb, rp)],
+        output_dtypes=[mx.float32] * 3,
+    )
+    return p2(
+        inputs=[opart, mpart, lpart, sinks, gate, meta],
+        template=template,
+        grid=(hd, rows, nkv),
+        threadgroup=(hd, 1, 1),
+        output_shapes=[(1, length, nh * hd)],
+        output_dtypes=[mx.bfloat16],
+    )[0]
+
+
 def _build_qrsg_pack(attn):
     if (
         type(attn.q_proj) is nn.Linear
@@ -698,11 +1380,31 @@ def _build_qrsg_pack(attn):
     ):
         nq = int(attn.q_proj.weight.shape[0])
         nr = int(attn.r_proj.weight.shape[0])
+        ns = int(attn.sink_proj.weight.shape[0])
         qg_w = mx.concatenate([attn.q_proj.weight, attn.gate_proj.weight], axis=0)
         qg_s = mx.concatenate([attn.q_proj.scales, attn.gate_proj.scales], axis=0)
         qg_b = mx.concatenate([attn.q_proj.biases, attn.gate_proj.biases], axis=0)
         rs_w = mx.concatenate([attn.r_proj.weight, attn.sink_proj.weight], axis=0)
         mx.eval(qg_w, qg_s, qg_b, rs_w)
+        # Also pack [q; gate; v] + [k; r; sink] for single-input (messages is None) sliding visits
+        qgv_pack = None
+        krs_pack = None
+        if (
+            attn.is_sliding
+            and isinstance(attn.v_proj, nn.QuantizedLinear)
+            and attn.v_proj.bits == attn.q_proj.bits
+            and attn.v_proj.group_size == attn.q_proj.group_size
+            and type(attn.k_proj) is nn.Linear
+            and "bias" not in attn.k_proj
+        ):
+            nk = int(attn.k_proj.weight.shape[0])
+            qgv_w = mx.concatenate([attn.q_proj.weight, attn.gate_proj.weight, attn.v_proj.weight], axis=0)
+            qgv_s = mx.concatenate([attn.q_proj.scales, attn.gate_proj.scales, attn.v_proj.scales], axis=0)
+            qgv_b = mx.concatenate([attn.q_proj.biases, attn.gate_proj.biases, attn.v_proj.biases], axis=0)
+            krs_w = mx.concatenate([attn.k_proj.weight, attn.r_proj.weight, attn.sink_proj.weight], axis=0)
+            mx.eval(qgv_w, qgv_s, qgv_b, krs_w)
+            qgv_pack = (qgv_w, qgv_s, qgv_b)
+            krs_pack = (krs_w, nk, nk + nr)
         return (
             "q_split",
             (
@@ -713,6 +1415,8 @@ def _build_qrsg_pack(attn):
             rs_w,
             nq,
             nr,
+            qgv_pack,
+            krs_pack,
         )
     return None
 
@@ -754,14 +1458,12 @@ def _build_mega_moe_layers(layers, slots_cap: int = 32):
             return fac
 
         conv_w = mx.contiguous(layer.mlp_sconv.conv.weight.astype(mx.float32))
-        gate_bf16 = mx.contiguous(moe.gate_weight.astype(mx.bfloat16))
         bias_f32 = mx.contiguous(moe.e_score_correction_bias.astype(mx.float32))
-        mx.eval(conv_w, gate_bf16, bias_f32)
+        mx.eval(conv_w, bias_f32)
         out.append(
             _tm.TurboMoELayer(
                 bits,
                 int(slots_cap),
-                gate_bf16,
                 bias_f32,
                 sw.up_proj.weight, sw.up_proj.scales, _f(sw.up_proj),
                 sw.gate_proj.weight, sw.gate_proj.scales, _f(sw.gate_proj),
@@ -773,6 +1475,66 @@ def _build_mega_moe_layers(layers, slots_cap: int = 32):
 
 
 # ============================================================ 6. Precision & Production Installers
+
+def mxfp8_to_nvfp4_enabled() -> bool:
+    """Strictly opt-in lossy lever (default OFF '0'): requantize layers 20..23 MXFP8 experts ->
+    NVFP4 with per-expert global_scale (saves ~1.5 ms/rd and ~1.1 GB RAM)."""
+    return os.environ.get("MLX_DSPARK_INKLING_MXFP8_TO_NVFP4", "0").strip().lower() in (
+        "1", "true", "on", "yes",
+    )
+
+
+def _convert_mxfp8_experts_to_nvfp4(lm) -> int:
+    """Convert any MXFP8 (8b gs32) SwitchMLP experts (layers 20..23) to ScaledQuantizedSwitchLinear
+    NVFP4 (4b gs16) with per-expert weight_scale_2 = amax / 2688.0. Returns count converted."""
+    from mlx_vlm.models.inkling2.grouped_experts import ScaledQuantizedSwitchLinear
+
+    n_conv = 0
+    for layer in lm.model.layers:
+        sw = getattr(getattr(layer, "mlp", None), "switch_mlp", None)
+        if sw is None:
+            continue
+        for pname in ("up_proj", "gate_proj", "down_proj"):
+            lin = getattr(sw, pname, None)
+            if lin is None or K.layer_spec(lin) != (8, 32, "mxfp8"):
+                continue
+            num_e = int(lin.weight.shape[0])
+            out_n = int(lin.weight.shape[1])
+            in_k = int(lin.scales.shape[-1]) * 32
+            # Chunk over experts to keep temporary bf16 RAM tiny (~80 MB peak)
+            qw_parts, qs_parts, gs_parts = [], [], []
+            step = 16
+            for e0 in range(0, num_e, step):
+                e1 = min(e0 + step, num_e)
+                w_bf = mx.dequantize(
+                    lin.weight[e0:e1], lin.scales[e0:e1], None,
+                    group_size=32, bits=8, mode="mxfp8", dtype=mx.bfloat16,
+                )
+                w_f32 = w_bf.astype(mx.float32)
+                amax = mx.max(mx.abs(w_f32), axis=(-2, -1))
+                gscale = mx.where(amax > 0, amax / 2688.0, mx.array(1.0 / 2688.0, mx.float32))
+                w_sc = (w_f32 / gscale[:, None, None]).astype(mx.bfloat16)
+                qw_c, qs_c = mx.quantize(w_sc, group_size=16, bits=4, mode="nvfp4")
+                mx.eval(qw_c, qs_c, gscale)
+                qw_parts.append(qw_c)
+                qs_parts.append(qs_c)
+                gs_parts.append(gscale)
+            qw = mx.concatenate(qw_parts, axis=0)
+            qs = mx.concatenate(qs_parts, axis=0)
+            gs = mx.concatenate(gs_parts, axis=0)
+            mx.eval(qw, qs, gs)
+            lin.weight = qw
+            lin.scales = qs
+            lin.group_size = 16
+            lin.bits = 4
+            lin.mode = "nvfp4"
+            lin.__dict__.pop("_mlx_dspark_views", None)
+            new_lin = ScaledQuantizedSwitchLinear(lin, gs, scale_name="weight_scale_2")
+            mx.eval(new_lin.parameters())
+            setattr(sw, pname, new_lin)
+            n_conv += 1
+    return n_conv
+
 
 def install_turbo_precision(language_model, mode: str | None = None, fast_head: bool = True) -> str:
     """Install verified precision-gated weights BEFORE `inkling_fused.install/selftest`:
@@ -827,18 +1589,25 @@ def install_turbo_precision(language_model, mode: str | None = None, fast_head: 
         lm._logits_from_norm = types.MethodType(_logits_from_norm, lm)
 
     if mode == "qvgo8":
+        qvgo_gs = int(os.environ.get("MLX_DSPARK_QVGO_GS", "32"))
+        if qvgo_gs not in (32, 64):
+            qvgo_gs = 32
         for layer in lm.model.layers:
             attn = getattr(layer, "self_attn", None)
             if attn is None:
                 continue
             for name in ("q_proj", "v_proj", "gate_proj", "o_proj"):
                 lin = getattr(attn, name, None)
-                if type(lin) is not nn.Linear or lin.weight.shape[1] % 32:
+                if type(lin) is not nn.Linear or lin.weight.shape[1] % qvgo_gs:
                     continue
-                q = nn.QuantizedLinear.from_linear(lin, group_size=32, bits=8)
+                q = nn.QuantizedLinear.from_linear(lin, group_size=qvgo_gs, bits=8)
                 mx.eval(q.parameters())
                 setattr(attn, name, q)
         lm.__dict__[K._DENSE] = 8
+
+    if mxfp8_to_nvfp4_enabled():
+        n_nv = _convert_mxfp8_experts_to_nvfp4(lm)
+        lm.__dict__["_turbo_mxfp8_to_nvfp4"] = n_nv > 0
 
     lm.__dict__[_TURBO_PREC] = mode
     mx.clear_cache()
@@ -906,32 +1675,47 @@ def install_turbo_target(language_model, *, packed_min_keys: int = 64, slots_cap
 
                     b, length, _ = x.shape
                     tree = F._TREE
+                    single_in = (key_input is None and value_input is None)
                     key_input = x if key_input is None else key_input
                     value_input = x if value_input is None else value_input
-                    k_raw = self.k_proj(key_input)
-                    v_raw = self.v_proj(value_input)
 
-                    pack = self.__dict__.get("_turbo_qrsg")
-                    if pack is not None and pack[0] == "bf16_all4":
-                        _, w4, s1, s2, s3 = pack
-                        all4 = x @ w4.T
-                        q_raw = all4[..., :s1]
-                        r_raw = all4[..., s1:s2]
-                        sinks = all4[..., s2:s3]
-                        gate = all4[..., s3:]
-                    elif pack is not None and pack[0] == "q_split":
-                        _, (qg_w, qg_s, qg_b, gs, bits, mode), rs_w, nq, nr = pack
-                        qg = mx.quantized_matmul(
-                            x, qg_w, qg_s, qg_b, transpose=True, group_size=gs, bits=bits, mode=mode
+                    pack = self.__dict__.get("_turbo_qrsg") if length <= 16 else None
+                    if (
+                        single_in
+                        and pack is not None
+                        and pack[0] == "q_split"
+                        and pack[5] is not None
+                    ):
+                        _, (_, _, _, gs, bits, mode), _, nq, nr, (qgv_w, qgv_s, qgv_b), (krs_w, nk, nk_nr) = pack
+                        qgv = mx.quantized_matmul(
+                            x, qgv_w, qgv_s, qgv_b, transpose=True, group_size=gs, bits=bits, mode=mode
                         )
-                        rs = x @ rs_w.T
-                        q_raw, gate = qg[..., :nq], qg[..., nq:]
-                        r_raw, sinks = rs[..., :nr], rs[..., nr:]
+                        krs = x @ krs_w.T
+                        q_raw, gate, v_raw = qgv[..., :nq], qgv[..., nq : 2 * nq], qgv[..., 2 * nq :]
+                        k_raw, r_raw, sinks = krs[..., :nk], krs[..., nk:nk_nr], krs[..., nk_nr:]
                     else:
-                        q_raw = self.q_proj(x)
-                        r_raw = self.r_proj(x)
-                        sinks = None
-                        gate = None
+                        k_raw = self.k_proj(key_input)
+                        v_raw = self.v_proj(value_input)
+                        if pack is not None and pack[0] == "bf16_all4":
+                            _, w4, s1, s2, s3 = pack
+                            all4 = x @ w4.T
+                            q_raw = all4[..., :s1]
+                            r_raw = all4[..., s1:s2]
+                            sinks = all4[..., s2:s3]
+                            gate = all4[..., s3:]
+                        elif pack is not None and pack[0] == "q_split":
+                            _, (qg_w, qg_s, qg_b, gs, bits, mode), rs_w, nq, nr, _, _ = pack
+                            qg = mx.quantized_matmul(
+                                x, qg_w, qg_s, qg_b, transpose=True, group_size=gs, bits=bits, mode=mode
+                            )
+                            rs = x @ rs_w.T
+                            q_raw, gate = qg[..., :nq], qg[..., nq:]
+                            r_raw, sinks = rs[..., :nr], rs[..., nr:]
+                        else:
+                            q_raw = self.q_proj(x)
+                            r_raw = self.r_proj(x)
+                            sinks = None
+                            gate = None
 
                     if self.is_sliding:
                         k_conv, v_conv = self.k_sconv, self.v_sconv
@@ -969,10 +1753,8 @@ def install_turbo_target(language_model, *, packed_min_keys: int = 64, slots_cap
                     else:
                         k = F._dyn_sconv_step(self.k_sconv, k_raw, key_input, conv)
                         v = F._dyn_sconv_step(self.v_sconv, v_raw, value_input, conv)
-                        q, k, v, r = F.fused_head_prep(
-                            mx.contiguous(q_raw) if pack is not None else q_raw,
-                            k, v,
-                            mx.contiguous(r_raw) if pack is not None else r_raw,
+                        q, k, v, r = fused_head_prep_strided(
+                            q_raw, k, v, r_raw,
                             self.q_scale, self.rel_scale,
                             n_heads=self.n_heads, n_kv=self.n_kv,
                             head_dim=self.head_dim, d_rel=cfg.d_rel,
@@ -996,6 +1778,7 @@ def install_turbo_target(language_model, *, packed_min_keys: int = 64, slots_cap
                         tree.kvs.append((kv, k, v))
 
                     packed_from = self.__dict__.get(F._PACKED)
+                    is_q_kv = bool(getattr(kv, "is_quantized_sink", False))
                     if hasattr(kv, "_start"):
                         cur_keys = min(kv._end - kv._start, kv.max_size - 1) + length
                     else:
@@ -1006,7 +1789,13 @@ def install_turbo_target(language_model, *, packed_min_keys: int = 64, slots_cap
                         and cur_keys + 1 >= packed_from
                         and r.dtype == k.dtype == v.dtype == mx.bfloat16
                     )
-                    k, v = _kv_update_lazy_sink(kv, k, v, need_sink_row=not use_packed)
+                    if is_q_kv:
+                        if use_packed:
+                            kq_t, vq_t = kv.update_quantized(k, v)
+                        else:
+                            k, v = kv.update_and_fetch(k, v)
+                    else:
+                        k, v = _kv_update_lazy_sink(kv, k, v, need_sink_row=not use_packed)
 
                     if sinks is None:
                         sinks = self.sink_proj(x)
@@ -1015,12 +1804,23 @@ def install_turbo_target(language_model, *, packed_min_keys: int = 64, slots_cap
                     if use_packed and sinks.dtype == mx.bfloat16:
                         if tree is not None:
                             tree.masks += 1
+                        if is_q_kv:
+                            return self.o_proj(
+                                packed_attention_kv8_strided(
+                                    self, q, kq_t, vq_t, r,
+                                    F._rel_transposed(self, r.dtype),
+                                    sinks,
+                                    gate,
+                                    int(kv.group_size),
+                                    tree,
+                                )
+                            )
                         return self.o_proj(
-                            F.packed_attention(
+                            packed_attention_strided(
                                 self, q, k, v, r,
                                 F._rel_transposed(self, r.dtype),
-                                mx.contiguous(sinks) if pack is not None else sinks,
-                                mx.contiguous(gate) if pack is not None else gate,
+                                sinks,
+                                gate,
                                 tree,
                             )
                         )
@@ -1055,7 +1855,7 @@ def install_turbo_target(language_model, *, packed_min_keys: int = 64, slots_cap
                         lang_mod = sys.modules[c.__module__]
                         break
 
-                def __call__(self, x, blocks, cache=None, messages=None):
+                def __call__(self, x, blocks, cache=None, messages=None, **kwargs):
                     conv = cache[1] if cache is not None else None
                     if not (
                         F._on(self)
@@ -1068,36 +1868,57 @@ def install_turbo_target(language_model, *, packed_min_keys: int = 64, slots_cap
                         and not self.training
                         and F._row_group(x.shape[-1]) is not None
                     ):
-                        return bcls.__call__(self, x, blocks, cache, messages)
+                        return bcls.__call__(self, x, blocks, cache, messages, **kwargs)
 
-                    mixed = (
-                        self.attention_input(blocks, x)
-                        if self.attention_input is not None
-                        else x[..., None, :]
-                    )
-                    if self.is_sliding and messages is None:
+                    if (
+                        self.is_sliding
+                        and messages is None
+                        and self.attention_input is not None
+                        and F._on(self.attention_input)
+                        and x.shape[1] <= F._rows(self.attention_input)
+                        and len(blocks) < 8
+                        and self.attention_input.query.ndim == 1
+                        and self.input_layernorm.weight.dtype == mx.bfloat16
+                        and all(s.shape == x.shape and s.dtype in (mx.bfloat16, mx.float32) for s in (*blocks, x))
+                    ):
                         attn = self.self_attn(
-                            F.fused_norm_cast(self.input_layernorm, mixed[..., 0, :]),
+                            fused_res_norm_cast([*blocks, x], self.attention_input.query, self.input_layernorm),
                             cache=cache,
                             conv_mask=None,
                         )
-                    elif messages is not None and F._on(self.controllers["attn"]):
-                        p0, p1, p2 = fused_attn_ctrl_norm_3(self, mixed, messages)
-                        attn = self.self_attn(p0, p1, p2, cache=cache, conv_mask=None)
                     else:
-                        parts = [mixed[..., min(i, mixed.shape[-2] - 1), :] for i in range(3)]
-                        if messages is not None:
-                            parts = [
-                                self.controllers[name](part, messages[..., i, :])
-                                for i, (name, part) in enumerate(zip(("attn", "k", "v"), parts))
-                            ]
-                        norms = (
-                            (self.input_layernorm,) * 3
-                            if self.is_sliding
-                            else (self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm)
+                        mixed = (
+                            self.attention_input(blocks, x)
+                            if self.attention_input is not None
+                            else x[..., None, :]
                         )
-                        parts = [F.fused_norm_cast(norm, part) for norm, part in zip(norms, parts)]
-                        attn = self.self_attn(*parts, cache=cache, conv_mask=None)
+                        if self.is_sliding and messages is None:
+                            attn = self.self_attn(
+                                F.fused_norm_cast(self.input_layernorm, mixed[..., 0, :]),
+                                cache=cache,
+                                conv_mask=None,
+                            )
+                        elif (
+                            messages is not None
+                            and F._on(self.controllers["attn"])
+                            and mixed.shape[1] <= F._rows(self.controllers["attn"])
+                        ):
+                            p0, p1, p2 = fused_attn_ctrl_norm_3(self, mixed, messages)
+                            attn = self.self_attn(p0, p1, p2, cache=cache, conv_mask=None)
+                        else:
+                            parts = [mixed[..., min(i, mixed.shape[-2] - 1), :] for i in range(3)]
+                            if messages is not None:
+                                parts = [
+                                    self.controllers[name](part, messages[..., i, :])
+                                    for i, (name, part) in enumerate(zip(("attn", "k", "v"), parts))
+                                ]
+                            norms = (
+                                (self.input_layernorm,) * 3
+                                if self.is_sliding
+                                else (self.q_input_layernorm, self.k_input_layernorm, self.v_input_layernorm)
+                            )
+                            parts = [F.fused_norm_cast(norm, part) for norm, part in zip(norms, parts)]
+                            attn = self.self_attn(*parts, cache=cache, conv_mask=None)
 
                     residual = F._sconv_step(
                         self.attn_sconv,
@@ -1109,16 +1930,39 @@ def install_turbo_target(language_model, *, packed_min_keys: int = 64, slots_cap
                     if self.is_block_boundary:
                         blocks.append(x)
 
-                    hidden = self.mlp_input(blocks, residual)[..., 0, :]
-                    if messages is not None:
-                        hidden = self.controllers["mlp"](hidden, messages[..., 3, :])
-                    mlp_in = F.fused_norm_cast(self.post_attention_layernorm, hidden)
+                    if (
+                        messages is None
+                        and F._on(self.mlp_input)
+                        and residual.shape[1] <= F._rows(self.mlp_input)
+                        and len(blocks) < 8
+                        and self.mlp_input.query.ndim == 1
+                        and self.post_attention_layernorm.weight.dtype == mx.bfloat16
+                        and all(s.shape == residual.shape and s.dtype in (mx.bfloat16, mx.float32) for s in (*blocks, residual))
+                    ):
+                        mlp_in = fused_res_norm_cast(
+                            [*blocks, residual], self.mlp_input.query, self.post_attention_layernorm
+                        )
+                    else:
+                        hidden = self.mlp_input(blocks, residual)[..., 0, :]
+                        if (
+                            messages is not None
+                            and F._on(self.controllers["mlp"])
+                            and hidden.shape[1] <= F._rows(self.controllers["mlp"])
+                            and self.post_attention_layernorm.weight.dtype == mx.bfloat16
+                        ):
+                            mlp_in = fused_mlp_ctrl_norm(
+                                self.controllers["mlp"], self.post_attention_layernorm, hidden, messages[..., 3, :]
+                            )
+                        else:
+                            if messages is not None:
+                                hidden = self.controllers["mlp"](hidden, messages[..., 3, :])
+                            mlp_in = F.fused_norm_cast(self.post_attention_layernorm, hidden)
 
                     rows = int(mlp_in.shape[1])
                     if (
                         mega_layers is not None
                         and F._on(self.mlp)
-                        and 1 <= rows <= 8
+                        and 1 <= rows <= 16
                         and mlp_in.dtype == mx.bfloat16
                     ):
                         mlayer = mega_layers[self.__dict__["_turbo_layer_idx"]]
@@ -1129,6 +1973,9 @@ def install_turbo_target(language_model, *, packed_min_keys: int = 64, slots_cap
                         elif c_state.dtype != mx.float32:
                             c_state = c_state.astype(mx.float32)
                         tree = F._TREE
+                        row_mask = _ACTIVE_ROW_MASK if _ACTIVE_ROW_MASK is not None else (
+                            getattr(tree, "row_mask", None) if tree is not None else None
+                        )
                         gate = K._gate_f32(self.mlp)
                         logits_ext = (
                             gate @ mlp_in.astype(mx.float32).reshape(rows, int(mlp_in.shape[-1]), 1)
@@ -1139,7 +1986,7 @@ def install_turbo_target(language_model, *, packed_min_keys: int = 64, slots_cap
                             residual,
                             logits=logits_ext,
                             cidx=tree.conv_idx if tree is not None else None,
-                            concurrent_ug=False,
+                            row_mask=row_mask,
                         )
                         if tree is not None:
                             tree.convs.append((conv, cidx_conv, window))
@@ -1185,19 +2032,292 @@ def install_turbo_target(language_model, *, packed_min_keys: int = 64, slots_cap
             layer_subclasses[base_cls] = _make_turbo_layer(base_cls)
         layer.__class__ = layer_subclasses[base_cls]
 
+    from .tree_sampling import (
+        dcut_depth_gamma_t0,
+        dcut_depth_gamma_t1,
+        dcut_enabled,
+        dcut_tau_t0,
+        dcut_tau_t1,
+        metal_tree_enabled,
+    )
+
     info = {
         "enabled": True,
         "precision": lm.__dict__.get(_TURBO_PREC, "bf16"),
         "mega_moe": mega_layers is not None,
+        "mega_moe_v2": mega_layers is not None,
+        "mega_moe_v3": mega_layers is not None,
         "qrsg": any(p is not None for p in qrsg_packs),
+        "strided_p2": True,
+        "frspec": frspec_enabled(),
+        "frspec_v": frspec_vocab_size(),
+        "metal_tree": metal_tree_enabled(),
+        "dcut": dcut_enabled(),
+        "dcut_tau_t0": dcut_tau_t0(),
+        "dcut_tau_t1": dcut_tau_t1(),
+        "dcut_gamma_t0": dcut_depth_gamma_t0(),
+        "dcut_gamma_t1": dcut_depth_gamma_t1(),
+        "smart_lookup": os.environ.get("MLX_DSPARK_SMART_LOOKUP", "0").strip().lower() in ("1", "true", "on", "yes"),
+        "mxfp8_to_nvfp4": bool(lm.__dict__.get("_turbo_mxfp8_to_nvfp4", False)),
         "packed_min_keys": int(packed_min_keys) if packed_active else 0,
     }
     lm.__dict__[_TURBO_TAG] = info
     return info
 
 
+def frspec_enabled() -> bool:
+    return os.environ.get("MLX_DSPARK_FRSPEC", "1").strip().lower() not in (
+        "0", "false", "off", "no",
+    )
+
+
+def frspec_vocab_size() -> int:
+    try:
+        v = int(os.environ.get("MLX_DSPARK_FRSPEC_V", "65536"))
+    except ValueError:
+        v = 65536
+    return max(8192, min(131072, (v // 256) * 256))
+
+
+def _build_inkling_frspec_ids(snorm_np, target_v: int, vocab_out: int = 200058):
+    """Build frequency-ranked Inkling-2-Mini draft shortlist from tiktoken block order +
+    DFlash 2 successor_codebook L2 norm. Returns (sorted_ids_np, is_ascii_mask_np) or None."""
+    import base64
+    import numpy as np
+
+    tik_path = None
+    try:
+        from huggingface_hub import snapshot_download
+        p = snapshot_download("thinkingmachines/Inkling-2-Mini", local_files_only=True)
+        cand = os.path.join(p, "tiktoken", "tokenizer.model")
+        if os.path.isfile(cand):
+            tik_path = cand
+    except Exception:
+        pass
+    if tik_path is None:
+        return None
+
+    raw_bytes = [b""] * vocab_out
+    with open(tik_path, "rb") as f:
+        for line in f:
+            parts = line.strip().split(b" ")
+            if len(parts) == 2:
+                tid = int(parts[1])
+                if tid < vocab_out:
+                    raw_bytes[tid] = base64.b64decode(parts[0])
+
+    is_ascii = np.zeros(vocab_out, dtype=bool)
+    core = []
+    sp_alpha_lo, sp_alpha_hi = [], []
+    alpha_lo, alpha_mid, alpha_hi = [], [], []
+    other = []
+    for tid in range(vocab_out):
+        b = raw_bytes[tid]
+        if tid < 256 or tid >= 199998 or not b:
+            core.append(tid)
+            is_ascii[tid] = True
+            continue
+        if all((32 <= c <= 126) or c in (9, 10, 13) for c in b):
+            is_ascii[tid] = True
+        if all(c in b" \t\n\r" for c in b) or all(48 <= c <= 57 for c in b):
+            core.append(tid)
+            continue
+        if b[0] == 32:
+            rest = b[1:]
+            if rest and all(65 <= c <= 90 or 97 <= c <= 122 for c in rest):
+                (sp_alpha_lo if tid < 196976 else sp_alpha_hi).append(tid)
+            elif rest and all(32 <= c <= 126 for c in rest):
+                core.append(tid)
+            else:
+                other.append(tid)
+        elif all(65 <= c <= 90 or 97 <= c <= 122 for c in b):
+            if tid < 5100:
+                alpha_lo.append(tid)
+            elif tid < 145500:
+                alpha_mid.append(tid)
+            else:
+                alpha_hi.append(tid)
+        elif all(32 <= c <= 126 for c in b):
+            core.append(tid)
+        else:
+            other.append(tid)
+
+    def _rank(ids_list, w_pos: float, w_norm: float):
+        if not ids_list:
+            return []
+        arr = np.array(ids_list, dtype=np.int32)
+        n = len(arr)
+        pos_s = 1.0 - (np.arange(n, dtype=np.float32) / max(n - 1, 1))
+        ns = snorm_np[arr].astype(np.float32)
+        ns = (ns - ns.mean()) / (ns.std() + 1e-6)
+        ns = np.clip((ns + 2.0) / 4.0, 0.0, 1.0)
+        return arr[np.argsort(-(w_pos * pos_s + w_norm * ns))].tolist()
+
+    sp_lo_r = _rank(sp_alpha_lo, 0.75, 0.25)
+    sp_hi_r = _rank(sp_alpha_hi, 0.50, 0.50)
+    al_mid_r = _rank(alpha_mid, 0.35, 0.65)
+    al_hi_r = _rank(alpha_hi, 0.50, 0.50)
+
+    base = list(dict.fromkeys(core + alpha_lo))
+    rem = max(0, target_v - len(base))
+    n_sp_hi = min(len(sp_hi_r), max(1500, rem // 16))
+    n_al_hi = min(len(al_hi_r), max(1500, rem // 16))
+    rem2 = max(0, rem - n_sp_hi - n_al_hi)
+    n_sp_lo = min(len(sp_lo_r), int(rem2 * 0.56))
+    n_al_mid = min(len(al_mid_r), rem2 - n_sp_lo)
+
+    chosen = list(dict.fromkeys(
+        base + sp_lo_r[:n_sp_lo] + sp_hi_r[:n_sp_hi] + al_mid_r[:n_al_mid] + al_hi_r[:n_al_hi]
+    ))
+    if len(chosen) < target_v:
+        seen = set(chosen)
+        for t in sp_lo_r[n_sp_lo:] + al_mid_r[n_al_mid:] + sp_hi_r[n_sp_hi:] + al_hi_r[n_al_hi:] + other:
+            if t not in seen:
+                chosen.append(t)
+                seen.add(t)
+                if len(chosen) >= target_v:
+                    break
+    return np.array(sorted(chosen[:target_v]), dtype=np.int32), is_ascii
+
+
+def install_frspec_shortlist(drafter, vocab_size: int | None = None) -> bool:
+    """Install lossless FR-Spec draft vocabulary shortlisting on a bound DFlash 2 drafter.
+
+    Slices the bound 8-bit `lm_head` (fp32 scales/biases, exact `skinny_qmm` fp32 output) down to
+    a frequency-ranked `V_short` (default 49,152 -> 113 MB vs 521 MB, -1.1 ms/rd) plus per-prompt
+    dynamic OOV prompt tokens. Automatically falls back to the full 200k head when a prompt has
+    >5% non-ASCII tokens (multilingual safety) or when `MLX_DSPARK_FRSPEC=0`.
+    """
+    import numpy as np
+
+    if drafter is None or drafter.__dict__.get("_turbo_frspec"):
+        return bool(drafter is not None and drafter.__dict__.get("_turbo_frspec"))
+    sel = getattr(drafter, "candidate_selector", None)
+    qh = getattr(getattr(drafter, "lm_head", None), "_qh", None)
+    vocab_out = int(getattr(drafter, "vocab_out", 0) or 0)
+    if (
+        sel is None
+        or qh is None
+        or vocab_out != 200058
+        or not K.head_mma_ok(qh)
+        or not (mx.metal.is_available() and mx.default_device() == mx.gpu)
+    ):
+        return False
+
+    v_short = frspec_vocab_size() if vocab_size is None else int(vocab_size)
+    v_short = max(8192, min(131072, (v_short // 256) * 256))
+    snorm = np.asarray(
+        mx.sqrt((sel.successor_codebook[:vocab_out].astype(mx.float32) ** 2).sum(axis=-1))
+    )
+    built = _build_inkling_frspec_ids(snorm, v_short, vocab_out=vocab_out)
+    if built is None:
+        return False
+    sids_np, is_ascii = built
+    sids_mx = mx.array(sids_np, dtype=mx.int32)
+    sub_q = nn.QuantizedLinear(
+        int(qh.scales.shape[1] * qh.group_size), int(len(sids_np)),
+        bias=False, group_size=int(qh.group_size), bits=int(qh.bits),
+    )
+    sub_q.weight = mx.contiguous(qh.weight[sids_mx])
+    sub_q.scales = mx.contiguous(qh.scales[sids_mx])
+    sub_q.biases = mx.contiguous(qh.biases[sids_mx])
+    mx.eval(sids_mx, sub_q.weight, sub_q.scales, sub_q.biases)
+
+    state = {
+        "v_short": int(len(sids_np)),
+        "sids_set": set(sids_np.tolist()),
+        "sids_mx": sids_mx,
+        "sub_q": sub_q,
+        "qh_full": qh,
+        "is_ascii": is_ascii,
+        "prompt_active": True,
+        "extra_ids": None,
+        "extra_q": None,
+    }
+    drafter.__dict__["_turbo_frspec"] = state
+
+    def prepare_frspec_prompt(self, prompt_ids: list[int]) -> None:
+        st = self.__dict__.get("_turbo_frspec")
+        if st is None or not frspec_enabled():
+            if st is not None:
+                st["prompt_active"] = False
+            return
+        if not prompt_ids:
+            st["prompt_active"] = True
+            st["extra_ids"] = None
+            st["extra_q"] = None
+            return
+        # Multilingual auto-fallback: if >5% of prompt tokens are non-ASCII, use full 200k head
+        is_asc = st["is_ascii"]
+        n_non_ascii = sum(1 for t in prompt_ids if 0 <= int(t) < len(is_asc) and not is_asc[int(t)])
+        if n_non_ascii * 20 > len(prompt_ids):
+            st["prompt_active"] = False
+            st["extra_ids"] = None
+            st["extra_q"] = None
+            return
+        st["prompt_active"] = True
+        sids_set = st["sids_set"]
+        extra = sorted({
+            int(t) for t in prompt_ids
+            if 0 <= int(t) < vocab_out and int(t) not in sids_set
+        })[:2048]
+        if extra:
+            ex_mx = mx.array(extra, dtype=mx.int32)
+            qh_f = st["qh_full"]
+            ew = mx.contiguous(qh_f.weight[ex_mx])
+            es = mx.contiguous(qh_f.scales[ex_mx])
+            eb = mx.contiguous(qh_f.biases[ex_mx])
+            mx.eval(ex_mx, ew, es, eb)
+            st["extra_ids"] = ex_mx
+            st["extra_q"] = (ew, es, eb, int(qh_f.group_size), int(qh_f.bits))
+        else:
+            st["extra_ids"] = None
+            st["extra_q"] = None
+
+    orig_lattice = drafter._lattice
+
+    def _frspec_lattice(self, block, target_hidden, cache, cap: int, anchor_id: int):
+        st = self.__dict__.get("_turbo_frspec")
+        if (
+            st is None
+            or not frspec_enabled()
+            or not st["prompt_active"]
+            or self.selected_prefix_bridge is not None
+        ):
+            return orig_lattice(block, target_hidden, cache, cap, anchor_id)
+        from .dflash_model import topk_ids
+
+        sel = self.candidate_selector
+        hidden = self.forward_hidden(block, target_hidden, cache, logits_start=1)[0][:cap]
+        h_bf = hidden.astype(mx.bfloat16)
+        logits_s = K.quantized_head_rows(h_bf, st["sub_q"])
+        if st["extra_q"] is not None:
+            ew, es, eb, gs, bits = st["extra_q"]
+            logits_e = mx.quantized_matmul(
+                h_bf.astype(mx.float32), ew, es, eb, transpose=True, group_size=gs, bits=bits
+            ).astype(mx.float32)
+            logits_all = mx.concatenate([logits_s, logits_e], axis=-1)
+            id_map = mx.concatenate([st["sids_mx"], st["extra_ids"]], axis=0)
+        else:
+            logits_all = logits_s
+            id_map = st["sids_mx"]
+        local_ids = topk_ids(logits_all, sel.top_k)
+        unary = self._transform_unary(mx.take_along_axis(logits_all, local_ids, axis=-1))
+        candidate_ids = id_map[local_ids]
+        scores = sel.lattice(candidate_ids, unary, hidden, anchor_id)
+        if self._softcap_after:
+            cap_v = self.config.final_logit_softcapping
+            scores = mx.tanh(scores / cap_v) * cap_v
+        return candidate_ids, scores, hidden
+
+    drafter.prepare_frspec_prompt = types.MethodType(prepare_frspec_prompt, drafter)
+    drafter._lattice = types.MethodType(_frspec_lattice, drafter)
+    return True
+
+
 def install_turbo_drafter(drafter) -> bool:
-    """Install bit-exact DFlash 2 grouped-conv + single-pass K/V kernels on `drafter`."""
+    """Install bit-exact DFlash 2 grouped-conv + single-pass K/V kernels + lossless 8-bit packed
+    drafter projections (`MLX_DSPARK_DRAFTER_Q8=1`, default on) on `drafter`."""
     if drafter is None or drafter.__dict__.get(_TURBO_TAG):
         return bool(drafter is not None and drafter.__dict__.get(_TURBO_TAG))
     layers = getattr(drafter, "layers", None)
@@ -1206,6 +2326,82 @@ def install_turbo_drafter(drafter) -> bool:
     ac0 = getattr(layers[0], "attention_conv", None)
     if ac0 is None or int(getattr(ac0, "taps", 0)) != 2:
         return False
+
+    q8_on = os.environ.get("MLX_DSPARK_DRAFTER_Q8", "1").strip().lower() not in (
+        "0", "false", "off", "no",
+    )
+    if q8_on:
+        # Quantize large dense drafter projections to 8-bit affine gs64 (100% lossless: target verifies all tokens)
+        fc = getattr(drafter, "fc", None)
+        if type(fc) is nn.Linear and "bias" not in fc and fc.weight.shape[1] % 64 == 0:
+            qfc = nn.QuantizedLinear.from_linear(fc, group_size=64, bits=8)
+            mx.eval(qfc.parameters())
+            drafter.fc = qfc
+        for layer in layers:
+            attn = layer.self_attn
+            for pname in ("q_proj", "k_proj", "v_proj", "o_proj"):
+                lin = getattr(attn, pname, None)
+                if type(lin) is nn.Linear and "bias" not in lin and lin.weight.shape[1] % 64 == 0:
+                    ql = nn.QuantizedLinear.from_linear(lin, group_size=64, bits=8)
+                    mx.eval(ql.parameters())
+                    setattr(attn, pname, ql)
+            # Pack [k_proj; v_proj] into one 8-bit matmul
+            if (
+                isinstance(attn.k_proj, nn.QuantizedLinear)
+                and isinstance(attn.v_proj, nn.QuantizedLinear)
+                and attn.k_proj.bits == attn.v_proj.bits
+                and attn.k_proj.group_size == attn.v_proj.group_size
+            ):
+                nk = int(attn.k_proj.weight.shape[0])
+                kv_w = mx.concatenate([attn.k_proj.weight, attn.v_proj.weight], axis=0)
+                kv_s = mx.concatenate([attn.k_proj.scales, attn.v_proj.scales], axis=0)
+                kv_b = mx.concatenate([attn.k_proj.biases, attn.v_proj.biases], axis=0)
+                mx.eval(kv_w, kv_s, kv_b)
+                attn.__dict__["_turbo_kv_pack"] = (
+                    kv_w, kv_s, kv_b,
+                    int(attn.k_proj.group_size), int(attn.k_proj.bits),
+                    getattr(attn.k_proj, "mode", "affine"), nk,
+                )
+            mlp = layer.mlp
+            for pname in ("gate_proj", "up_proj", "down_proj"):
+                lin = getattr(mlp, pname, None)
+                if type(lin) is nn.Linear and "bias" not in lin and lin.weight.shape[1] % 64 == 0:
+                    ql = nn.QuantizedLinear.from_linear(lin, group_size=64, bits=8)
+                    mx.eval(ql.parameters())
+                    setattr(mlp, pname, ql)
+            # Pack [gate_proj; up_proj] into one 8-bit matmul
+            if (
+                isinstance(mlp.gate_proj, nn.QuantizedLinear)
+                and isinstance(mlp.up_proj, nn.QuantizedLinear)
+                and mlp.gate_proj.bits == mlp.up_proj.bits
+                and mlp.gate_proj.group_size == mlp.up_proj.group_size
+            ):
+                ng = int(mlp.gate_proj.weight.shape[0])
+                gu_w = mx.concatenate([mlp.gate_proj.weight, mlp.up_proj.weight], axis=0)
+                gu_s = mx.concatenate([mlp.gate_proj.scales, mlp.up_proj.scales], axis=0)
+                gu_b = mx.concatenate([mlp.gate_proj.biases, mlp.up_proj.biases], axis=0)
+                mx.eval(gu_w, gu_s, gu_b)
+                mlp.__dict__["_turbo_gu_pack"] = (
+                    gu_w, gu_s, gu_b,
+                    int(mlp.gate_proj.group_size), int(mlp.gate_proj.bits),
+                    getattr(mlp.gate_proj, "mode", "affine"), ng,
+                )
+
+    dmlp_base = layers[0].mlp.__class__
+
+    def _dmlp_call(self, x):
+        pack = self.__dict__.get("_turbo_gu_pack")
+        if pack is not None:
+            gu_w, gu_s, gu_b, gs, bits, mode, ng = pack
+            gu = mx.quantized_matmul(
+                x, gu_w, gu_s, gu_b, transpose=True, group_size=gs, bits=bits, mode=mode
+            )
+            return self.down_proj(nn.silu(gu[..., :ng]) * gu[..., ng:])
+        return dmlp_base.__call__(self, x)
+
+    turbo_dmlp_cls = type(f"Turbo{dmlp_base.__name__}", (dmlp_base,), {"__call__": _dmlp_call})
+    for layer in layers:
+        layer.mlp.__class__ = turbo_dmlp_cls
 
     dlayer_base = layers[0].__class__
 
@@ -1247,6 +2443,21 @@ def install_turbo_drafter(drafter) -> bool:
 
     dattn_base = layers[0].self_attn.__class__
 
+    def _dattn_kv(self, rows, rope, offset: int):
+        pack = self.__dict__.get("_turbo_kv_pack")
+        if pack is not None:
+            kv_w, kv_s, kv_b, gs, bits, mode, nk = pack
+            B, S, _ = rows.shape
+            kv = mx.quantized_matmul(
+                rows, kv_w, kv_s, kv_b, transpose=True, group_size=gs, bits=bits, mode=mode
+            )
+            keys = self.k_norm(
+                mx.contiguous(kv[..., :nk]).reshape(B, S, self.n_kv_heads, -1)
+            ).transpose(0, 2, 1, 3)
+            values = kv[..., nk:].reshape(B, S, self.n_kv_heads, -1).transpose(0, 2, 1, 3)
+            return rope(keys, offset=offset), values
+        return dattn_base._kv(self, rows, rope, offset)
+
     def _dattn_call(self, x, x_ctx, rope, cache):
         B, L, _ = x.shape
         x_ctx = self._window_rows(x_ctx, cache)
@@ -1276,10 +2487,12 @@ def install_turbo_drafter(drafter) -> bool:
         return self.o_proj(output.transpose(0, 2, 1, 3).reshape(B, L, -1))
 
     turbo_dattn_cls = type(
-        f"Turbo{dattn_base.__name__}", (dattn_base,), {"__call__": _dattn_call}
+        f"Turbo{dattn_base.__name__}", (dattn_base,), {"__call__": _dattn_call, "_kv": _dattn_kv}
     )
     for layer in layers:
         layer.self_attn.__class__ = turbo_dattn_cls
 
     drafter.__dict__[_TURBO_TAG] = True
+    if frspec_enabled():
+        install_frspec_shortlist(drafter)
     return True

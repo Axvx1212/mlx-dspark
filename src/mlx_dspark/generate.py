@@ -17,6 +17,7 @@ import contextlib
 import copy
 import functools
 import json
+import os
 import time
 import weakref
 from dataclasses import dataclass
@@ -778,7 +779,17 @@ def dflash_generate(
     tree_on = (tree is not None and temperature <= 0.0
                and getattr(drafter, "selects_paths", False)
                and target_model.tree_ready())
-    from .tree_sampling import SAMPLED_TREE_ENABLED, device_sampled_tree, verify_sampled_tree_sparse_gpu
+    from . import inkling_turbo as _inkling_turbo
+    from .tree_sampling import (
+        SAMPLED_TREE_ENABLED,
+        dcut_tau_t0,
+        device_sampled_tree,
+        device_tree_dcut,
+        tree_nodes_t0,
+        tree_nodes_t1,
+        verify_sampled_tree_sparse_gpu,
+        walk_masked,
+    )
     sampled_tree_on = (
         temperature > 0.0
         and SAMPLED_TREE_ENABLED
@@ -797,6 +808,9 @@ def dflash_generate(
 
     ids = prompt_ids if prompt_ids is not None else encode_prompt(
         tokenizer, prompt, use_chat=apply_chat_template)
+    prep_frspec = getattr(drafter, "prepare_frspec_prompt", None)
+    if prep_frspec is not None:
+        prep_frspec(ids)
     # Prefix caching (checkpoint mode, server path): the caller may pass a target cache
     # already holding the first `reuse_len` tokens plus a DFlashCtxWindow of the drafter's
     # projected ctx rows ending at that boundary — then only the suffix is prefilled and
@@ -915,27 +929,43 @@ def dflash_generate(
 
     index = None
     lookup_rounds = 0
-    if lookup_drafts:
+    _inkling_target = bool(getattr(target_model, "_inkling", False))
+    _smart_lookup = (
+        (not lookup_drafts)
+        and _inkling_target
+        and os.environ.get("MLX_DSPARK_SMART_LOOKUP", "0").strip().lower()
+        in ("1", "true", "on", "yes")
+    )
+    if lookup_drafts or _smart_lookup:
         from .lookup import LongDraftGate, NGramIndex  # deferred: lookup.py imports this module
 
-        # Same 4-gram-minimum hybrid drafting as the dspark loop: on a copy run a free
-        # n-gram continuation is verified INSTEAD of running the DFlash drafter this round.
-        # 4 is load-bearing (trigrams fire spuriously on chat, forgoing a productive block).
-        index = NGramIndex(min_n=4, max_n=5, max_draft=max(1, lookup_max_draft))
+        if _inkling_target:
+            # MoE-safe high-confidence lookup (Vein 4a): require >=8-token verbatim suffix
+            # matches so it never fires spuriously on natural chat/math, and cap draft width
+            # at 11 (long_draft=15 -> W<=16) so every copy verify stays inside MegaMoE v3!
+            _lk_min_n = 8
+            _lk_max_n = 10
+            _lk_base = min(max(1, lookup_max_draft), 11) if lookup_drafts else 11
+            _lk_long = min(lookup_long_draft, 15) if lookup_drafts else 15
+        else:
+            # Same 4-gram-minimum hybrid drafting as the dspark loop: on a copy run a free
+            # n-gram continuation is verified INSTEAD of running the DFlash drafter this round.
+            # 4 is load-bearing (trigrams fire spuriously on chat, forgoing a productive block).
+            _lk_min_n = 4
+            _lk_max_n = 5
+            _lk_base = max(1, lookup_max_draft)
+            _lk_long = lookup_long_draft
+        index = NGramIndex(min_n=_lk_min_n, max_n=_lk_max_n, max_draft=_lk_base)
         index.extend(ids + [pending])
         lk_gate = LongDraftGate()
 
     st.update(out_ids)
     while len(out_ids) < max_new_tokens and pending not in eos_ids and not st.stopped:
-        # ---- free copy draft (a 4-gram+ suffix match extends an earlier occurrence): verify
-        # that continuation instead of running the DFlash drafter this round. DFlash caches
-        # ctx KV only (advanced inside the draft call from pending_ctx), so a copy round —
-        # which skips the draft call — rides its committed ctx on pending_ctx: the concat
-        # below keeps the positions contiguous, and the next drafter round appends the whole
-        # accumulated window (sliding heads trim it on append, so it self-bounds). Lossless:
+        # ---- free copy draft (a high-confidence suffix match extends an earlier occurrence):
+        # verify that continuation instead of running the DFlash drafter this round. Lossless:
         # the target verifies every copied token; a bad copy just costs acceptance.
         lk_draft = index.propose(
-            long_draft=lookup_long_draft if lk_gate.allowed else None,
+            long_draft=_lk_long if lk_gate.allowed else None,
         )[: max_new_tokens - len(out_ids)] if index is not None else []
         if lk_draft:
             lookup_rounds += 1
@@ -963,7 +993,7 @@ def dflash_generate(
                 n = int(n_arr.item())
                 tt = tt_arr.tolist()
                 committed = lk_draft[:n] + [tt[n]]
-            lk_gate.update(len(lk_draft), n, max(1, lookup_max_draft))
+            lk_gate.update(len(lk_draft), n, _lk_base)
             target_forwards += 1
             accept_lengths.append(len(committed))
             if on_round is not None:
@@ -1004,18 +1034,31 @@ def dflash_generate(
             cand_a, sc_a, _ = drafter.select_lattice(
                 block, pending_ctx, dcache, cap=cap, anchor_id=pending
             )
-            n_nodes = min(cap, tree_cap)
+            want_t1 = tree_nodes_t1() if getattr(target_model, "_inkling", False) else 0
+            if want_t1 <= 0 and tree is not None and tree > cap:
+                want_t1 = tree
+            n_nodes = min(want_t1 if (want_t1 > cap and cap == kdraft) else cap, tree_cap)
             dtree, child_q, child_cidx, parent_cand = device_sampled_tree(
                 cand_a, sc_a, n_nodes, pending, temperature, conv_k=conv_k
             )
-            mx.async_eval(dtree.tokens, dtree.parent, child_q, child_cidx, parent_cand)
-            v_logits, v_fused = target_model.verify_tree(dtree, cache, tap)
+            rmask = getattr(dtree, "row_mask", None)
+            if rmask is not None:
+                mx.async_eval(dtree.tokens, dtree.parent, child_q, child_cidx, parent_cand, rmask)
+            else:
+                mx.async_eval(dtree.tokens, dtree.parent, child_q, child_cidx, parent_cand)
+            with _inkling_turbo.row_mask_scope(rmask):
+                v_logits, v_fused = target_model.verify_tree(dtree, cache, tap)
             p_gpu = truncate_probs(
                 mx.softmax(v_logits[0].astype(mx.float32) / float(temperature), axis=-1),
                 top_p, top_k,
             )
             p_at_cand = mx.take_along_axis(p_gpu, parent_cand, axis=-1)
-            mx.eval(p_at_cand, dtree.tokens, dtree.parent, child_q, child_cidx, parent_cand)
+            if rmask is not None:
+                mx.eval(p_at_cand, dtree.tokens, dtree.parent, child_q, child_cidx, parent_cand, rmask)
+                rmask_list = rmask.tolist()
+            else:
+                mx.eval(p_at_cand, dtree.tokens, dtree.parent, child_q, child_cidx, parent_cand)
+                rmask_list = None
             tokens_list = dtree.tokens.tolist()
             parent_list = dtree.parent.tolist()
             tree_path, bonus = verify_sampled_tree_sparse_gpu(
@@ -1027,6 +1070,7 @@ def dflash_generate(
                 _np.asarray(child_cidx),
                 _np.asarray(parent_cand),
                 sampled_rng,
+                row_mask=rmask_list,
             )
             n = len(tree_path) - 1
             drafted = tokens_list[1:]
@@ -1088,14 +1132,27 @@ def dflash_generate(
             # widen past the chain only at the FULL block (where the wide tree was priced) —
             # never when a depth capper / pinned cap shrank this round's cap (the server
             # passes that shrunk cap as max_draft_tokens, so cap_ceiling can't tell)
-            n_nodes = min(tree if (tree > cap and cap == kdraft) else cap, tree_cap)
-            dtree = device_tree(cand_a, sc_a, n_nodes, pending, conv_k)
-            mx.async_eval(dtree.tokens, dtree.parent)
-            v_logits, v_fused = target_model.verify_tree(dtree, cache, tap)
+            want_t0 = tree if tree > cap else (tree_nodes_t0() if getattr(target_model, "_inkling", False) else 0)
+            n_nodes = min(want_t0 if (want_t0 > cap and cap == kdraft) else cap, tree_cap)
+            tau_t0 = dcut_tau_t0() if getattr(target_model, "_inkling", False) else 0.0
+            if tau_t0 > 0.0:
+                dtree, rmask = device_tree_dcut(cand_a, sc_a, n_nodes, pending, conv_k, tau=tau_t0)
+                mx.async_eval(dtree.tokens, dtree.parent, rmask)
+            else:
+                dtree = device_tree(cand_a, sc_a, n_nodes, pending, conv_k)
+                rmask = None
+                mx.async_eval(dtree.tokens, dtree.parent)
+            with _inkling_turbo.row_mask_scope(rmask):
+                v_logits, v_fused = target_model.verify_tree(dtree, cache, tap)
             tt_arr = mx.argmax(v_logits[0], axis=-1)
-            mx.eval(tt_arr, dtree.tokens, dtree.parent)
+            if rmask is not None:
+                mx.eval(tt_arr, dtree.tokens, dtree.parent, rmask)
+                rmask_list = rmask.tolist()
+            else:
+                mx.eval(tt_arr, dtree.tokens, dtree.parent)
+                rmask_list = None
             htree = dtree.to_host()
-            tree_path, bonus = htree.walk(tt_arr.tolist())
+            tree_path, bonus = walk_masked(htree, tt_arr.tolist(), rmask_list)
             n = len(tree_path) - 1
             drafted = htree.tokens[1:]
             committed = [htree.tokens[r] for r in tree_path[1:]] + [bonus]
@@ -1512,6 +1569,9 @@ def speculative_generate(
     # --- tokenize prompt ---
     ids = prompt_ids if prompt_ids is not None else encode_prompt(
         tokenizer, prompt, use_chat=apply_chat_template)
+    prep_frspec = getattr(drafter, "prepare_frspec_prompt", None)
+    if prep_frspec is not None:
+        prep_frspec(ids)
 
     # Prefix caching: the caller may pass a target cache + drafter ctx already holding the
     # first `reuse_len` tokens (a shared conversation prefix); then we only prefill the

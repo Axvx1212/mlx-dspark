@@ -284,9 +284,15 @@ class Target:
         else:
             self._recurrence = None
         self.is_hybrid = self._recurrence is not None
-        if kv_bits and self.is_vlm:
-            raise ValueError("--kv-bits is supported for mlx-lm text targets only "
-                             "(the mlx-vlm/gemma-4 cache layout is managed by mlx-vlm)")
+        if kv_bits and self.is_vlm and not self._inkling:
+            raise ValueError("--kv-bits is supported for mlx-lm text targets and Inkling 2 only "
+                             "(other mlx-vlm cache layouts are managed by mlx-vlm)")
+        if kv_bits and self._inkling and int(kv_bits) != 8:
+            raise ValueError("Inkling 2 global-layer KV quantization currently supports --kv-bits 8 only")
+        if kv_bits is None and self._inkling:
+            _env_kv = os.environ.get("MLX_DSPARK_INKLING_KV_BITS", "").strip()
+            if _env_kv == "8":
+                kv_bits = 8
         if kv_bits and self._recurrence == "mamba2":
             raise ValueError("--kv-bits is not yet supported for Mamba-2 hybrid targets "
                              "(nemotron_h) — the mixed-cache path is only validated on the "
@@ -329,7 +335,11 @@ class Target:
         if self._inkling:
             from .inkling_fused import make_cache
 
-            return make_cache(self.model.language_model)     # in-place KV caches when cleared
+            return make_cache(
+                self.model.language_model,
+                kv_bits=self.kv_bits,
+                kv_group_size=self.kv_group_size,
+            )     # in-place KV caches when cleared
         if self.is_vlm:
             return self.model.language_model.make_cache()
         from mlx_lm.models.cache import make_prompt_cache

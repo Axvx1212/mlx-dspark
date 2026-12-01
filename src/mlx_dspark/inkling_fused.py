@@ -1789,14 +1789,15 @@ def kv_caches(language_model) -> bool:
     return bool(language_model.__dict__.get(_KV, False))
 
 
-def make_cache(language_model) -> list:
+def make_cache(language_model, *, kv_bits: int | None = None, kv_group_size: int = 64) -> list:
     """The model's layer-visit caches, with the in-place KV caches where the self-test cleared
-    them (``inkling_cache``); the stock mlx-vlm caches otherwise."""
+    them (``inkling_cache``); the stock mlx-vlm caches otherwise. When ``kv_bits == 8``, global
+    layer visits use ``QuantizedSinkKVCache`` (47% less KV memory & bandwidth)."""
     cache = language_model.make_cache()
     if kv_caches(language_model):
         from .inkling_cache import convert
 
-        convert(cache)
+        convert(cache, kv_bits=kv_bits, kv_group_size=kv_group_size)
     return cache
 
 

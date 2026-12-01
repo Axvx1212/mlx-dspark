@@ -1,4 +1,8 @@
-"""Generate Metal library for single-primitive MegaMoESConvOp (concurrent up||gate + fused swiglu + combine_sconv)."""
+"""Generate Metal library for single-primitive MegaMoESConvOp v3:
+  - Mask-aware compact route + sort + run descriptors for rows 1..16 (zero-sync GPU D-cut)
+  - Pipelined up_proj -> gate_proj (no inter-dispatch barrier) + active-route softcapped SwiGLU
+  - Fixed-grid down_proj + mask-aware combine_routes + mlp_sconv + residual (chain & tree, rows 1..16)
+"""
 
 import sys
 from hashlib import sha256
@@ -11,71 +15,215 @@ source = [
     K._HEADER,
 ]
 
-# 1. Router GEMV (bf16 x @ bf16 gate^T -> fp32 logits [R, 128])
-source.append(r"""
-kernel void turbo_router_gemv(
-    device const bfloat* x [[buffer(0)]],
-    device const bfloat* gate [[buffer(1)]],
-    device float* logits [[buffer(2)]],
-    constant int& R [[buffer(3)]],
-    uint3 tgid [[threadgroup_position_in_grid]],
-    uint lane [[thread_index_in_simdgroup]],
-    uint sg [[simdgroup_index_in_threadgroup]]) {
-    constexpr int H = 2304;
-    constexpr int E = 128;
-    const int row = int(tgid.z);
-    const int e = int(tgid.y) * 4 + int(sg);
-    if (row >= R || e >= E) return;
-    const device uint16_t* xp = (const device uint16_t*)x + size_t(row) * H;
-    const device uint16_t* gp = (const device uint16_t*)gate + size_t(e) * H;
-    float acc = 0.0f;
-    for (int k = int(lane) * 4; k < H; k += 128) {
-        const float4 xv = as_type<float4>(uint4(*(const device packed_ushort4*)(xp + k)) << 16);
-        const float4 gv = as_type<float4>(uint4(*(const device packed_ushort4*)(gp + k)) << 16);
-        acc += (xv.x * gv.x + xv.y * gv.y) + (xv.z * gv.z + xv.w * gv.w);
-    }
-    acc = simd_sum(acc);
-    if (lane == 0) logits[size_t(row) * E + e] = acc;
-}
-""")
-
-# 2. Compact route kernels for rows 1..8
-for rows in range(1, 9):
+# 1. Compact mask-aware route kernels for rows 1..16
+#    rows 1..8:  1 threadgroup of rows * 128 threads (1 expert/thread)
+#    rows 9..16: 1 threadgroup of rows * 64 threads  (2 experts/thread, <= 1024 threads/TG)
+#    Writes count[0] = unique active experts, count[1] = active route count (for SwiGLU skip).
+for rows in range(1, 17):
     name = f"turbo_route_{rows}"
-    body = K._route_source(128, 8, rows, 8.0)
-    body = body.replace(
-        "threadgroup int tg_expert[R];", "threadgroup int tg_expert[R], sorted[R];"
-    )
-    body = body.replace("eids[pos] = mine;", "sorted[pos] = mine; eids[pos] = mine;")
-    body += """
+    if rows <= 8:
+        source.append(f"""kernel void {name}(
+    device const float* logits [[buffer(0)]],
+    device const float* bias [[buffer(1)]],
+    device int* eids [[buffer(2)]],
+    device int* src [[buffer(3)]],
+    device int* order [[buffer(4)]],
+    device float* wts [[buffer(5)]],
+    device uint* runs [[buffer(6)]],
+    device uint* count [[buffer(7)]],
+    device const uchar* row_mask [[buffer(8)]],
+    uint3 thread_position_in_threadgroup [[thread_position_in_threadgroup]]) {{
+    constexpr int E = 128;
+    constexpr int TOPK = 8;
+    constexpr int NR = {rows};
+    constexpr int R = NR * TOPK;
+    const uint t = thread_position_in_threadgroup.x;
+    const uint row = t / E;
+    const uint e = t % E;
+    const bool row_act = (row_mask[row] != 0);
+    threadgroup float tg_key[NR * E];
+    threadgroup float tg_score[R];
+    threadgroup int tg_expert[R], sorted[R];
+    float score = 0.0f;
+    float key = 0.0f;
+    if (row_act) {{
+        const float logit = logits[t];
+        const float y = 1.0f / (1.0f + metal::precise::exp(metal::abs(logit)));
+        score = (logit < 0.0f) ? y : (1.0f - y);
+        const float biased = score + bias[e];
+        key = -biased;
+    }}
+    tg_key[t] = key;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (t == 0) {
+    if (row_act) {{
+        const bool kn = metal::isnan(key);
+        int rank = 0;
+        for (int j = 0; j < E; ++j) {{
+            const float other = tg_key[row * E + j];
+            const bool on = metal::isnan(other);
+            const bool before = (kn | on) ? ((!on) & kn) : (other < key);
+            const bool after = (kn | on) ? ((!kn) & on) : (key < other);
+            rank += (before || (!after && uint(j) < e)) ? 1 : 0;
+        }}
+        if (rank < TOPK) {{
+            tg_expert[row * TOPK + rank] = int(e);
+            tg_score[row * TOPK + rank] = score;
+        }}
+    }} else if (e < uint(TOPK)) {{
+        tg_expert[row * TOPK + e] = E + 1;
+        tg_score[row * TOPK + e] = 0.0f;
+    }}
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (t < uint(R)) {{
+        const uint rrow = t / TOPK;
+        if (row_mask[rrow] != 0) {{
+            float total = 0.0f;
+            for (int j = 0; j < TOPK; ++j) total = tg_score[rrow * TOPK + j] + total;
+            const float denom = total + 1e-20f;
+            const float share = tg_score[t] / denom;
+            wts[t] = share * 8.0f;
+        }} else {{
+            wts[t] = 0.0f;
+        }}
+        const int mine = tg_expert[t];
+        int pos = 0;
+        for (int r = 0; r < R; ++r) {{
+            const int other = tg_expert[r];
+            pos += (other < mine || (other == mine && uint(r) < t)) ? 1 : 0;
+        }}
+        sorted[pos] = mine;
+        eids[pos] = mine;
+        src[pos] = int(rrow);
+        order[pos] = int(t);
+    }}
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (t == 0) {{
         uint u = 0;
-        for (uint first = 0; first < R; ) {
+        uint active_r = 0;
+        for (uint first = 0; first < R; ) {{
+            if (sorted[first] >= E) break;
             uint end = first + 1;
             while (end < R && sorted[end] == sorted[first]) ++end;
             runs[3 * u] = uint(sorted[first]);
             runs[3 * u + 1] = first;
             runs[3 * u + 2] = end - first;
             ++u;
+            active_r = end;
             first = end;
-        }
+        }}
         count[0] = u;
-    }"""
-    source.append(f"""kernel void {name}(
-        device const float* logits [[buffer(0)]],
-        device const float* bias [[buffer(1)]],
-        device int* eids [[buffer(2)]],
-        device int* src [[buffer(3)]],
-        device int* order [[buffer(4)]],
-        device float* wts [[buffer(5)]],
-        device uint* runs [[buffer(6)]],
-        device uint* count [[buffer(7)]],
-        uint3 thread_position_in_threadgroup [[thread_position_in_threadgroup]]) {{
-        {body}
-    }}""")
+        count[1] = active_r;
+    }}
+}}""")
+    else:
+        source.append(f"""kernel void {name}(
+    device const float* logits [[buffer(0)]],
+    device const float* bias [[buffer(1)]],
+    device int* eids [[buffer(2)]],
+    device int* src [[buffer(3)]],
+    device int* order [[buffer(4)]],
+    device float* wts [[buffer(5)]],
+    device uint* runs [[buffer(6)]],
+    device uint* count [[buffer(7)]],
+    device const uchar* row_mask [[buffer(8)]],
+    uint3 thread_position_in_threadgroup [[thread_position_in_threadgroup]]) {{
+    constexpr int E = 128;
+    constexpr int TOPK = 8;
+    constexpr int NR = {rows};
+    constexpr int R = NR * TOPK;
+    const uint t = thread_position_in_threadgroup.x;
+    const uint row = t / 64u;
+    const uint e0 = t % 64u;
+    const uint e1 = e0 + 64u;
+    const bool row_act = (row_mask[row] != 0);
+    threadgroup float tg_key[NR * E];
+    threadgroup float tg_score[R];
+    threadgroup int tg_expert[R], sorted[R];
+    float score0 = 0.0f, key0 = 0.0f;
+    float score1 = 0.0f, key1 = 0.0f;
+    if (row_act) {{
+        const float l0 = logits[row * E + e0];
+        const float y0 = 1.0f / (1.0f + metal::precise::exp(metal::abs(l0)));
+        score0 = (l0 < 0.0f) ? y0 : (1.0f - y0);
+        key0 = -(score0 + bias[e0]);
+        const float l1 = logits[row * E + e1];
+        const float y1 = 1.0f / (1.0f + metal::precise::exp(metal::abs(l1)));
+        score1 = (l1 < 0.0f) ? y1 : (1.0f - y1);
+        key1 = -(score1 + bias[e1]);
+    }}
+    tg_key[row * E + e0] = key0;
+    tg_key[row * E + e1] = key1;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (row_act) {{
+        const bool kn0 = metal::isnan(key0);
+        const bool kn1 = metal::isnan(key1);
+        int rank0 = 0, rank1 = 0;
+        for (int j = 0; j < E; ++j) {{
+            const float other = tg_key[row * E + j];
+            const bool on = metal::isnan(other);
+            const bool b0 = (kn0 | on) ? ((!on) & kn0) : (other < key0);
+            const bool a0 = (kn0 | on) ? ((!kn0) & on) : (key0 < other);
+            rank0 += (b0 || (!a0 && uint(j) < e0)) ? 1 : 0;
+            const bool b1 = (kn1 | on) ? ((!on) & kn1) : (other < key1);
+            const bool a1 = (kn1 | on) ? ((!kn1) & on) : (key1 < other);
+            rank1 += (b1 || (!a1 && uint(j) < e1)) ? 1 : 0;
+        }}
+        if (rank0 < TOPK) {{
+            tg_expert[row * TOPK + rank0] = int(e0);
+            tg_score[row * TOPK + rank0] = score0;
+        }}
+        if (rank1 < TOPK) {{
+            tg_expert[row * TOPK + rank1] = int(e1);
+            tg_score[row * TOPK + rank1] = score1;
+        }}
+    }} else if (e0 < uint(TOPK)) {{
+        tg_expert[row * TOPK + e0] = E + 1;
+        tg_score[row * TOPK + e0] = 0.0f;
+    }}
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (t < uint(R)) {{
+        const uint rrow = t / TOPK;
+        if (row_mask[rrow] != 0) {{
+            float total = 0.0f;
+            for (int j = 0; j < TOPK; ++j) total = tg_score[rrow * TOPK + j] + total;
+            const float denom = total + 1e-20f;
+            const float share = tg_score[t] / denom;
+            wts[t] = share * 8.0f;
+        }} else {{
+            wts[t] = 0.0f;
+        }}
+        const int mine = tg_expert[t];
+        int pos = 0;
+        for (int r = 0; r < R; ++r) {{
+            const int other = tg_expert[r];
+            pos += (other < mine || (other == mine && uint(r) < t)) ? 1 : 0;
+        }}
+        sorted[pos] = mine;
+        eids[pos] = mine;
+        src[pos] = int(rrow);
+        order[pos] = int(t);
+    }}
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (t == 0) {{
+        uint u = 0;
+        uint active_r = 0;
+        for (uint first = 0; first < R; ) {{
+            if (sorted[first] >= E) break;
+            uint end = first + 1;
+            while (end < R && sorted[end] == sorted[first]) ++end;
+            runs[3 * u] = uint(sorted[first]);
+            runs[3 * u + 1] = first;
+            runs[3 * u + 2] = end - first;
+            ++u;
+            active_r = end;
+            first = end;
+        }}
+        count[0] = u;
+        count[1] = active_r;
+    }}
+}}""")
 
-# 3. Compact fixed-grid expert projection kernels (bits in (4, 8), N in (1152, 2304))
+# 2. Compact fixed-grid expert projection kernels (bits in (4, 8), N in (1152, 2304))
 for bits, gs in ((4, 16), (8, 32)):
     for ki, n in ((2304, 1152), (1152, 2304)):
         name = f"turbo_proj_{bits}_{n}"
@@ -117,15 +265,15 @@ for bits, gs in ((4, 16), (8, 32)):
             {body}
         }}""")
 
-# 4. Native Metal softcapped SwiGLU (bit-exact to mlx_vlm._softcapped_swiglu)
+# 3. Native Metal softcapped SwiGLU (mask-aware via count[1] = active routes, bit-exact)
 source.append(r"""
 kernel void turbo_softcapped_swiglu(
     device const bfloat* up [[buffer(0)]],
     device const bfloat* gate [[buffer(1)]],
     device bfloat* out [[buffer(2)]],
-    constant int& N [[buffer(3)]],
+    device const uint* count [[buffer(3)]],
     uint i [[thread_position_in_grid]]) {
-    if (int(i) >= N) return;
+    if (i >= count[1] * 1152u) return;
     const float g = float(gate[i]);
     const float u = float(up[i]);
     const float y = 1.0f / (1.0f + metal::precise::exp(metal::abs(g)));
@@ -136,7 +284,16 @@ kernel void turbo_softcapped_swiglu(
 }
 """)
 
-# 5. Fused combine_routes + mlp_sconv + residual (chain and tree, bit-exact)
+# 4. Fused combine_routes + mlp_sconv + residual (chain and tree, mask-aware, bit-exact)
+source.append(r"""
+struct SConvParams {
+    int L;
+    int C;
+    float divisor;
+    int state_s1;
+    int res_s1;
+};
+""")
 for is_tree in (False, True):
     name = "turbo_combine_sconv_tree" if is_tree else "turbo_combine_sconv_chain"
     tap = (
@@ -144,16 +301,9 @@ for is_tree in (False, True):
         if is_tree
         else "int p = int(t) + j - 3;"
     )
-    extra_arg = "device const int* cidx [[buffer(7)]]," if is_tree else ""
-    p_idx = 8 if is_tree else 7
+    extra_arg = "device const int* cidx [[buffer(8)]]," if is_tree else ""
+    p_idx = 9 if is_tree else 8
     source.append(f"""
-struct SConvParams {{
-    int L;
-    int C;
-    float divisor;
-    int state_s1;
-    int res_s1;
-}};
 kernel void {name}(
     device const bfloat* d [[buffer(0)]],
     device const float* wts [[buffer(1)]],
@@ -162,6 +312,7 @@ kernel void {name}(
     device const float* res [[buffer(4)]],
     device bfloat* out [[buffer(5)]],
     device float* window [[buffer(6)]],
+    device const uchar* row_mask [[buffer(7)]],
     {extra_arg}
     constant SConvParams& P [[buffer({p_idx})]],
     uint3 tgid [[threadgroup_position_in_grid]],
@@ -173,16 +324,19 @@ kernel void {name}(
     const uint c = tgid.x * 32 + c_local;
     const int C = P.C;
     const int L = P.L;
-    threadgroup float tg_h[8][32];
+    threadgroup float tg_h[16][32];
     float h_bf = 0.0f;
+    const bool act = (int(t) < L) && (row_mask[t] != 0);
     if (int(c) < C && int(t) < L) {{
-        float acc = 0.0f;
-        for (int j = 0; j < TOPK; ++j) {{
-            const size_t r = size_t(t) * TOPK + j;
-            const float prod = static_cast<float>(d[r * C + c]) * wts[r];
-            acc = prod + acc;
+        if (act) {{
+            float acc = 0.0f;
+            for (int j = 0; j < TOPK; ++j) {{
+                const size_t r = size_t(t) * TOPK + j;
+                const float prod = static_cast<float>(d[r * C + c]) * wts[r];
+                acc = prod + acc;
+            }}
+            h_bf = static_cast<float>(static_cast<bfloat>(acc));
         }}
-        h_bf = static_cast<float>(static_cast<bfloat>(acc));
         tg_h[t][c_local] = h_bf;
         window[(W - 1 + t) * C + c] = h_bf;
         if (t == 0) {{
@@ -193,6 +347,10 @@ kernel void {name}(
     }}
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (int(c) >= C || int(t) >= L) return;
+    if (!act) {{
+        out[size_t(t) * C + c] = bfloat(res[size_t(t) * P.res_s1 + c]);
+        return;
+    }}
     float value = 0.0f;
     for (int j = 0; j < W; ++j) {{
         {tap}
@@ -209,13 +367,8 @@ kernel void {name}(
 """)
 
 text = "\n".join(source)
-# Note: SConvParams was declared twice if we emit in loop; fix by declaring once above loop!
-text = text.replace(
-    "\nstruct SConvParams {\n    int L;\n    int C;\n    float divisor;\n    int state_s1;\n    int res_s1;\n};\nkernel void turbo_combine_sconv_tree",
-    "\nkernel void turbo_combine_sconv_tree",
-)
 Path(sys.argv[1]).write_text(
-    'constexpr char turbo_shader_key[] = "itmoe_'
+    'constexpr char turbo_shader_key[] = "itmoe3_'
     + sha256(text.encode()).hexdigest()[:16]
     + '";\n'
     + 'constexpr char turbo_shader_source[] = R"ITMOE('

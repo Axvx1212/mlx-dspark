@@ -551,7 +551,7 @@ def _tiny_dflash2_for_dims(target, hidden: int):
 
 
 @pytest.mark.parametrize("make", [_tiny_hybrid, _tiny_dense])
-def test_dflash_generate_with_trees_reproduces_greedy_decoding(make):
+def test_dflash_generate_with_trees_reproduces_greedy_decoding(make, monkeypatch):
     from mlx_dspark.generate import dflash_generate, greedy_generate
 
     t = Target(make(), tokenizer=None)
@@ -563,10 +563,14 @@ def test_dflash_generate_with_trees_reproduces_greedy_decoding(make):
         res = dflash_generate(t, _Tok(), drafter, prompt_ids=PROMPT, max_new_tokens=40,
                               tree=tree)
         assert res.token_ids[:40] == ref[:40]
-    # sampling keeps chains (tree rounds are greedy-only)
     sampled = dflash_generate(t, _Tok(), drafter, prompt_ids=PROMPT, max_new_tokens=8,
                               tree=0, temperature=0.7, seed=1)
-    assert sampled.tree_rounds == 0
+    assert len(sampled.token_ids) == 8 and sampled.tree_rounds > 0
+
+    monkeypatch.setattr("mlx_dspark.tree_sampling.SAMPLED_TREE_ENABLED", False)
+    sampled_chain = dflash_generate(t, _Tok(), drafter, prompt_ids=PROMPT, max_new_tokens=8,
+                                    tree=0, temperature=0.7, seed=1)
+    assert len(sampled_chain.token_ids) == 8 and sampled_chain.tree_rounds == 0
 
 
 def test_tree_rounds_branch_on_an_uncertain_drafter():

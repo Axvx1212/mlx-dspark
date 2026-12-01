@@ -176,6 +176,7 @@ def draft_logits(language_model):
             flat = h.astype(mx.bfloat16).reshape(-1, h.shape[-1])
             return quantized_head_rows(flat, qh).reshape(*h.shape[:-1], -1)
 
+        project._qh = qh
         return project
     if gpu and qh is None and bf16_head:
         def project(h):
