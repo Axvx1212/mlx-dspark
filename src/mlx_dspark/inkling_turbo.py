@@ -2262,7 +2262,7 @@ def _build_inkling_frspec_ids(snorm_np, target_v: int, vocab_out: int = 200058):
 
 
 def install_frspec_shortlist(drafter, vocab_size: int | None = None) -> bool:
-    """Install lossless FR-Spec draft vocabulary shortlisting on a bound DFlash 2 drafter.
+    """Install target-verified lossless FR-Spec draft vocabulary shortlisting on a bound DFlash 2 drafter.
 
     Slices the bound 8-bit `lm_head` (fp32 scales/biases, exact `skinny_qmm` fp32 output) down to
     `V_short` rows (:func:`frspec_vocab_size`; 49,152 with the packaged empirical table, 65,536
@@ -2270,7 +2270,7 @@ def install_frspec_shortlist(drafter, vocab_size: int | None = None) -> bool:
     packaged measured-frequency rank (:func:`_load_frspec_table`; `MLX_DSPARK_FRSPEC_TABLE=stock`
     or a missing table restores the stock ranking of :func:`_build_inkling_frspec_ids`).
     Automatically falls back to the full 200k head when a prompt has >5% non-ASCII tokens
-    (multilingual safety) or when `MLX_DSPARK_FRSPEC=0`. Lossless either way: the target verifies.
+    (multilingual safety) or when `MLX_DSPARK_FRSPEC=0`. Target-verified lossless either way: every emitted token is verified by the full target model (T=0 greedy trajectories can differ across shortlist tables at near-tied bf16 logits due to tree-verify batch-width numerics).
     """
     import numpy as np
 

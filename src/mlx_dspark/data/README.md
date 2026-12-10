@@ -11,5 +11,5 @@ read by `inkling_turbo._load_frspec_table()`.
   PSF sources and base-model outputs on build-side prompts; 28.7 M tokens).
 - Build record: TPSExperiments `experiments/15-upstream-and-drafter-audit`, run
   `20261210T174220Z-exp15f` (`corpus_manifest.json`, `shortlist_offline_eval.json`).
-- Lossless: the target verifies every draft. `MLX_DSPARK_FRSPEC_TABLE=stock` restores the stock
+- Target-verified lossless: every emitted token is verified by the full target model (T=0 greedy trajectories can differ across shortlist tables at near-tied bf16 logits due to tree-verify batch-width numerics). `MLX_DSPARK_FRSPEC_TABLE=stock` restores the stock
   ranking (65,536 rows); a missing or corrupt file falls back to it automatically.
