@@ -19,10 +19,15 @@ from typing import Any
 
 import mlx.core as mx
 import mlx.nn as nn
-from mlx_lm.models.activations import swiglu
-from mlx_lm.models.base import BaseModelArgs, create_attention_mask, scaled_dot_product_attention
+from mlx_lm.models.base import BaseModelArgs
 from mlx_lm.models.cache import KVCache
-from mlx_lm.models.rope_utils import initialize_rope
+
+from ._mlx_lm_compat import (
+    create_attention_mask,
+    initialize_rope,
+    scaled_dot_product_attention,
+    swiglu,
+)
 
 
 def register() -> bool:

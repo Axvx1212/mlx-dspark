@@ -383,7 +383,7 @@ class Target:
     # byte-identical to the single-function version it replaced.
     def _body_mlxlm(self, ids, cache, tap):
         """Replicated mlx-lm forward through the final norm -> (hidden, fused|None)."""
-        from mlx_lm.models.base import create_attention_mask
+        from ._mlx_lm_compat import create_attention_mask
 
         mm = self._inner.model
         tapset = set(tap) if tap is not None else ()
@@ -400,7 +400,7 @@ class Target:
         """Replicates mlx-lm's hybrid text forward (qwen3_5-style: per-layer fa/ssm mask
         selection) with the residual-stream capture. Faithfulness is proven by
         :meth:`verify_tap` at load, exactly like the dense path."""
-        from mlx_lm.models.base import create_attention_mask, create_ssm_mask
+        from ._mlx_lm_compat import create_attention_mask, create_ssm_mask
 
         mm = self._inner.model
         tapset = set(tap) if tap is not None else ()
@@ -421,7 +421,7 @@ class Target:
         with ``.embeddings`` / ``.norm_f``; the cache list is COMPACTED (only ``M``/``*`` blocks
         hold a cache, indexed by a running counter — MoE/MLP blocks have none); and the per-layer
         mask is chosen by block type. Faithfulness is proven by :meth:`verify_tap` at load."""
-        from mlx_lm.models.base import create_attention_mask, create_ssm_mask
+        from ._mlx_lm_compat import create_attention_mask, create_ssm_mask
 
         bb = self._inner.backbone
         tapset = set(tap) if tap is not None else ()
@@ -455,7 +455,7 @@ class Target:
         is NOT compacted (one entry per layer — KVCache for attention, ArraysCache for conv), so
         it indexes by layer position exactly like the dense path. Faithfulness is proven by
         :meth:`verify_tap` at load."""
-        from mlx_lm.models.base import create_attention_mask, create_ssm_mask
+        from ._mlx_lm_compat import create_attention_mask, create_ssm_mask
 
         mm = self._inner.model   # Lfm2Model
         tapset = set(tap) if tap is not None else ()
@@ -491,7 +491,7 @@ class Target:
         RMSNorm bug class: no error anywhere, only lost acceptance). A tap at the very
         last unrolled layer is never reachable in the reference loop and is refused.
         Faithfulness of the forward itself is proven by :meth:`verify_tap` at load."""
-        from mlx_lm.models.base import create_attention_mask
+        from ._mlx_lm_compat import create_attention_mask
 
         mm = self._inner.model
         want = {t + 1 for t in tap} if tap is not None else ()
@@ -741,8 +741,7 @@ class Target:
         the eager cost, the same result). With nothing pending the hooks are a pure pass-through
         for the logits and leave the STORED state untouched (the new rows pend at rollback) —
         verify_tap()'s bit-exactness probe runs with them active."""
-        from mlx_lm.models.gated_delta import compute_g
-
+        from ._mlx_lm_compat import compute_g
         from .tree_gdn import chain_parent, eligible, tree_gated_delta
 
         gdn = self._gdn_modules[0]
@@ -970,7 +969,7 @@ class Target:
         p = self._pending
         if p is None:
             return
-        from mlx_lm.models.gated_delta import gated_delta_update
+        from ._mlx_lm_compat import gated_delta_update
 
         li = 0
         for c in p.cache:
@@ -1285,8 +1284,7 @@ class Target:
         if self._recurrence != "gated_delta":
             yield None
             return
-        from mlx_lm.models.gated_delta import compute_g
-
+        from ._mlx_lm_compat import compute_g
         from .tree_gdn import eligible as _tree_kernel_ok
         from .tree_gdn import tree_gated_delta
 
