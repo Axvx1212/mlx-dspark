@@ -90,6 +90,28 @@ def already_imported_shas(repo: Path, branch: str) -> set[str]:
     return found
 
 
+def runtime_subsumed(repo: Path, sha: str, files: list[str], runtime_prefix: str,
+                     ref: str = "HEAD") -> bool:
+    """True when every runtime file ``sha`` touches is already, at ``ref``, byte-identical to
+    the blob ``sha`` produced (a file ``sha`` deleted must be absent at ``ref`` too).
+
+    A local commit can fold in an upstream change without an ``Upstream-Commit:`` trailer
+    (fcc1d88 carried 2ebe3ed's multirow_attn / calibrate / sdpa_split blobs). Such a commit is
+    not "pending": applying it changes no runtime byte. Non-runtime files (tests, docs) are not
+    compared; they never reach the live server."""
+    runtime = [f for f in files if f.startswith(runtime_prefix)]
+    if not runtime:
+        return False
+    for f in runtime:
+        theirs = git(repo, "rev-parse", "-q", "--verify", f"{sha}:{f}", check=False)
+        ours = git(repo, "rev-parse", "-q", "--verify", f"{ref}:{f}", check=False)
+        if theirs.returncode != ours.returncode:
+            return False
+        if theirs.returncode == 0 and theirs.stdout.strip() != ours.stdout.strip():
+            return False
+    return True
+
+
 def classify_commit(
     sha: str,
     files: list[str],
@@ -299,6 +321,12 @@ def restart_and_verify_server(policy: dict, timeout_s: float = 90.0) -> tuple[bo
     return False, f"timed out after {timeout_s:.0f}s waiting for healthy server ({last_status})"
 
 
+def _record_subsumed(state: dict, r: dict, now: str) -> None:
+    """A subsumed commit is applied in content: move it out of ``skipped`` for good."""
+    state["applied"][r["sha"]] = {"subject": r["subject"], "at": now, "subsumed": True}
+    state["skipped"].pop(r["sha"], None)
+
+
 def write_markdown_summary(
     summary_path: Path | None,
     *,
@@ -316,7 +344,8 @@ def write_markdown_summary(
         f"- **Upstream range:** `{base_tag}..{ref}`",
         f"- **Mode:** `{'apply' if applied else 'check'}`",
         f"- **Accepted safe commits:** `{len(accepted)}`",
-        f"- **Skipped commits:** `{len(results) - len(accepted)}`",
+        f"- **Subsumed commits:** `{sum(r['status'] == 'SUBSUMED' for r in results)}`",
+        f"- **Skipped commits:** `{sum(r['status'].startswith('SKIP_') for r in results)}`",
         "",
     ]
     if results:
@@ -460,6 +489,14 @@ def cmd_upgrade(
         for sha in pending:
             files = commit_files(repo, sha)
             subj = commit_subject(repo, sha)
+            if runtime_subsumed(wt_dir, sha, files, policy["runtime_prefix"]):
+                others = [f for f in files if not f.startswith(policy["runtime_prefix"])]
+                reason = "runtime blobs already byte-identical in the local branch"
+                if others:     # not compared, never imported: name them so a reviewer can look
+                    reason += (f"; non-runtime files not compared: {', '.join(others[:3])}"
+                               + ("..." if len(others) > 3 else ""))
+                results.append({"sha": sha, "status": "SUBSUMED", "subject": subj, "reason": reason})
+                continue
             decision, reason = classify_commit(
                 sha, files, policy,
                 allow_commits=allow_commits,
@@ -531,7 +568,9 @@ def cmd_upgrade(
                 now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
                 state["last_checked"] = now
                 for r in results:
-                    if r["status"].startswith("SKIP_"):
+                    if r["status"] == "SUBSUMED":
+                        _record_subsumed(state, r, now)
+                    elif r["status"].startswith("SKIP_"):
                         state["skipped"][r["sha"]] = {
                             "status": r["status"], "subject": r["subject"], "reason": r["reason"],
                         }
@@ -601,6 +640,8 @@ def cmd_upgrade(
                 if r["status"] == "ACCEPT":
                     state["applied"][r["sha"]] = {"subject": r["subject"], "at": now, "backup_tag": backup_tag}
                     state["skipped"].pop(r["sha"], None)
+                elif r["status"] == "SUBSUMED":
+                    _record_subsumed(state, r, now)
                 elif r["status"].startswith("SKIP_"):
                     state["skipped"][r["sha"]] = {
                         "status": r["status"], "subject": r["subject"], "reason": r["reason"],

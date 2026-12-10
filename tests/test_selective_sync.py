@@ -207,6 +207,91 @@ class TestSelectiveSyncPolicy(unittest.TestCase):
             self.assertIn("LOCAL_TURBO", (local / "src" / "mlx_dspark" / "server.py").read_text())
             self.assertEqual((local / "src" / "mlx_dspark" / "inkling_fused.py").read_text(), "FUSED = 1\n")
 
+    def test_hotpath_commit_already_folded_in_locally_is_subsumed(self):
+        """2ebe3ed's case: a local lock commit carried an upstream hot-path change without an
+        Upstream-Commit trailer, so the commit kept showing up as SKIP_HOTPATH."""
+        with tempfile.TemporaryDirectory(prefix="test-selective-sync-sub-") as td:
+            root = Path(td)
+            upstream, local = root / "upstream", root / "local"
+            upstream.mkdir()
+
+            def g(repo, *args):
+                return subprocess.run(
+                    ["git", *args], cwd=repo, check=True, text=True, capture_output=True
+                )
+
+            g(upstream, "init", "-b", "main")
+            g(upstream, "config", "user.name", "Test")
+            g(upstream, "config", "user.email", "test@example.com")
+            pkg = upstream / "src" / "mlx_dspark"
+            pkg.mkdir(parents=True)
+            (pkg / "multirow_attn.py").write_text("MAX_SG = 32\n")
+            (pkg / "inkling_fused.py").write_text("FUSED = 1\n")
+            (upstream / "tests").mkdir()
+            (upstream / "tests" / "test_multirow_attn.py").write_text("T = 1\n")
+            g(upstream, "add", ".")
+            g(upstream, "commit", "-m", "base")
+            g(upstream, "tag", "v0.21.3")
+
+            g(root, "clone", str(upstream), str(local))
+            g(local, "remote", "rename", "origin", "upstream")
+            g(local, "config", "user.name", "Test")
+            g(local, "config", "user.email", "test@example.com")
+            policy = {
+                "schema_version": 2,
+                "upstream_remote": "upstream",
+                "upstream_url": str(upstream),
+                "upstream_branch": "main",
+                "base_tag": "v0.21.3",
+                "local_branch": "main",
+                "runtime_prefix": "src/mlx_dspark/",
+                "owned_paths": [".local-upgrade-policy.json"],
+                "protected_hotpath_files": [
+                    "src/mlx_dspark/multirow_attn.py", "src/mlx_dspark/inkling_fused.py"],
+                "shared_hook_files": [],
+                "required_invariants": {},
+                "health_url": "http://127.0.0.1:18129/health",
+                "metrics_url": "http://127.0.0.1:18129/metrics",
+                "launchd_label": "local.inkling-mlx",
+            }
+            (local / ".local-upgrade-policy.json").write_text(json.dumps(policy))
+            # the local lock commit folds in upstream's runtime change (no trailer), but its
+            # test file differs by a line — only runtime blobs decide subsumption
+            (local / "src" / "mlx_dspark" / "multirow_attn.py").write_text("MAX_SG = 14\n")
+            (local / "tests" / "test_multirow_attn.py").write_text("T = 2  # local\n")
+            g(local, "add", ".")
+            g(local, "commit", "-m", "local: lock")
+
+            (upstream / "src" / "mlx_dspark" / "multirow_attn.py").write_text("MAX_SG = 14\n")
+            (upstream / "tests" / "test_multirow_attn.py").write_text("T = 2\n")
+            g(upstream, "commit", "-am", "upstream: per-width thresholds")
+            (upstream / "src" / "mlx_dspark" / "inkling_fused.py").write_text("FUSED = 2\n")
+            g(upstream, "commit", "-am", "upstream: real hotpath change")
+
+            state = root / "state.json"
+            state.write_text(json.dumps({"applied": {}, "skipped": {}, "last_checked": None,
+                                         "last_applied": None}))
+            out_json = root / "res.json"
+            rc = SYNC.cmd_upgrade(
+                local, policy, Path(sys.executable), apply=True, ci_mode=True,
+                target_ref="upstream/main", allow_commits=set(), include_hotpath=False,
+                include_non_runtime=False, no_restart=True, state_path=state, log_path=None,
+                summary_path=None, json_out=out_json,
+            )
+            self.assertEqual(rc, 0)
+            results = json.loads(out_json.read_text())["results"]
+            statuses = {r["subject"]: r["status"] for r in results}
+            self.assertEqual(statuses["upstream: per-width thresholds"], "SUBSUMED")
+            reasons = {r["subject"]: r["reason"] for r in results}
+            self.assertIn("tests/test_multirow_attn.py", reasons["upstream: per-width thresholds"])
+            self.assertEqual(statuses["upstream: real hotpath change"], "SKIP_HOTPATH")
+            st = json.loads(state.read_text())
+            sub_sha = g(upstream, "rev-parse", "HEAD~1").stdout.strip()
+            self.assertTrue(st["applied"][sub_sha]["subsumed"])
+            self.assertNotIn(sub_sha, st["skipped"])
+            # nothing in the local tree moved
+            self.assertEqual((local / "src" / "mlx_dspark" / "inkling_fused.py").read_text(), "FUSED = 1\n")
+
 
 if __name__ == "__main__":
     unittest.main()
