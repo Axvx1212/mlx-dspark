@@ -2051,6 +2051,7 @@ def install_turbo_target(language_model, *, packed_min_keys: int = 64, slots_cap
         "strided_p2": True,
         "frspec": frspec_enabled(),
         "frspec_v": frspec_vocab_size(),
+        "frspec_table": frspec_table_name(),
         "metal_tree": metal_tree_enabled(),
         "dcut": dcut_enabled(),
         "dcut_tau_t0": dcut_tau_t0(),
@@ -2071,12 +2072,92 @@ def frspec_enabled() -> bool:
     )
 
 
-def frspec_vocab_size() -> int:
+_FRSPEC_TABLE = "frspec_empirical_v1.npz"
+_FRSPEC_DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+_frspec_table_cache: dict = {}
+
+
+def frspec_table_mode() -> str:
+    """`MLX_DSPARK_FRSPEC_TABLE`: `empirical` (default) ranks the shortlist by the packaged
+    measured token frequencies (data/frspec_empirical_v1.npz); `stock` keeps the tiktoken-order +
+    successor-norm ranking of :func:`_build_inkling_frspec_ids`."""
+    v = os.environ.get("MLX_DSPARK_FRSPEC_TABLE", "empirical").strip().lower()
+    return "stock" if v in ("stock", "0", "off", "false", "no") else "empirical"
+
+
+def _load_frspec_table():
+    """Packaged empirical rank -> ``(ids int32 [B*256], meta)``, or None when the file is missing,
+    unreadable or fails its checksum (the stock ranking then applies). Cached per process.
+
+    ``rank_deltas`` int32 [B, 256]: the measured rank (pinned structural ids first, then
+    weighted corpus frequency) cut into 256-id buckets, each sorted and delta-encoded.
+    :func:`frspec_vocab_size` is a multiple of 256, so the shortlist at any size V is exactly
+    the first V/256 buckets."""
+    if "table" in _frspec_table_cache:
+        return _frspec_table_cache["table"]
+    import hashlib
+    import json
+
+    import numpy as np
+
+    table = None
     try:
-        v = int(os.environ.get("MLX_DSPARK_FRSPEC_V", "65536"))
+        with np.load(os.path.join(_FRSPEC_DATA_DIR, _FRSPEC_TABLE), allow_pickle=False) as z:
+            meta = json.loads(str(z["meta"]))
+            deltas = np.asarray(z["rank_deltas"])
+        ids = np.cumsum(deltas.astype(np.int64), axis=1).reshape(-1).astype(np.int32)
+        if (meta.get("version") == 1 and deltas.ndim == 2 and deltas.shape[1] == 256
+                and hashlib.sha256(ids.tobytes()).hexdigest() == meta.get("sha256")
+                and int(ids.min()) >= 0 and int(ids.max()) < int(meta["vocab_out"])
+                and np.unique(ids).size == ids.size):
+            table = (ids, meta)
+    except Exception:  # noqa: BLE001 — a missing/broken table must fall back, never break a load
+        table = None
+    _frspec_table_cache["table"] = table
+    return table
+
+
+def _frspec_default_vocab() -> int:
+    table = _load_frspec_table() if frspec_table_mode() == "empirical" else None
+    return int(table[1]["default_v"]) if table is not None else 65536
+
+
+def frspec_vocab_size() -> int:
+    """Draft shortlist rows: `MLX_DSPARK_FRSPEC_V`, else the packaged table's default (49,152),
+    else 65,536 (stock ranking). Clamped to [8192, 131072], a multiple of 256."""
+    default = _frspec_default_vocab()
+    try:
+        v = int(os.environ.get("MLX_DSPARK_FRSPEC_V", str(default)))
     except ValueError:
-        v = 65536
+        v = default
     return max(8192, min(131072, (v // 256) * 256))
+
+
+def frspec_table_name() -> str:
+    table = _load_frspec_table() if frspec_table_mode() == "empirical" else None
+    return str(table[1]["name"]) if table is not None else "stock"
+
+
+def _frspec_select_ids(stock_ids, v_short: int):
+    """Shortlist ids for ``v_short``: the packaged empirical rank's first ``v_short`` ids (the stock
+    list ``stock_ids`` fills any part past the table, then ascending unused ids), or ``stock_ids``
+    unchanged when the table is off or unavailable. -> ``(sorted int32 ids, source)``."""
+    import numpy as np
+
+    table = _load_frspec_table() if frspec_table_mode() == "empirical" else None
+    if table is None:
+        return stock_ids, "stock"
+    ids, meta = table
+    chosen = ids[:v_short]
+    if chosen.size < v_short:
+        have = np.zeros(int(meta["vocab_out"]), dtype=bool)
+        have[chosen] = True
+        fill = np.asarray(stock_ids, dtype=np.int64)
+        fill = fill[~have[fill]]
+        have[fill] = True
+        extra = np.concatenate([fill, np.flatnonzero(~have)])[: v_short - chosen.size]
+        chosen = np.concatenate([chosen, extra.astype(np.int32)])
+    return np.sort(chosen).astype(np.int32), str(meta["name"])
 
 
 def _build_inkling_frspec_ids(snorm_np, target_v: int, vocab_out: int = 200058):
@@ -2184,9 +2265,12 @@ def install_frspec_shortlist(drafter, vocab_size: int | None = None) -> bool:
     """Install lossless FR-Spec draft vocabulary shortlisting on a bound DFlash 2 drafter.
 
     Slices the bound 8-bit `lm_head` (fp32 scales/biases, exact `skinny_qmm` fp32 output) down to
-    a frequency-ranked `V_short` (default 49,152 -> 113 MB vs 521 MB, -1.1 ms/rd) plus per-prompt
-    dynamic OOV prompt tokens. Automatically falls back to the full 200k head when a prompt has
-    >5% non-ASCII tokens (multilingual safety) or when `MLX_DSPARK_FRSPEC=0`.
+    `V_short` rows (:func:`frspec_vocab_size`; 49,152 with the packaged empirical table, 65,536
+    with the stock ranking) plus per-prompt dynamic OOV prompt tokens. The rows come from the
+    packaged measured-frequency rank (:func:`_load_frspec_table`; `MLX_DSPARK_FRSPEC_TABLE=stock`
+    or a missing table restores the stock ranking of :func:`_build_inkling_frspec_ids`).
+    Automatically falls back to the full 200k head when a prompt has >5% non-ASCII tokens
+    (multilingual safety) or when `MLX_DSPARK_FRSPEC=0`. Lossless either way: the target verifies.
     """
     import numpy as np
 
@@ -2213,6 +2297,7 @@ def install_frspec_shortlist(drafter, vocab_size: int | None = None) -> bool:
     if built is None:
         return False
     sids_np, is_ascii = built
+    sids_np, source = _frspec_select_ids(sids_np, v_short)
     sids_mx = mx.array(sids_np, dtype=mx.int32)
     sub_q = nn.QuantizedLinear(
         int(qh.scales.shape[1] * qh.group_size), int(len(sids_np)),
@@ -2225,6 +2310,7 @@ def install_frspec_shortlist(drafter, vocab_size: int | None = None) -> bool:
 
     state = {
         "v_short": int(len(sids_np)),
+        "source": source,
         "sids_set": set(sids_np.tolist()),
         "sids_mx": sids_mx,
         "sub_q": sub_q,
