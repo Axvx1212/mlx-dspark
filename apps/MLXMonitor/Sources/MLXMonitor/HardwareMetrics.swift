@@ -1,43 +1,70 @@
+import Darwin
 import Foundation
 import IOKit
-import Darwin
+import MLXMonitorCore
 
-/// Zero-sudo Apple Silicon GPU + Unified Memory sampler using:
-/// - Public IOKit `IOAccelerator` `PerformanceStatistics` (Device / Renderer / Tiler %, GPU alloc)
-/// - Mach `host_statistics64` + `sysctl` (`hw.memsize`, `vm.swapusage`, memory pressure)
-/// - Optional rootless `libIOReport.dylib` (`Energy Model` -> GPU Watts, `GPU Stats/GPUPH` + `pmgr` DVFS -> MHz)
-final class HardwareSampler {
+/// Zero-sudo Apple Silicon GPU + Unified Memory sampler with retained IOKit handles
+/// and lazy IOReport initialization (zero libIOReport overhead when HUD is closed).
+final class HardwareSampler: @unchecked Sendable {
+    private let lock = NSLock()
     private let chipName: String
     private let totalMemoryBytes: UInt64
+    private var acceleratorServices: [io_service_t] = []
     private var gpuHistory: [Double] = Array(repeating: 0, count: 40)
     private var gpuPowerHistory: [Double] = Array(repeating: 0, count: 40)
-    private let ioReport: IOReportGPUReader?
+    private var ioReport: IOReportGPUReader?
+    private var ioReportInitialized: Bool = false
 
     init() {
         self.chipName = HardwareSampler.sysctlString("machdep.cpu.brand_string") ?? "Apple Silicon"
         self.totalMemoryBytes = HardwareSampler.sysctlUInt64("hw.memsize") ?? 0
-        self.ioReport = IOReportGPUReader()
+        self.acceleratorServices = HardwareSampler.openAcceleratorServices()
     }
 
-    func sample() -> HardwareSnapshot {
-        var snap = HardwareSnapshot()
-        snap.chipName = chipName
-        snap.totalMemoryBytes = totalMemoryBytes
-        snap.thermalState = ThermalLevel(ProcessInfo.processInfo.thermalState)
+    deinit {
+        for svc in acceleratorServices {
+            IOObjectRelease(svc)
+        }
+        acceleratorServices.removeAll()
+    }
 
-        // 1. IOKit IOAccelerator PerformanceStatistics (public, zero-sudo)
-        let accel = readIOAccelerator()
+    /// Ultra-lightweight Mach VM + sysctl memory & pressure sample (zero IOKit, zero IOReport).
+    func sampleMemoryBasic() -> HardwareSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return buildMemoryOnlySnapshot()
+    }
+
+    /// Reads only GPU device utilization % from cached IOAccelerator handles (for detailed menu bar).
+    func sampleGpuPctOnly() -> Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return readIOAccelerator(deviceOnly: true).devicePct
+    }
+
+    /// Full GPU + lazy IOReport + Mach VM + 40-sample history (used only when HUD is open).
+    func sampleFull() -> HardwareSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var snap = buildMemoryOnlySnapshot()
+
+        // 1. Retained IOKit IOAccelerator PerformanceStatistics (public, zero-sudo)
+        let accel = readIOAccelerator(deviceOnly: false)
         snap.gpuDevicePct = accel.devicePct
         snap.gpuRendererPct = accel.rendererPct
         snap.gpuTilerPct = accel.tilerPct
         snap.gpuAllocBytes = accel.allocBytes
         snap.gpuInUseBytes = accel.inUseBytes
 
-        // 2. Optional rootless IOReport (GPU Watts + active MHz)
+        // 2. Lazy rootless IOReport (GPU Watts + active MHz) initialized only when HUD opens
+        if !ioReportInitialized {
+            ioReportInitialized = true
+            ioReport = IOReportGPUReader()
+        }
         if let rep = ioReport?.sample() {
             snap.gpuPowerWatts = rep.watts
             snap.gpuFreqMHz = rep.freqMHz
-            // When IOAccelerator lags slightly behind bursty Metal compute, blend max if active
             if let activePct = rep.activePct, activePct > snap.gpuDevicePct, snap.gpuDevicePct < 5 {
                 snap.gpuDevicePct = activePct
             }
@@ -55,14 +82,26 @@ final class HardwareSampler {
         }
         snap.gpuPowerHistory = gpuPowerHistory
 
-        // 3. Mach VM unified memory statistics
+        return snap
+    }
+
+    /// Backwards-compatible alias for `sampleFull()`.
+    func sample() -> HardwareSnapshot {
+        sampleFull()
+    }
+
+    private func buildMemoryOnlySnapshot() -> HardwareSnapshot {
+        var snap = HardwareSnapshot()
+        snap.chipName = chipName
+        snap.totalMemoryBytes = totalMemoryBytes
+        snap.thermalState = ThermalLevel(ProcessInfo.processInfo.thermalState)
+
         let vm = readVMStats()
         snap.appMemoryBytes = vm.appBytes
         snap.wiredMemoryBytes = vm.wiredBytes
         snap.compressedMemoryBytes = vm.compressedBytes
         snap.usedMemoryBytes = vm.usedBytes
 
-        // 4. Swap & macOS memory pressure
         let swap = readSwapUsage()
         snap.swapUsedBytes = swap.used
         snap.swapTotalBytes = swap.total
@@ -73,11 +112,27 @@ final class HardwareSampler {
         case 4: snap.memoryPressure = .critical
         default: snap.memoryPressure = .unknown
         }
-
         return snap
     }
 
-    // MARK: - IOAccelerator
+    // MARK: - Retained IOAccelerator Handles
+
+    private static func openAcceleratorServices() -> [io_service_t] {
+        guard let matching = IOServiceMatching("IOAccelerator") else { return [] }
+        var iter: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) == KERN_SUCCESS else {
+            return []
+        }
+        defer { IOObjectRelease(iter) }
+
+        var services: [io_service_t] = []
+        var service = IOIteratorNext(iter)
+        while service != 0 {
+            services.append(service)
+            service = IOIteratorNext(iter)
+        }
+        return services
+    }
 
     private struct AccelStats {
         var devicePct: Double = 0
@@ -87,21 +142,12 @@ final class HardwareSampler {
         var inUseBytes: UInt64 = 0
     }
 
-    private func readIOAccelerator() -> AccelStats {
+    private func readIOAccelerator(deviceOnly: Bool) -> AccelStats {
         var out = AccelStats()
-        guard let matching = IOServiceMatching("IOAccelerator") else { return out }
-        var iter: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) == KERN_SUCCESS else {
-            return out
+        if acceleratorServices.isEmpty {
+            acceleratorServices = HardwareSampler.openAcceleratorServices()
         }
-        defer { IOObjectRelease(iter) }
-
-        var service = IOIteratorNext(iter)
-        while service != 0 {
-            defer {
-                IOObjectRelease(service)
-                service = IOIteratorNext(iter)
-            }
+        for service in acceleratorServices {
             var propsRef: Unmanaged<CFMutableDictionary>?
             if IORegistryEntryCreateCFProperties(service, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
                let dict = propsRef?.takeRetainedValue() as? [String: Any],
@@ -109,17 +155,19 @@ final class HardwareSampler {
                 if let v = (perf["Device Utilization %"] as? NSNumber)?.doubleValue {
                     out.devicePct = max(out.devicePct, min(100, max(0, v)))
                 }
-                if let v = (perf["Renderer Utilization %"] as? NSNumber)?.doubleValue {
-                    out.rendererPct = max(out.rendererPct, min(100, max(0, v)))
-                }
-                if let v = (perf["Tiler Utilization %"] as? NSNumber)?.doubleValue {
-                    out.tilerPct = max(out.tilerPct, min(100, max(0, v)))
-                }
-                if let v = (perf["Alloc system memory"] as? NSNumber)?.uint64Value {
-                    out.allocBytes = max(out.allocBytes, v)
-                }
-                if let v = (perf["In use system memory"] as? NSNumber)?.uint64Value {
-                    out.inUseBytes = max(out.inUseBytes, v)
+                if !deviceOnly {
+                    if let v = (perf["Renderer Utilization %"] as? NSNumber)?.doubleValue {
+                        out.rendererPct = max(out.rendererPct, min(100, max(0, v)))
+                    }
+                    if let v = (perf["Tiler Utilization %"] as? NSNumber)?.doubleValue {
+                        out.tilerPct = max(out.tilerPct, min(100, max(0, v)))
+                    }
+                    if let v = (perf["Alloc system memory"] as? NSNumber)?.uint64Value {
+                        out.allocBytes = max(out.allocBytes, v)
+                    }
+                    if let v = (perf["In use system memory"] as? NSNumber)?.uint64Value {
+                        out.inUseBytes = max(out.inUseBytes, v)
+                    }
                 }
             }
         }

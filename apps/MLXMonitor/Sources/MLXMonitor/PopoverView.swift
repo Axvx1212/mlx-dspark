@@ -1,17 +1,17 @@
-import SwiftUI
 import AppKit
+import MLXMonitorCore
+import SwiftUI
 
-/// Option C — Two-Tile Native macOS Liquid Glass HUD.
-/// Single-pass GlassEffectContainer with zero nested glass-on-glass, zero blur glows,
-/// and zero idle animations.
+/// Two-Tile High-Contrast Frosted HUD (`376 pt` content width + `16 pt` outer gutter).
+/// Zero scrollbars, 3-size typographic hierarchy (`13 / 12 / 11 pt`), tabular numbers.
 struct PopoverView: View {
-    @ObservedObject var store: MonitorStore
+    @Bindable var store: MonitorStore
     var onContentSizeChange: ((CGSize) -> Void)? = nil
 
     @State private var expandedPorts: Set<Int> = []
     @State private var snippetPort: Int? = nil
     @State private var gpuChartMode: GPUChartMode = .utilization
-    @Namespace private var glassNamespace
+    @Environment(\.colorScheme) private var colorScheme
 
     enum GPUChartMode {
         case utilization
@@ -19,37 +19,31 @@ struct PopoverView: View {
     }
 
     var body: some View {
-        GlassEffectContainer(spacing: 8) {
-            VStack(spacing: 8) {
-                if let banner = store.statusBanner {
-                    statusBannerPill(banner)
-                        .glassEffectID("status-banner", in: glassNamespace)
-                        .glassEffectTransition(.materialize)
-                }
+        VStack(spacing: 8) {
+            if let banner = store.statusBanner {
+                statusBannerPill(banner)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
 
-                inferenceTile
-                siliconTile
-            }
-            .frame(width: 344)
+            inferenceTile
+            siliconTile
         }
-        // Clear outer gutter so macOS 27 Liquid Glass rims and native shadows never clip
+        .animation(HudMotion.tabSwitch, value: store.statusBanner != nil)
+        .frame(width: 376)
+        // Clear outer gutter so tile shadows and crisp rims never clip
         .padding(16)
-        .background(Color.clear)
-        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: store.statusBanner)
-        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: store.instances.count)
-        .animation(.spring(response: 0.26, dampingFraction: 0.86), value: store.displayDensity)
-        .animation(.spring(response: 0.26, dampingFraction: 0.86), value: expandedPorts)
-        .animation(.spring(response: 0.26, dampingFraction: 0.86), value: snippetPort)
-        .animation(.spring(response: 0.22, dampingFraction: 0.86), value: store.snippetFormat)
-        .onChange(of: store.isPopoverOpen) { _, open in
-            if !open {
-                snippetPort = nil
-            }
-        }
+        .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGSize.self) { proxy in
             proxy.size
         } action: { newSize in
             onContentSizeChange?(newSize)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Color.clear)
+        .onChange(of: store.isPopoverOpen) { _, open in
+            if !open {
+                snippetPort = nil
+            }
         }
     }
 
@@ -58,14 +52,14 @@ struct PopoverView: View {
     private func statusBannerPill(_ text: String) -> some View {
         HStack(spacing: 6) {
             Text(text)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.primary)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(HudInk.primary(colorScheme))
                 .lineLimit(1)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .glassEffect(.regular, in: Capsule())
+        .hudTileSurface(in: Capsule())
     }
 
     // MARK: - Tile 1: Inference Instances
@@ -76,14 +70,14 @@ struct PopoverView: View {
         return VStack(spacing: 0) {
             if isMulti {
                 multiInstanceHeader
-                hairline
+                HairlineDivider()
             }
 
             if store.instances.isEmpty {
                 HStack {
                     Text("No MLX servers detected")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(HudInk.secondary(colorScheme))
                     Spacer()
                     QuietCapsuleButton(
                         title: "Start",
@@ -93,12 +87,12 @@ struct PopoverView: View {
                         store.startPrimary()
                     }
                 }
-                .padding(.horizontal, 13)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 11)
             } else {
                 ForEach(Array(store.instances.enumerated()), id: \.element.id) { idx, inst in
                     if idx > 0 {
-                        hairline
+                        HairlineDivider()
                     }
                     if isMulti {
                         multiInstanceRow(inst)
@@ -108,7 +102,9 @@ struct PopoverView: View {
                 }
             }
         }
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .hudTileSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .animation(HudMotion.tabSwitch, value: store.displayDensity)
+        .animation(HudMotion.expand, value: store.instances.count)
     }
 
     private var multiInstanceHeader: some View {
@@ -119,27 +115,27 @@ struct PopoverView: View {
 
         return HStack(spacing: 6) {
             Text("MLX Spark")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(.primary)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(HudInk.primary(colorScheme))
 
             if liveTps > 0.5 {
                 Text(String(format: "%.1f t/s", liveTps))
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(.primary.opacity(0.88))
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(HudInk.primary(colorScheme))
                     .contentTransition(.numericText())
                 if freeSlots > 0 {
                     Text("· +\(freeSlots) free")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.tertiary)
+                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                        .foregroundStyle(HudInk.muted(colorScheme))
                 }
             } else if loading > 0 {
                 Text("\(ready) ready · \(loading) loading")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(HudInk.secondary(colorScheme))
             } else {
                 Text("\(ready) ready" + (freeSlots > 0 ? " · +\(freeSlots) free" : ""))
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(HudInk.secondary(colorScheme))
             }
 
             Spacer(minLength: 4)
@@ -155,9 +151,9 @@ struct PopoverView: View {
                 store.spawnParallelInstance()
             }
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 9)
-        .background(Color.primary.opacity(0.02))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.03))
     }
 
     // MARK: - Single Instance Layout (Cleanest Possible Daily View)
@@ -171,18 +167,18 @@ struct PopoverView: View {
                 HStack(spacing: 6) {
                     QuietStatusDot(
                         color: dotColor(inst.state),
-                        size: 6,
+                        size: 7,
                         outlined: inst.state == .stopped || inst.state == .noModel
                     )
 
                     Text(inst.modelName)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(HudInk.primary(colorScheme))
                         .lineLimit(1)
 
                     Text(":\(String(inst.port))")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.tertiary)
+                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                        .foregroundStyle(HudInk.muted(colorScheme))
                         .lineLimit(1)
 
                     Spacer(minLength: 6)
@@ -198,8 +194,8 @@ struct PopoverView: View {
                 // Row 2: Quiet Monospace Spec Line + Headroom
                 HStack(spacing: 6) {
                     Text(singleMetaLine(inst))
-                        .font(.system(size: 10, design: .monospaced).monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                        .foregroundStyle(HudInk.secondary(colorScheme))
                         .lineLimit(1)
 
                     Spacer(minLength: 4)
@@ -207,13 +203,13 @@ struct PopoverView: View {
                     if inst.state == .generating {
                         if inst.effectiveMemoryBytes > 0 {
                             Text(ByteFormatter.gbTenth(inst.effectiveMemoryBytes))
-                                .font(.system(size: 10, design: .monospaced).monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                                .foregroundStyle(HudInk.secondary(colorScheme))
                         }
                     } else if store.estimatedParallelSlotsRemaining > 0 {
                         Text("+\(store.estimatedParallelSlotsRemaining) free")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.tertiary)
+                            .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                            .foregroundStyle(HudInk.muted(colorScheme))
                     }
                 }
                 .padding(.top, 3)
@@ -240,19 +236,23 @@ struct PopoverView: View {
                 }
                 .padding(.top, 9)
             }
-            .padding(.horizontal, 13)
+            .padding(.horizontal, 14)
             .padding(.vertical, 11)
 
             // Inline Query Example Drawer (opens when Copy is clicked)
-            if snippetPort == inst.port && inst.state != .stopped {
-                hairline
-                querySnippetDrawer(inst)
+            AccordionReveal(isExpanded: snippetPort == inst.port && inst.state != .stopped) {
+                VStack(spacing: 0) {
+                    HairlineDivider()
+                    querySnippetDrawer(inst)
+                }
             }
 
             // Detailed 2×2 Spec Grid (Hairline Separated, Zero Nested Boxes)
-            if showGrid {
-                hairline
-                instanceSpecGrid(inst)
+            AccordionReveal(isExpanded: showGrid) {
+                VStack(spacing: 0) {
+                    HairlineDivider()
+                    instanceSpecGrid(inst)
+                }
             }
         }
     }
@@ -267,18 +267,18 @@ struct PopoverView: View {
                 HStack(spacing: 6) {
                     QuietStatusDot(
                         color: dotColor(inst.state),
-                        size: 6,
+                        size: 6.5,
                         outlined: inst.state == .stopped || inst.state == .noModel
                     )
 
                     Text(inst.modelName)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(HudInk.primary(colorScheme))
                         .lineLimit(1)
 
                     Text(":\(String(inst.port)) · \(inst.isPrimary ? "main" : "parallel")")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.tertiary)
+                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                        .foregroundStyle(HudInk.muted(colorScheme))
                         .lineLimit(1)
 
                     Spacer(minLength: 4)
@@ -296,8 +296,8 @@ struct PopoverView: View {
                 } else {
                     HStack(spacing: 6) {
                         Text(multiMetaLine(inst))
-                            .font(.system(size: 9.5, design: .monospaced).monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                            .foregroundStyle(HudInk.secondary(colorScheme))
                             .lineLimit(1)
 
                         Spacer(minLength: 4)
@@ -312,33 +312,37 @@ struct PopoverView: View {
                         showDraftPips: store.displayDensity == .compact
                     )
 
-                    if store.displayDensity == .detailed && !isExpanded && inst.state.isReadyLike {
+                    AccordionReveal(isExpanded: store.displayDensity == .detailed && !isExpanded && inst.state.isReadyLike) {
                         HStack(spacing: 6) {
                             Text(compactEngineSummary(inst))
-                                .font(.system(size: 9, design: .monospaced))
-                                .foregroundStyle(.tertiary)
+                                .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                                .foregroundStyle(HudInk.muted(colorScheme))
                                 .lineLimit(1)
                             Spacer(minLength: 4)
                             Text(compactPeakCacheSummary(inst))
-                                .font(.system(size: 9, design: .monospaced).monospacedDigit())
-                                .foregroundStyle(.tertiary)
+                                .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                                .foregroundStyle(HudInk.muted(colorScheme))
                                 .lineLimit(1)
                         }
                         .padding(.top, 4)
                     }
                 }
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
 
-            if snippetPort == inst.port && inst.state != .stopped {
-                hairline
-                querySnippetDrawer(inst)
+            AccordionReveal(isExpanded: snippetPort == inst.port && inst.state != .stopped) {
+                VStack(spacing: 0) {
+                    HairlineDivider()
+                    querySnippetDrawer(inst)
+                }
             }
 
-            if isExpanded && inst.state != .stopped {
-                hairline
-                instanceSpecGrid(inst)
+            AccordionReveal(isExpanded: isExpanded && inst.state != .stopped) {
+                VStack(spacing: 0) {
+                    HairlineDivider()
+                    instanceSpecGrid(inst)
+                }
             }
         }
     }
@@ -355,13 +359,13 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 4) {
                 QuietProgressBar(
                     fraction: inst.effectiveLoadPercent,
-                    tint: .orange,
-                    height: 3.5
+                    tint: HudInk.warning(colorScheme),
+                    height: 5.5
                 )
                 HStack(spacing: 6) {
                     Text(loadingCaption(inst))
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                        .foregroundStyle(HudInk.secondary(colorScheme))
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     if !inst.isPrimary {
@@ -372,25 +376,25 @@ struct PopoverView: View {
             .padding(.top, 6)
         } else if case .error(let msg) = inst.state {
             Text(msg)
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.red)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(HudInk.critical(colorScheme))
                 .lineLimit(2)
                 .padding(.top, 5)
         } else if inst.state == .prefilling, let pf = inst.prefillProgress {
             VStack(alignment: .leading, spacing: 3) {
                 QuietProgressBar(
                     fraction: pf.fraction,
-                    tint: Color.primary.opacity(0.85),
-                    height: 3.5
+                    tint: HudInk.accent(colorScheme),
+                    height: 5.5
                 )
                 HStack {
                     Text("Prefilling \(pf.doneTokens) / \(pf.totalTokens) tok")
-                        .font(.system(size: 9.5, design: .monospaced).monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                        .foregroundStyle(HudInk.secondary(colorScheme))
                     Spacer()
                     Text("\(Int((pf.fraction * 100).rounded()))%")
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced).monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit())
+                        .foregroundStyle(HudInk.secondary(colorScheme))
                 }
             }
             .padding(.top, 6)
@@ -408,12 +412,12 @@ struct PopoverView: View {
                 if showDraftPips, let maxD = inst.maxDraft.flatMap(Int.init), maxD > 1, inst.liveAcceptLen > 0.1 {
                     HStack(spacing: 7) {
                         Text("DRAFT")
-                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.tertiary)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(HudInk.muted(colorScheme))
                         SpecDraftPips(maxSlots: maxD, acceptedAvg: inst.liveAcceptLen)
                         Text(String(format: "%.1f / %d", inst.liveAcceptLen, maxD))
-                            .font(.system(size: 9.5, weight: .medium, design: .monospaced).monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit())
+                            .foregroundStyle(HudInk.secondary(colorScheme))
                     }
                 }
             }
@@ -432,38 +436,43 @@ struct PopoverView: View {
                 ForEach(QuerySnippetFormat.allCases) { fmt in
                     let active = (store.snippetFormat == fmt)
                     Button {
-                        store.copyQuerySnippet(port: inst.port, model: inst.modelName, format: fmt)
+                        withAnimation(HudMotion.tabSwitch) {
+                            store.copyQuerySnippet(port: inst.port, model: inst.modelName, format: fmt)
+                        }
                     } label: {
                         Text(fmt.label)
-                            .font(.system(size: 9.5, weight: active ? .semibold : .regular, design: .monospaced))
-                            .foregroundStyle(active ? .primary : .tertiary)
-                            .padding(.horizontal, 6.5)
+                            .font(.system(size: 11, weight: active ? .semibold : .medium, design: .monospaced))
+                            .foregroundStyle(active ? HudInk.primary(colorScheme) : HudInk.muted(colorScheme))
+                            .padding(.horizontal, 7)
                             .padding(.vertical, 2.5)
                             .background(
-                                active ? Color.primary.opacity(0.12) : Color.clear,
+                                active ? Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.12) : Color.clear,
                                 in: Capsule()
                             )
+                            .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(QuietPressButtonStyle(pressedScale: 0.96))
                 }
 
                 Spacer(minLength: 4)
 
                 if isCopied {
                     Text("Copied")
-                        .font(.system(size: 9, weight: .medium, design: .monospaced))
-                        .foregroundStyle(Color(red: 0.22, green: 0.82, blue: 0.54))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(HudInk.ready(colorScheme))
                 }
 
                 BorderlessIconButton(systemName: "xmark", help: "Close snippet") {
-                    snippetPort = nil
+                    withAnimation(HudMotion.expand) {
+                        snippetPort = nil
+                    }
                 }
             }
 
             Text(snippet)
-                .font(.system(size: 9.5, design: .monospaced))
-                .foregroundStyle(.primary.opacity(0.84))
-                .lineSpacing(2)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(HudInk.primary(colorScheme))
+                .lineSpacing(2.5)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -472,9 +481,9 @@ struct PopoverView: View {
                 }
                 .help("Click to copy snippet again")
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 8.5)
-        .background(Color.black.opacity(0.10))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
     }
 
     // MARK: - Clean 2×2 Engine Spec Grid (Detailed / Click-to-Inspect)
@@ -520,26 +529,25 @@ struct PopoverView: View {
         return LazyVGrid(
             columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
             alignment: .leading,
-            spacing: 7
+            spacing: 8
         ) {
             kvItem("DRAFTER", drafterText)
             kvItem("CONTEXT", contextText)
             kvItem("KERNELS", kernelText)
             kvItem("PEAK / CACHE", peakCacheText)
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     private func kvItem(_ key: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1.5) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(key)
-                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                .tracking(0.5)
-                .foregroundStyle(.tertiary)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(HudInk.muted(colorScheme))
             Text(value)
-                .font(.system(size: 10, design: .monospaced).monospacedDigit())
-                .foregroundStyle(.primary.opacity(0.86))
+                .font(.system(size: 12, design: .monospaced).monospacedDigit())
+                .foregroundStyle(HudInk.primary(colorScheme))
                 .lineLimit(1)
         }
     }
@@ -558,121 +566,139 @@ struct PopoverView: View {
         let isDetailed = (store.displayDensity == .detailed)
 
         return VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 11) {
                 // GPU Section
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 5.5) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text("\(shortChipName) GPU")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.primary)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(HudInk.primary(colorScheme))
 
                         Spacer(minLength: 4)
 
                         Text(gpuHeadlineStat)
-                            .font(.system(size: 10, weight: hw.gpuDevicePct >= 80 ? .semibold : .regular, design: .monospaced).monospacedDigit())
-                            .foregroundStyle(hw.gpuDevicePct >= 92 ? .orange : (hw.gpuDevicePct >= 80 ? .primary : .secondary))
+                            .font(.system(size: 12, weight: hw.gpuDevicePct >= 80 ? .semibold : .medium, design: .monospaced).monospacedDigit())
+                            .foregroundStyle(
+                                hw.gpuDevicePct >= 92
+                                    ? HudInk.warning(colorScheme)
+                                    : (hw.gpuDevicePct >= 80 ? HudInk.primary(colorScheme) : HudInk.secondary(colorScheme))
+                            )
                     }
 
-                    if isDetailed {
-                        HStack(spacing: 6) {
-                            Text(gpuDetailedSubline)
-                                .font(.system(size: 9, design: .monospaced).monospacedDigit())
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
+                    SmoothMorphLayout(activeTag: isDetailed ? "detailed" : "compact") {
+                        if isDetailed {
+                            VStack(alignment: .leading, spacing: 5.5) {
+                                HStack(spacing: 6) {
+                                    Text(gpuDetailedSubline)
+                                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                                        .foregroundStyle(HudInk.muted(colorScheme))
+                                        .lineLimit(1)
 
-                            Spacer(minLength: 4)
+                                    Spacer(minLength: 4)
 
-                            if hw.gpuPowerWatts != nil {
-                                Button {
-                                    gpuChartMode = (gpuChartMode == .utilization) ? .power : .utilization
-                                } label: {
-                                    HStack(spacing: 2) {
-                                        Text("%")
-                                            .foregroundStyle(gpuChartMode == .utilization ? .primary : .tertiary)
-                                        Text("/")
-                                            .foregroundStyle(.tertiary)
-                                        Text("W")
-                                            .foregroundStyle(gpuChartMode == .power ? .primary : .tertiary)
+                                    if hw.gpuPowerWatts != nil {
+                                        Button {
+                                            withAnimation(HudMotion.hover) {
+                                                gpuChartMode = (gpuChartMode == .utilization) ? .power : .utilization
+                                            }
+                                        } label: {
+                                            HStack(spacing: 2) {
+                                                Text("%")
+                                                    .foregroundStyle(gpuChartMode == .utilization ? HudInk.primary(colorScheme) : HudInk.muted(colorScheme))
+                                                Text("/")
+                                                    .foregroundStyle(HudInk.muted(colorScheme))
+                                                Text("W")
+                                                    .foregroundStyle(gpuChartMode == .power ? HudInk.primary(colorScheme) : HudInk.muted(colorScheme))
+                                            }
+                                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(QuietPressButtonStyle(pressedScale: 0.94))
+                                        .help("Switch GPU trace between Utilization (%) and Power (Watts)")
                                     }
-                                    .font(.system(size: 9, weight: .medium, design: .monospaced))
                                 }
-                                .buttonStyle(.plain)
-                                .help("Switch GPU trace between Utilization (%) and Power (Watts)")
-                            }
-                        }
 
-                        TraceView(
-                            values: gpuChartMode == .power ? hw.gpuPowerHistory : hw.gpuHistory,
-                            minMaxFloor: gpuChartMode == .power ? 35 : 100,
-                            unitSuffix: gpuChartMode == .power ? "W" : "%",
-                            showMidline: true,
-                            interactiveScrub: true
-                        )
-                        .frame(height: 26)
-                        .padding(.top, 1)
-                    } else {
-                        QuietProgressBar(
-                            fraction: hw.gpuDevicePct / 100.0,
-                            tint: hw.gpuDevicePct >= 92 ? .orange : Color.primary.opacity(0.84),
-                            height: 4
-                        )
+                                TraceView(
+                                    values: gpuChartMode == .power ? hw.gpuPowerHistory : hw.gpuHistory,
+                                    minMaxFloor: gpuChartMode == .power ? 35 : 100,
+                                    unitSuffix: gpuChartMode == .power ? "W" : "%",
+                                    showMidline: true,
+                                    interactiveScrub: true
+                                )
+                                .frame(height: 28)
+                                .padding(.top, 1)
+                            }
+                            .morphBranchTag("detailed")
+                            .transition(.opacity)
+                        } else {
+                            QuietProgressBar(
+                                fraction: hw.gpuDevicePct / 100.0,
+                                tint: hw.gpuDevicePct >= 92 ? HudInk.warning(colorScheme) : nil,
+                                height: 5.5
+                            )
+                            .morphBranchTag("compact")
+                            .transition(.opacity)
+                        }
                     }
+                    .clipped()
                 }
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 3.5) {
                     HStack {
                         Label("Fans", systemImage: "fanblades")
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(HudInk.primary(colorScheme))
                         Spacer()
                         Text(store.fanStatus)
-                            .font(.system(size: 10))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(HudInk.secondary(colorScheme))
                     }
                     if !store.fanDetail.isEmpty {
                         Text(store.fanDetail)
-                            .font(.system(size: 10).monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(HudInk.muted(colorScheme))
                     }
                 }
                 .help("MLX Spark requests 60% fan speed when two or more model instances are ready.")
 
                 // Unified Memory Section
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 5.5) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text("Unified Memory")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.primary)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(HudInk.primary(colorScheme))
 
                         Spacer(minLength: 4)
 
                         HStack(spacing: 4) {
                             Text("\(ByteFormatter.gbCompact(hw.usedMemoryBytes)) / \(ByteFormatter.gbCompact(hw.totalMemoryBytes))")
-                                .font(.system(size: 10, design: .monospaced).monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .font(.system(size: 12, weight: .medium, design: .monospaced).monospacedDigit())
+                                .foregroundStyle(HudInk.primary(colorScheme))
 
                             if isDetailed || hw.memoryPressure != .normal {
                                 Text("· \(hw.memoryPressure.rawValue.capitalized)")
-                                    .font(.system(size: 10, weight: hw.memoryPressure == .normal ? .regular : .semibold, design: .monospaced))
+                                    .font(.system(size: 11, weight: hw.memoryPressure == .normal ? .regular : .semibold, design: .monospaced))
                                     .foregroundStyle(pressureColor(hw.memoryPressure))
                             }
                         }
                     }
 
-                    // Quiet two-tone monochrome bar (MLX bright primary, OS subtle secondary)
+                    // High-contrast two-tone monochrome bar (MLX primary, OS secondary)
                     GeometryReader { geo in
                         let w = geo.size.width
                         ZStack(alignment: .leading) {
                             Capsule()
-                                .fill(Color.primary.opacity(0.11))
+                                .fill(HudInk.barTrack(colorScheme))
 
-                            HStack(spacing: 1) {
+                            HStack(spacing: 1.5) {
                                 if mlxFrac > 0.003 {
                                     Rectangle()
-                                        .fill(Color.primary.opacity(0.86))
+                                        .fill(HudInk.primary(colorScheme).opacity(0.92))
                                         .frame(width: max(2, w * CGFloat(mlxFrac)))
                                 }
                                 if macFrac > 0.003 {
                                     Rectangle()
-                                        .fill(Color.primary.opacity(0.32))
+                                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.48 : 0.42))
                                         .frame(width: max(2, w * CGFloat(macFrac)))
                                 }
                                 Spacer(minLength: 0)
@@ -680,54 +706,64 @@ struct PopoverView: View {
                             .clipShape(Capsule())
                         }
                     }
-                    .frame(height: 4)
-                    .animation(.easeOut(duration: 0.25), value: mlxFrac)
-                    .animation(.easeOut(duration: 0.25), value: macFrac)
+                    .frame(height: 5.5)
+                    .animation(HudMotion.bar, value: mlxFrac)
+                    .animation(HudMotion.bar, value: macFrac)
 
                     // Zero-truncation memory breakdown
-                    if isDetailed {
-                        HStack(spacing: 0) {
-                            Text("MLX \(ByteFormatter.gbTenth(mlxBytes)) · OS \(ByteFormatter.gbTenth(macOSBytes)) · Free \(ByteFormatter.gbTenth(freeBytes))")
-                                .font(.system(size: 9.5, design: .monospaced).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                            Spacer(minLength: 0)
-                        }
+                    SmoothMorphLayout(activeTag: isDetailed ? "detailed" : "compact") {
+                        if isDetailed {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 0) {
+                                    Text("MLX \(ByteFormatter.gbTenth(mlxBytes)) · OS \(ByteFormatter.gbTenth(macOSBytes)) · Free \(ByteFormatter.gbTenth(freeBytes))")
+                                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                                        .foregroundStyle(HudInk.secondary(colorScheme))
+                                    Spacer(minLength: 0)
+                                }
 
-                        HStack(spacing: 6) {
-                            Text("App \(ByteFormatter.gbShort(hw.appMemoryBytes)) · Wir \(ByteFormatter.gbShort(hw.wiredMemoryBytes)) · Cmp \(ByteFormatter.gbShort(hw.compressedMemoryBytes))")
-                                .font(.system(size: 9, design: .monospaced).monospacedDigit())
-                                .foregroundStyle(.tertiary)
-                            Spacer(minLength: 4)
-                            if hw.swapUsedBytes > 64 * 1_048_576 {
-                                Text("Swp \(ByteFormatter.gbTenth(hw.swapUsedBytes))")
-                                    .font(.system(size: 9, weight: .medium, design: .monospaced).monospacedDigit())
-                                    .foregroundStyle(.orange.opacity(0.85))
+                                HStack(spacing: 6) {
+                                    Text("App \(ByteFormatter.gbShort(hw.appMemoryBytes)) · Wir \(ByteFormatter.gbShort(hw.wiredMemoryBytes)) · Cmp \(ByteFormatter.gbShort(hw.compressedMemoryBytes))")
+                                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                                        .foregroundStyle(HudInk.muted(colorScheme))
+                                    Spacer(minLength: 4)
+                                    if hw.swapUsedBytes > 64 * 1_048_576 {
+                                        Text("Swp \(ByteFormatter.gbTenth(hw.swapUsedBytes))")
+                                            .font(.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit())
+                                            .foregroundStyle(HudInk.warning(colorScheme))
+                                    }
+                                }
                             }
-                        }
-                    } else {
-                        HStack(spacing: 6) {
-                            Text("MLX \(ByteFormatter.gbTenth(mlxBytes)) · OS \(ByteFormatter.gbTenth(macOSBytes)) · Free \(ByteFormatter.gbTenth(freeBytes))")
-                                .font(.system(size: 9.5, design: .monospaced).monospacedDigit())
-                                .foregroundStyle(.tertiary)
-                            Spacer(minLength: 4)
-                            if hw.swapUsedBytes > 64 * 1_048_576 {
-                                Text("Swp \(ByteFormatter.gbTenth(hw.swapUsedBytes))")
-                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced).monospacedDigit())
-                                    .foregroundStyle(.orange.opacity(0.82))
+                            .morphBranchTag("detailed")
+                            .transition(.opacity)
+                        } else {
+                            HStack(spacing: 6) {
+                                Text("MLX \(ByteFormatter.gbTenth(mlxBytes)) · OS \(ByteFormatter.gbTenth(macOSBytes)) · Free \(ByteFormatter.gbTenth(freeBytes))")
+                                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                                    .foregroundStyle(HudInk.secondary(colorScheme))
+                                Spacer(minLength: 4)
+                                if hw.swapUsedBytes > 64 * 1_048_576 {
+                                    Text("Swp \(ByteFormatter.gbTenth(hw.swapUsedBytes))")
+                                        .font(.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit())
+                                        .foregroundStyle(HudInk.warning(colorScheme))
+                                }
                             }
+                            .morphBranchTag("compact")
+                            .transition(.opacity)
                         }
                     }
+                    .clipped()
                 }
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 11)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
 
-            hairline
+            HairlineDivider()
 
             // Footer Bar inside Tile 2
             footerBar
         }
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .hudTileSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .animation(HudMotion.tabSwitch, value: store.displayDensity)
     }
 
     private var footerBar: some View {
@@ -737,8 +773,8 @@ struct PopoverView: View {
 
             if totalSheds > 0 {
                 Text("\(totalSheds)s")
-                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.orange)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(HudInk.warning(colorScheme))
                     .help("\(totalSheds) memory guard cache shed(s)")
             }
 
@@ -749,7 +785,9 @@ struct PopoverView: View {
                 isActive: store.isPinned,
                 help: store.isPinned ? "Unpin HUD (return to menu bar)" : "Pin HUD floating on screen (draggable)"
             ) {
-                store.isPinned.toggle()
+                withAnimation(HudMotion.hover) {
+                    store.isPinned.toggle()
+                }
             }
 
             FooterTextButton(
@@ -766,24 +804,20 @@ struct PopoverView: View {
                 NSApp.terminate(nil)
             }
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 7.5)
-        .background(Color.black.opacity(0.08))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8.5)
+        .background(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.04))
     }
 
     // MARK: - Formatting & Helpers
 
-    private var hairline: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.09))
-            .frame(height: 0.5)
-    }
-
     private func toggleExpanded(_ port: Int) {
-        if expandedPorts.contains(port) {
-            expandedPorts.remove(port)
-        } else {
-            expandedPorts.insert(port)
+        withAnimation(HudMotion.expand) {
+            if expandedPorts.contains(port) {
+                expandedPorts.remove(port)
+            } else {
+                expandedPorts.insert(port)
+            }
         }
     }
 
@@ -891,50 +925,49 @@ struct PopoverView: View {
         switch inst.state {
         case .booting, .loading, .warmingUp:
             Text("\(Int((inst.effectiveLoadPercent * 100).rounded()))%")
-                .font(.system(size: 11, weight: .semibold, design: .monospaced).monospacedDigit())
-                .foregroundStyle(.orange)
+                .font(.system(size: 12, weight: .semibold, design: .monospaced).monospacedDigit())
+                .foregroundStyle(HudInk.warning(colorScheme))
                 .contentTransition(.numericText())
         case .generating:
             Text(String(format: "%.1f t/s", inst.liveTps))
                 .font(.system(size: 12, weight: .semibold, design: .monospaced).monospacedDigit())
-                .foregroundStyle(.primary)
+                .foregroundStyle(HudInk.primary(colorScheme))
                 .contentTransition(.numericText())
         case .prefilling:
             if let pf = inst.prefillProgress {
                 Text("pf \(Int((pf.fraction * 100).rounded()))%")
                     .font(.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(HudInk.accent(colorScheme))
             } else {
                 Text("Prefill")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(HudInk.accent(colorScheme))
             }
         case .ready:
-            if preferAvgInDetailed && inst.meanDecodeTps > 0 {
-                Text(String(format: "avg %.1f t/s", inst.meanDecodeTps))
-                    .font(.system(size: 10.5, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(.secondary)
-            } else if store.instances.count == 1 {
-                Text("0.0 t/s")
-                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("Idle")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
+            let readyLabel: String = {
+                if preferAvgInDetailed && inst.meanDecodeTps > 0 {
+                    return String(format: "avg %.1f t/s", inst.meanDecodeTps)
+                } else if store.instances.count == 1 {
+                    return "0.0 t/s"
+                } else {
+                    return "Idle"
+                }
+            }()
+            Text(readyLabel)
+                .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                .foregroundStyle(HudInk.secondary(colorScheme))
         case .noModel:
             Text("Unloaded")
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(.tertiary)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(HudInk.muted(colorScheme))
         case .error:
             Text("Error")
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(.red)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(HudInk.critical(colorScheme))
         case .stopped:
             Text("Stopped")
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(.tertiary)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(HudInk.muted(colorScheme))
         }
     }
 
@@ -949,11 +982,15 @@ struct PopoverView: View {
                 if !inst.state.isLoadingLike {
                     BorderlessIconButton(
                         systemName: store.copiedPort == inst.port ? "checkmark" : "doc.on.doc",
-                        tint: store.copiedPort == inst.port ? .green : (snippetPort == inst.port ? .primary : nil),
+                        tint: store.copiedPort == inst.port
+                            ? HudInk.ready(colorScheme)
+                            : (snippetPort == inst.port ? HudInk.primary(colorScheme) : nil),
                         help: "Copy runnable \(store.snippetFormat.label) query for :\(String(inst.port)) and show examples"
                     ) {
                         store.copyQuerySnippet(port: inst.port, model: inst.modelName)
-                        snippetPort = inst.port
+                        withAnimation(HudMotion.expand) {
+                            snippetPort = inst.port
+                        }
                     }
                 }
 
@@ -986,20 +1023,20 @@ struct PopoverView: View {
 
     private func dotColor(_ state: InstanceState) -> Color {
         switch state {
-        case .booting, .loading, .warmingUp: return .orange
-        case .generating, .prefilling: return Color(red: 0.36, green: 0.65, blue: 1.0)
-        case .ready: return Color(red: 0.22, green: 0.82, blue: 0.54)
-        case .noModel, .stopped: return .secondary
-        case .error: return .red
+        case .booting, .loading, .warmingUp: return HudInk.warning(colorScheme)
+        case .generating, .prefilling: return HudInk.accent(colorScheme)
+        case .ready: return HudInk.ready(colorScheme)
+        case .noModel, .stopped: return HudInk.muted(colorScheme)
+        case .error: return HudInk.critical(colorScheme)
         }
     }
 
     private func pressureColor(_ level: MemoryPressureLevel) -> Color {
         switch level {
-        case .normal: return .secondary
-        case .warn: return .orange
-        case .critical: return .red
-        case .unknown: return .secondary
+        case .normal: return HudInk.secondary(colorScheme)
+        case .warn: return HudInk.warning(colorScheme)
+        case .critical: return HudInk.critical(colorScheme)
+        case .unknown: return HudInk.muted(colorScheme)
         }
     }
 }

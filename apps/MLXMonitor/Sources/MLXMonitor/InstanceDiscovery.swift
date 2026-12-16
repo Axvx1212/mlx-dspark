@@ -1,9 +1,10 @@
-import Foundation
 import Darwin
+import Foundation
+import MLXMonitorCore
 
 /// Pure native libproc discovery of all `mlx-dspark serve` processes owned by the current user.
 /// Zero shell subprocesses, zero sudo.
-final class InstanceDiscovery {
+final class InstanceDiscovery: Sendable {
     private let currentUID = getuid()
 
     func discover() -> [DiscoveredProcess] {
@@ -54,7 +55,7 @@ final class InstanceDiscovery {
                 ?? parseFlag(args, flag: "--family")
             let modelHint = rawModel.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "/")).components(separatedBy: "/").last ?? $0 }
             let modeHint = parseFlag(args, flag: "--mode")
-            let footprint = readPhysicalFootprint(pid: pid)
+            let footprint = Self.readPhysicalFootprint(pid: pid)
 
             results.append(DiscoveredProcess(
                 pid: pid,
@@ -159,7 +160,12 @@ final class InstanceDiscovery {
         return ports.sorted()
     }
 
-    private func readPhysicalFootprint(pid: pid_t) -> UInt64 {
+    static func isProcessAlive(pid: Int32) -> Bool {
+        pid > 0 && Darwin.kill(pid, 0) == 0
+    }
+
+    static func readPhysicalFootprint(pid: Int32) -> UInt64 {
+        guard pid > 0 else { return 0 }
         var rusage = rusage_info_v4()
         let res = withUnsafeMutablePointer(to: &rusage) { ptr in
             ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {

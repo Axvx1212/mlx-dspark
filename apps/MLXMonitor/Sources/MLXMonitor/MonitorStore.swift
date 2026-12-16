@@ -1,57 +1,106 @@
-import Foundation
 import AppKit
-import Combine
+import Darwin
+import Foundation
+import MLXMonitorCore
+import Observation
 
 @MainActor
-final class MonitorStore: ObservableObject {
+@Observable
+final class MonitorStore {
     nonisolated static let primaryPort = 18129
     nonisolated static let primaryLabel = "local.inkling-mlx"
     nonisolated static let defaultModelRepo = "thinkingmachines/Inkling-2-Mini"
     nonisolated static let mlxDsparkBinary = "\(NSHomeDirectory())/.local/share/inkling-mlx/venv/bin/mlx-dspark"
     nonisolated static let baseDataDir = "\(NSHomeDirectory())/.local/share/inkling-mlx"
 
-    @Published var instances: [ModelInstanceSnapshot] = []
-    @Published private(set) var fanStatus = "Checking fan control"
-    @Published private(set) var fanDetail = ""
-    private var lastFanCheck = Date.distantPast
+    private enum LoopMode: Equatable {
+        case openHUD
+        case loading
+        case detailedActive
+        case detailedIdle
+        case compactHeartbeat
+        case stopped
+    }
 
-    @Published var hardware: HardwareSnapshot = HardwareSnapshot()
-    @Published var displayDensity: DisplayDensity {
+    // MARK: - Observable HUD State (Updated only while HUD is open, or on open)
+
+    private(set) var instances: [ModelInstanceSnapshot] = []
+    private(set) var hardware: HardwareSnapshot = HardwareSnapshot()
+    private(set) var fanStatus: String = "Checking fan control"
+    private(set) var fanDetail: String = ""
+
+    var displayDensity: DisplayDensity {
         didSet {
-            UserDefaults.standard.set(displayDensity.rawValue, forKey: "mlxMonitor.displayDensity")
-            onStatusBarNeedsResize?()
-        }
-    }
-    @Published var snippetFormat: QuerySnippetFormat {
-        didSet {
-            UserDefaults.standard.set(snippetFormat.rawValue, forKey: "mlxMonitor.snippetFormat")
-        }
-    }
-    @Published var statusBanner: String?
-    @Published var copiedPort: Int?
-    @Published var isPinned: Bool = false {
-        didSet {
-            onPinnedChanged?(isPinned)
-        }
-    }
-    @Published var isPopoverOpen: Bool = false {
-        didSet {
-            if isPopoverOpen {
-                Task { await self.refreshNow() }
+            if oldValue != displayDensity {
+                UserDefaults.standard.set(displayDensity.rawValue, forKey: "mlxMonitor.displayDensity")
+                emitMenuBarIfChanged()
+                rescheduleLoopIfNeeded()
             }
         }
     }
 
-    var onStatusBarNeedsResize: (() -> Void)?
-    var onPinnedChanged: ((Bool) -> Void)?
+    var snippetFormat: QuerySnippetFormat {
+        didSet {
+            if oldValue != snippetFormat {
+                UserDefaults.standard.set(snippetFormat.rawValue, forKey: "mlxMonitor.snippetFormat")
+            }
+        }
+    }
 
-    private let hardwareSampler = HardwareSampler()
-    private let discovery = InstanceDiscovery()
-    private var clients: [Int: ServerClient] = [:]
-    private var managedPorts: Set<Int> = []
-    private var loopTask: Task<Void, Never>?
-    private var lastLiveTrigger: CFAbsoluteTime = 0
-    private var lastBarLayoutSignature: String = ""
+    var statusBanner: String?
+    var copiedPort: Int?
+
+    var isPinned: Bool = false {
+        didSet {
+            if oldValue != isPinned {
+                onPinnedChanged?(isPinned)
+            }
+        }
+    }
+
+    var isPopoverOpen: Bool = false {
+        didSet {
+            if isPopoverOpen {
+                syncHudPropertiesFromLatest()
+                rescheduleLoopIfNeeded(forceRestart: true)
+                Task { @MainActor [weak self] in
+                    await self?.refreshNow(fullDiscovery: true)
+                }
+            } else {
+                rescheduleLoopIfNeeded()
+            }
+        }
+    }
+
+    // MARK: - Background Live State (Ignored by SwiftUI while HUD is closed)
+
+    @ObservationIgnored private var latestInstances: [ModelInstanceSnapshot] = []
+    @ObservationIgnored private var latestHardware: HardwareSnapshot = HardwareSnapshot()
+    @ObservationIgnored private var latestFanStatus: String = "Checking fan control"
+    @ObservationIgnored private var latestFanDetail: String = ""
+    @ObservationIgnored private var lastEmittedMenuBar: MenuBarPresentation?
+
+    @ObservationIgnored var onMenuBarChanged: ((MenuBarPresentation) -> Void)?
+    @ObservationIgnored var onPinnedChanged: ((Bool) -> Void)?
+
+    @ObservationIgnored private let hardwareSampler = HardwareSampler()
+    @ObservationIgnored private let discovery = InstanceDiscovery()
+    @ObservationIgnored private var clients: [Int: ServerClient] = [:]
+    @ObservationIgnored private var managedPorts: Set<Int> = []
+    @ObservationIgnored private var knownProcessesByPort: [Int: DiscoveredProcess] = [:]
+
+    @ObservationIgnored private var processWatchers: [Int32: DispatchSourceProcess] = [:]
+    @ObservationIgnored private var memoryPressureSource: DispatchSourceMemoryPressure?
+    @ObservationIgnored private var sseDecayWorkItem: DispatchWorkItem?
+    @ObservationIgnored private var loopTask: Task<Void, Never>?
+    @ObservationIgnored private var currentLoopMode: LoopMode?
+    @ObservationIgnored private var started: Bool = false
+
+    @ObservationIgnored private var isRefreshing: Bool = false
+    @ObservationIgnored private var pendingRefresh: Bool = false
+    @ObservationIgnored private var pendingFullDiscovery: Bool = false
+    @ObservationIgnored private var openTickCount: Int = 0
+    @ObservationIgnored private var lastFanCheck: CFAbsoluteTime = 0
 
     init() {
         let saved = UserDefaults.standard.string(forKey: "mlxMonitor.displayDensity")
@@ -61,25 +110,40 @@ final class MonitorStore: ObservableObject {
     }
 
     func start() {
-        guard loopTask == nil else { return }
-        loopTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                await self.refreshNow()
-                let intervalMs = self.nextPollIntervalMs()
-                try? await Task.sleep(nanoseconds: UInt64(intervalMs) * 1_000_000)
-            }
+        guard !started else { return }
+        started = true
+
+        installMemoryPressureWatcher()
+        latestHardware = hardwareSampler.sampleMemoryBasic()
+        emitMenuBarIfChanged()
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.refreshNow(fullDiscovery: true)
+            self.rescheduleLoopIfNeeded()
         }
     }
 
     func stop() {
+        started = false
         loopTask?.cancel()
         loopTask = nil
-        for c in clients.values { c.stop() }
+        currentLoopMode = nil
+        sseDecayWorkItem?.cancel()
+        sseDecayWorkItem = nil
+        memoryPressureSource?.cancel()
+        memoryPressureSource = nil
+        for src in processWatchers.values {
+            src.cancel()
+        }
+        processWatchers.removeAll()
+        for c in clients.values {
+            c.stop()
+        }
         clients.removeAll()
     }
 
-    // MARK: - Derived Aggregates
+    // MARK: - HUD Derived Aggregates
 
     var readyInstances: [ModelInstanceSnapshot] {
         instances.filter { $0.state.isReadyLike }
@@ -121,127 +185,361 @@ final class MonitorStore: ObservableObject {
     }
 
     var canSafelySpawnParallel: Bool {
-        // Require at least ~26 GB headroom for another Inkling-2-Mini (~22.4 GB active)
-        return freeMemoryBytes >= 26 * 1_073_741_824 && hardware.memoryPressure == .normal
+        freeMemoryBytes >= 26 * 1_073_741_824 && hardware.memoryPressure == .normal
     }
 
-    // MARK: - Polling Cycle
+    // MARK: - Non-Observed AppKit Accessors
 
-    private func nextPollIntervalMs() -> Int {
-        if !loadingInstances.isEmpty { return 500 }
-        if !activeInstances.isEmpty { return 750 }
-        if isPopoverOpen { return 1000 }
-        return 2500
+    var currentMenuBar: MenuBarPresentation {
+        MenuBarPresenter.derive(
+            instances: latestInstances,
+            hardware: latestHardware,
+            displayDensity: displayDensity
+        )
     }
 
-    func refreshNow() async {
-        // 1. Sample hardware & processes off the main thread
-        let hwSnap = await Task.detached(priority: .utility) { [hardwareSampler] in
-            hardwareSampler.sample()
-        }.value
-        let discovered = await Task.detached(priority: .utility) { [discovery] in
-            discovery.discover()
-        }.value
+    var canSafelySpawnParallelLive: Bool {
+        let free = latestHardware.totalMemoryBytes > latestHardware.usedMemoryBytes
+            ? (latestHardware.totalMemoryBytes - latestHardware.usedMemoryBytes)
+            : 0
+        return free >= 26 * 1_073_741_824 && latestHardware.memoryPressure == .normal
+    }
 
-        var discoveredByPort: [Int: DiscoveredProcess] = [:]
-        for p in discovered {
-            discoveredByPort[p.port] = p
+    // MARK: - Kernel Event Watchers
+
+    private func installMemoryPressureWatcher() {
+        guard memoryPressureSource == nil else { return }
+        let src = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.normal, .warning, .critical],
+            queue: .main
+        )
+        src.setEventHandler { [weak self] in
+            guard let self else { return }
+            let basic = self.hardwareSampler.sampleMemoryBasic()
+            var updated = self.latestHardware
+            updated.totalMemoryBytes = basic.totalMemoryBytes
+            updated.usedMemoryBytes = basic.usedMemoryBytes
+            updated.appMemoryBytes = basic.appMemoryBytes
+            updated.wiredMemoryBytes = basic.wiredMemoryBytes
+            updated.compressedMemoryBytes = basic.compressedMemoryBytes
+            updated.swapUsedBytes = basic.swapUsedBytes
+            updated.swapTotalBytes = basic.swapTotalBytes
+            updated.memoryPressure = basic.memoryPressure
+            updated.memoryFreePercent = basic.memoryFreePercent
+            self.latestHardware = updated
+            if self.isPopoverOpen && self.hardware != updated {
+                self.hardware = updated
+            }
+            self.emitMenuBarIfChanged()
+        }
+        memoryPressureSource = src
+        src.resume()
+    }
+
+    private func syncProcessWatchers(for instances: [ModelInstanceSnapshot]) {
+        let desiredPids = Set(instances.compactMap { ($0.pid ?? 0) > 0 ? $0.pid : nil })
+        for pid in Array(processWatchers.keys) where !desiredPids.contains(pid) {
+            processWatchers.removeValue(forKey: pid)?.cancel()
+        }
+        for pid in desiredPids where processWatchers[pid] == nil {
+            let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+            src.setEventHandler { [weak self] in
+                guard let self else { return }
+                self.processWatchers.removeValue(forKey: pid)?.cancel()
+                Task { @MainActor [weak self] in
+                    await self?.refreshNow(fullDiscovery: true)
+                }
+            }
+            processWatchers[pid] = src
+            src.resume()
+        }
+    }
+
+    // MARK: - Event-Driven & Adaptive Scheduling Loop
+
+    private func desiredLoopMode() -> LoopMode {
+        if isPopoverOpen {
+            return .openHUD
+        }
+        if latestInstances.contains(where: { $0.state.isLoadingLike }) {
+            return .loading
+        }
+        if !latestInstances.contains(where: { $0.state.isReadyLike }) {
+            return .stopped
+        }
+        if displayDensity == .detailed {
+            if latestInstances.contains(where: { $0.state.isActiveInference }) {
+                return .detailedActive
+            }
+            return .detailedIdle
+        }
+        return .compactHeartbeat
+    }
+
+    private func rescheduleLoopIfNeeded(forceRestart: Bool = false) {
+        let target = desiredLoopMode()
+        if !forceRestart && currentLoopMode == target && loopTask != nil {
+            return
+        }
+        loopTask?.cancel()
+        currentLoopMode = target
+        openTickCount = 0
+
+        loopTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let mode = self.currentLoopMode ?? .compactHeartbeat
+                let delayMs: UInt64
+                switch mode {
+                case .openHUD: delayMs = 1_000
+                case .loading: delayMs = 500
+                case .detailedActive: delayMs = 1_500
+                case .detailedIdle: delayMs = 4_000
+                case .compactHeartbeat: delayMs = 60_000
+                case .stopped: delayMs = 10_000
+                }
+                try? await Task.sleep(nanoseconds: delayMs * 1_000_000)
+                if Task.isCancelled { return }
+
+                switch mode {
+                case .openHUD:
+                    self.openTickCount += 1
+                    let runFull = (self.openTickCount % 5 == 0)
+                    await self.refreshNow(fullDiscovery: runFull)
+                case .loading:
+                    await self.refreshNow(fullDiscovery: false)
+                case .detailedActive, .detailedIdle:
+                    await self.refreshDetailedGpuPctOnly()
+                case .compactHeartbeat, .stopped:
+                    await self.refreshNow(fullDiscovery: true)
+                }
+            }
+        }
+    }
+
+    private func refreshDetailedGpuPctOnly() async {
+        let gpuPct = await Task.detached(priority: .utility) { [hardwareSampler] in
+            hardwareSampler.sampleGpuPctOnly()
+        }.value
+        latestHardware.gpuDevicePct = gpuPct
+        emitMenuBarIfChanged()
+    }
+
+    // MARK: - Single-Flight Refresh Engine
+
+    func refreshNow(fullDiscovery: Bool = false) async {
+        if isRefreshing {
+            pendingRefresh = true
+            if fullDiscovery {
+                pendingFullDiscovery = true
+            }
+            return
+        }
+        isRefreshing = true
+        defer {
+            isRefreshing = false
+        }
+
+        var nextFull = fullDiscovery
+        repeat {
+            pendingRefresh = false
+            let runFull = nextFull || pendingFullDiscovery
+            pendingFullDiscovery = false
+            nextFull = false
+
+            await performRefreshPass(fullDiscovery: runFull)
+        } while pendingRefresh
+    }
+
+    private func performRefreshPass(fullDiscovery: Bool) async {
+        let needFullHw = isPopoverOpen
+        let needGpuPct = !needFullHw && (displayDensity == .detailed)
+        let needBasicMem = !needFullHw && (latestHardware.totalMemoryBytes == 0 || fullDiscovery)
+
+        let hwTask: Task<HardwareSnapshot, Never>?
+        if needFullHw {
+            hwTask = Task.detached(priority: .utility) { [hardwareSampler] in
+                hardwareSampler.sampleFull()
+            }
+        } else if needGpuPct || needBasicMem {
+            hwTask = Task.detached(priority: .utility) { [hardwareSampler, needGpuPct] in
+                var s = hardwareSampler.sampleMemoryBasic()
+                if needGpuPct {
+                    s.gpuDevicePct = hardwareSampler.sampleGpuPctOnly()
+                }
+                return s
+            }
+        } else {
+            hwTask = nil
+        }
+
+        // Process discovery: full proc_listallpids scan ONLY when requested; O(1) proc_pid_rusage otherwise.
+        if fullDiscovery || knownProcessesByPort.isEmpty {
+            let discovered = await Task.detached(priority: .utility) { [discovery] in
+                discovery.discover()
+            }.value
+            var nextMap: [Int: DiscoveredProcess] = [:]
+            for p in discovered {
+                nextMap[p.port] = p
+            }
+            knownProcessesByPort = nextMap
+        } else {
+            let currentPids = Array(knownProcessesByPort.values)
+            let updatedMap = await Task.detached(priority: .utility) { () -> [Int: DiscoveredProcess] in
+                var next: [Int: DiscoveredProcess] = [:]
+                for proc in currentPids where InstanceDiscovery.isProcessAlive(pid: proc.pid) {
+                    next[proc.port] = DiscoveredProcess(
+                        pid: proc.pid,
+                        port: proc.port,
+                        modelHint: proc.modelHint,
+                        modeHint: proc.modeHint,
+                        footprintBytes: InstanceDiscovery.readPhysicalFootprint(pid: proc.pid),
+                        isListening: proc.isListening
+                    )
+                }
+                return next
+            }.value
+            knownProcessesByPort = updatedMap
         }
 
         // Always keep primary port tracked so user can restart it if stopped
-        var allPorts = Set(discoveredByPort.keys)
+        var allPorts = Set(knownProcessesByPort.keys)
         allPorts.insert(Self.primaryPort)
         let sortedPorts = allPorts.sorted()
 
-        // Clean up clients for vanished non-primary ports
         for existingPort in Array(clients.keys) where !allPorts.contains(existingPort) {
             clients[existingPort]?.stop()
             clients.removeValue(forKey: existingPort)
             managedPorts.remove(existingPort)
         }
 
-        // Ensure client per port
-        for port in sortedPorts {
-            if clients[port] == nil {
-                let client = ServerClient(port: port)
-                client.onLiveEvent = { [weak self] in
-                    guard let self else { return }
-                    let now = CFAbsoluteTimeGetCurrent()
-                    // Throttle live SSE-driven UI refreshes to ~4 Hz
-                    if now - self.lastLiveTrigger >= 0.25 {
-                        self.lastLiveTrigger = now
-                        Task { @MainActor in
-                            await self.refreshNow()
-                        }
-                    }
-                }
-                clients[port] = client
+        for port in sortedPorts where clients[port] == nil {
+            let client = ServerClient(port: port)
+            client.onLiveMetricsTick = { [weak self] livePort in
+                self?.handleFastLiveUpdate(port: livePort)
             }
+            client.onStreamDisconnected = { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    await self?.refreshNow(fullDiscovery: true)
+                }
+            }
+            clients[port] = client
         }
 
-        // Poll all ports concurrently
+        let prevByPort = Dictionary(uniqueKeysWithValues: latestInstances.map { ($0.port, $0) })
+        let includeMetricsDefault = isPopoverOpen || fullDiscovery
+
         var polled: [ModelInstanceSnapshot] = []
         await withTaskGroup(of: ModelInstanceSnapshot?.self) { group in
             for port in sortedPorts {
                 guard let client = clients[port] else { continue }
-                let proc = discoveredByPort[port]
+                let proc = knownProcessesByPort[port]
                 let isPrimary = (port == Self.primaryPort)
                 let managed = managedPorts.contains(port)
+                let prev = prevByPort[port]
+                let fetchMetrics = includeMetricsDefault || !(prev?.state.isReadyLike ?? false)
                 group.addTask {
-                    await client.poll(discovered: proc, isPrimary: isPrimary, managedByApp: managed)
+                    await client.poll(
+                        discovered: proc,
+                        isPrimary: isPrimary,
+                        managedByApp: managed,
+                        includeMetrics: fetchMetrics
+                    )
                 }
             }
             for await snap in group {
                 if let snap { polled.append(snap) }
             }
         }
-
         polled.sort { $0.port < $1.port }
 
-        self.hardware = hwSnap
-        self.instances = polled
-        if isPopoverOpen { await refreshFanStatus() }
-
-        let sig = computeStatusBarSignature()
-        if sig != lastBarLayoutSignature {
-            lastBarLayoutSignature = sig
-            onStatusBarNeedsResize?()
+        if let hwTask {
+            latestHardware = await hwTask.value
         }
-    }
+        latestInstances = polled
+        syncProcessWatchers(for: polled)
 
-    private func refreshFanStatus() async {
-        guard Date().timeIntervalSince(lastFanCheck) >= 2 else { return }
-        lastFanCheck = Date()
-        struct RouterHealth: Decodable {
-            struct Cooling: Decodable {
-                let label: String
-                let rpm: [Int]?
-                let detail: String?
+        if isPopoverOpen {
+            let now = CFAbsoluteTimeGetCurrent()
+            if (now - lastFanCheck) >= 2.0 {
+                lastFanCheck = now
+                let fan = await ServerClient.fetchRouterFanStatus()
+                latestFanStatus = fan.status
+                latestFanDetail = fan.detail
             }
-            let fan_control: Cooling
+            syncHudPropertiesFromLatest()
         }
-        let url = URL(string: "http://127.0.0.1:18128/health")!
-        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1.5)
-        do {
-            let (data, _) = try await URLSession.shared.data(for: request)
-            let cooling = try JSONDecoder().decode(RouterHealth.self, from: data).fan_control
-            fanStatus = cooling.label
-            fanDetail = cooling.rpm.map { $0.map(String.init).joined(separator: " / ") + " RPM" }
-                ?? cooling.detail ?? ""
-        } catch {
-            fanStatus = "Router status unavailable"
-            fanDetail = ""
+
+        emitMenuBarIfChanged()
+        rescheduleLoopIfNeeded()
+    }
+
+    // MARK: - Fast Zero-Syscall SSE Path
+
+    private func handleFastLiveUpdate(port: Int) {
+        guard let client = clients[port],
+              let idx = latestInstances.firstIndex(where: { $0.port == port }) else {
+            return
+        }
+        client.applyLiveState(to: &latestInstances[idx], recordHistory: true)
+        if isPopoverOpen && instances != latestInstances {
+            instances = latestInstances
+        }
+        emitMenuBarIfChanged()
+        rescheduleLoopIfNeeded()
+        scheduleSseDecayReset()
+    }
+
+    private func scheduleSseDecayReset() {
+        sseDecayWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            var changed = false
+            for idx in self.latestInstances.indices {
+                if let client = self.clients[self.latestInstances[idx].port],
+                   self.latestInstances[idx].state.isReadyLike
+                {
+                    let before = self.latestInstances[idx]
+                    client.applyLiveState(to: &self.latestInstances[idx], recordHistory: false)
+                    if self.latestInstances[idx] != before {
+                        changed = true
+                    }
+                }
+            }
+            if changed && self.isPopoverOpen && self.instances != self.latestInstances {
+                self.instances = self.latestInstances
+            }
+            self.emitMenuBarIfChanged()
+            Task { @MainActor [weak self] in
+                await self?.refreshNow(fullDiscovery: false)
+                self?.rescheduleLoopIfNeeded()
+            }
+        }
+        sseDecayWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4, execute: work)
+    }
+
+    private func syncHudPropertiesFromLatest() {
+        if hardware != latestHardware {
+            hardware = latestHardware
+        }
+        if instances != latestInstances {
+            instances = latestInstances
+        }
+        if fanStatus != latestFanStatus {
+            fanStatus = latestFanStatus
+        }
+        if fanDetail != latestFanDetail {
+            fanDetail = latestFanDetail
         }
     }
 
-    private func computeStatusBarSignature() -> String {
-        let loadTag = loadingInstances.first.map { "\(Int(($0.effectiveLoadPercent * 100).rounded()))" } ?? ""
-        let tpsTag = aggregateLiveTps > 0.5 ? String(format: "%.1f", aggregateLiveTps) : "0"
-        let memTag = ByteFormatter.gbShort(totalMlxMemoryBytes)
-        let detailTag = displayDensity == .detailed
-            ? "|g\(Int(hardware.gpuDevicePct.rounded()))"
-            : ""
-        return "\(displayDensity.rawValue)|r\(readyInstances.count)|l\(loadingInstances.count)|m\(memTag)|\(loadTag)|t\(tpsTag)\(detailTag)"
+    private func emitMenuBarIfChanged() {
+        let next = currentMenuBar
+        if next != lastEmittedMenuBar {
+            lastEmittedMenuBar = next
+            onMenuBarChanged?(next)
+        }
     }
 
     // MARK: - Quick Controls
@@ -255,7 +553,7 @@ final class MonitorStore: ObservableObject {
         )
         Task {
             try? await Task.sleep(nanoseconds: 350_000_000)
-            await self.refreshNow()
+            await self.refreshNow(fullDiscovery: true)
         }
     }
 
@@ -268,7 +566,7 @@ final class MonitorStore: ObservableObject {
         )
         Task {
             try? await Task.sleep(nanoseconds: 500_000_000)
-            await self.refreshNow()
+            await self.refreshNow(fullDiscovery: true)
         }
     }
 
@@ -277,7 +575,7 @@ final class MonitorStore: ObservableObject {
         showBanner("Unloading model on :\(port)…")
         Task {
             let ok = await client.unloadModel()
-            await self.refreshNow()
+            await self.refreshNow(fullDiscovery: false)
             self.showBanner(ok ? "Unloaded :\(port) (RAM freed)" : "Unload failed on :\(port)")
         }
     }
@@ -287,7 +585,7 @@ final class MonitorStore: ObservableObject {
         showBanner("Loading \(modelRepo.components(separatedBy: "/").last ?? modelRepo) on :\(port)…")
         Task {
             let ok = await client.reloadModel(modelRepo, mode: "dflash")
-            await self.refreshNow()
+            await self.refreshNow(fullDiscovery: false)
             if !ok {
                 self.showBanner("Reload failed on :\(port)")
             }
@@ -299,12 +597,12 @@ final class MonitorStore: ObservableObject {
             showBanner("mlx-dspark binary not found")
             return
         }
-        guard canSafelySpawnParallel else {
+        guard canSafelySpawnParallelLive else {
             showBanner("Low RAM headroom — need ≥26 GB free to spawn Inkling-2-Mini")
             return
         }
 
-        let usedPorts = Set(instances.map { $0.port })
+        let usedPorts = Set(latestInstances.map { $0.port })
         var nextPort = 18130
         while usedPorts.contains(nextPort) && nextPort < 18160 {
             nextPort += 1
@@ -345,7 +643,7 @@ final class MonitorStore: ObservableObject {
             showBanner("Spawning parallel Inkling-2-Mini on :\(nextPort)…")
             Task {
                 try? await Task.sleep(nanoseconds: 400_000_000)
-                await self.refreshNow()
+                await self.refreshNow(fullDiscovery: true)
             }
         } catch {
             showBanner("Failed to spawn :\(nextPort): \(error.localizedDescription)")
@@ -359,7 +657,7 @@ final class MonitorStore: ObservableObject {
         showBanner("Stopping instance on :\(port) (PID \(pid))…")
         Task {
             try? await Task.sleep(nanoseconds: 600_000_000)
-            await self.refreshNow()
+            await self.refreshNow(fullDiscovery: true)
         }
     }
 
