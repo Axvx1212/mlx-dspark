@@ -529,3 +529,154 @@ public enum ByteFormatter {
         return "\(count)"
     }
 }
+
+public struct ModelCatalogEntry: Identifiable, Equatable, Sendable {
+    public var id: String { repo }
+    public let repo: String
+    public let displayName: String
+    public let ramLabel: String
+    public let ramGB: Double?
+    public let fits: Bool
+    public let cached: Bool
+    public let mode: String
+    public let isLoaded: Bool
+
+    public init(
+        repo: String,
+        displayName: String,
+        ramLabel: String,
+        ramGB: Double?,
+        fits: Bool,
+        cached: Bool,
+        mode: String = "dflash",
+        isLoaded: Bool = false
+    ) {
+        self.repo = repo
+        self.displayName = displayName
+        self.ramLabel = ramLabel
+        self.ramGB = ramGB
+        self.fits = fits
+        self.cached = cached
+        self.mode = mode
+        self.isLoaded = isLoaded
+    }
+}
+
+public enum ModelCatalogBuilder {
+    public struct CuratedPreset: Sendable {
+        public let repo: String
+        public let displayName: String
+        public let ramLabel: String
+        public let ramGB: Double
+        public let mode: String
+    }
+
+    public static let curated: [CuratedPreset] = [
+        CuratedPreset(
+            repo: "thinkingmachines/Inkling-2-Mini",
+            displayName: "Inkling-2-Mini",
+            ramLabel: "~21 GB",
+            ramGB: 21.5,
+            mode: "dflash"
+        ),
+        CuratedPreset(
+            repo: "OpenUncensored/Inkling-2-Mini-Uncensored",
+            displayName: "Inkling-2-Mini-Uncensored",
+            ramLabel: "~21 GB",
+            ramGB: 21.5,
+            mode: "dflash"
+        ),
+        CuratedPreset(
+            repo: "mlx-community/Qwen3-14B-8bit",
+            displayName: "Qwen3-14B-8bit",
+            ramLabel: "~15 GB",
+            ramGB: 15.0,
+            mode: "dflash"
+        ),
+        CuratedPreset(
+            repo: "mlx-community/Qwen3-8B-8bit",
+            displayName: "Qwen3-8B-8bit",
+            ramLabel: "~9 GB",
+            ramGB: 9.0,
+            mode: "dflash"
+        ),
+        CuratedPreset(
+            repo: "mlx-community/Qwen3.8-27B-4bit",
+            displayName: "Qwen3.8-27B-4bit",
+            ramLabel: "~16 GB",
+            ramGB: 16.0,
+            mode: "dflash"
+        ),
+    ]
+
+    public static func build(
+        from response: AdminModelsResponse?,
+        loadedModelName: String?,
+        totalRamGB: Double
+    ) -> [ModelCatalogEntry] {
+        let installedSet: Set<String> = Set(
+            (response?.installed ?? []).compactMap { $0.repo?.lowercased() }
+        )
+        let registryByRepo: [String: AdminRegistryModel] = Dictionary(
+            uniqueKeysWithValues: (response?.models ?? []).compactMap { m in
+                guard let target = m.target, !target.isEmpty else { return nil }
+                return (target.lowercased(), m)
+            }
+        )
+        let loadedLower = (response?.loaded ?? loadedModelName ?? "").lowercased()
+
+        var entries: [ModelCatalogEntry] = []
+        var seen: Set<String> = []
+
+        for preset in curated {
+            let key = preset.repo.lowercased()
+            seen.insert(key)
+            let reg = registryByRepo[key]
+            let isCached = (reg?.target_installed == true) || installedSet.contains(key)
+            let ramGB = reg?.ram_gb ?? preset.ramGB
+            let fits = reg?.fits ?? (totalRamGB <= 0 || totalRamGB >= ramGB + 4.0)
+            let shortName = preset.repo.components(separatedBy: "/").last?.lowercased() ?? key
+            let isLoaded = !loadedLower.isEmpty && (loadedLower == key || loadedLower == shortName)
+            entries.append(
+                ModelCatalogEntry(
+                    repo: preset.repo,
+                    displayName: preset.displayName,
+                    ramLabel: reg?.ram ?? preset.ramLabel,
+                    ramGB: ramGB,
+                    fits: fits,
+                    cached: isCached,
+                    mode: reg?.mode ?? preset.mode,
+                    isLoaded: isLoaded
+                )
+            )
+        }
+
+        // Also surface any additional registry models that are already cached locally
+        for reg in response?.models ?? [] {
+            guard let repo = reg.target, !repo.isEmpty else { continue }
+            let key = repo.lowercased()
+            guard !seen.contains(key) else { continue }
+            let isCached = (reg.target_installed == true) || installedSet.contains(key)
+            let shortName = repo.components(separatedBy: "/").last ?? repo
+            let isLoaded = !loadedLower.isEmpty && (loadedLower == key || loadedLower == shortName.lowercased())
+            guard isCached || isLoaded else { continue }
+            seen.insert(key)
+            let ramGB = reg.ram_gb
+            let fits = reg.fits ?? (totalRamGB <= 0 || ramGB.map { totalRamGB >= $0 + 4.0 } ?? true)
+            entries.append(
+                ModelCatalogEntry(
+                    repo: repo,
+                    displayName: shortName,
+                    ramLabel: reg.ram ?? (ramGB.map { String(format: "~%.0f GB", $0) } ?? "MLX"),
+                    ramGB: ramGB,
+                    fits: fits,
+                    cached: isCached,
+                    mode: reg.mode ?? "dflash",
+                    isLoaded: isLoaded
+                )
+            )
+        }
+
+        return entries
+    }
+}

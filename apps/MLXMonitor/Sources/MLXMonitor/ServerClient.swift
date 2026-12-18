@@ -24,6 +24,14 @@ final class ServerClient {
         return URLSession(configuration: cfg)
     }()
 
+    private static let adminLongSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 3600
+        cfg.timeoutIntervalForResource = 3600
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: cfg)
+    }()
+
     private struct RoundSample {
         let timestamp: CFAbsoluteTime
         let reqId: String
@@ -253,10 +261,118 @@ final class ServerClient {
         return resp?.ready == false
     }
 
-    func reloadModel(_ modelRepo: String, mode: String? = nil) async -> Bool {
+    func reloadModel(_ modelRepo: String, mode: String? = nil) async -> (ok: Bool, error: String?) {
         var body: [String: Any] = ["model": modelRepo]
         if let mode { body["mode"] = mode }
-        return await postJSONData("/admin/load", body: body, timeout: 90) != nil
+        guard let url = URL(string: "http://127.0.0.1:\(port)/admin/load"),
+              let payload = try? JSONSerialization.data(withJSONObject: body) else {
+            return (false, "Invalid model request")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = payload
+        req.timeoutInterval = 3600
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        do {
+            let (data, response) = try await Self.adminLongSession.data(for: req)
+            if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                return (true, nil)
+            }
+            let raw = String(data: data, encoding: .utf8) ?? "Load failed"
+            return (false, String(raw.prefix(120)))
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    func cancelModelLoad() async -> Bool {
+        await postJSONData("/admin/load/cancel", body: ["cleanup": false], timeout: 5.0) != nil
+    }
+
+    func fetchModelCatalog() async -> AdminModelsResponse? {
+        await fetchDecoded("/admin/models", as: AdminModelsResponse.self)
+    }
+
+    func runLiveVerification(modelName: String, turboLabel: String?) async -> AdminVerifyResult {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/v1/chat/completions") else {
+            return AdminVerifyResult(ok: false, summary: "Invalid verify URL")
+        }
+        let body: [String: Any] = [
+            "model": modelName,
+            "messages": [
+                ["role": "user", "content": "Count from 1 to 10 separated by commas, with no extra text."]
+            ],
+            "max_tokens": 36,
+            "temperature": 0.0,
+            "stream": true,
+            "stream_options": ["include_usage": true],
+        ]
+        guard let payload = try? JSONSerialization.data(withJSONObject: body) else {
+            return AdminVerifyResult(ok: false, summary: "Failed to encode verify request")
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = payload
+        req.timeoutInterval = 30
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+
+        let t0 = CFAbsoluteTimeGetCurrent()
+        var firstTok: CFAbsoluteTime? = nil
+        var chunkCount = 0
+        var completionTokens: Int? = nil
+        var gotText = false
+
+        do {
+            let (bytes, response) = try await Self.sseSession.bytes(for: req)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                return AdminVerifyResult(ok: false, summary: "Verify failed (HTTP \(code))")
+            }
+            for try await line in bytes.lines {
+                let s = line.trimmingCharacters(in: .whitespaces)
+                guard s.hasPrefix("data:") else { continue }
+                let jsonStr = String(s.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                if jsonStr == "[DONE]" { break }
+                guard let data = jsonStr.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                if let usage = obj["usage"] as? [String: Any],
+                   let ct = usage["completion_tokens"] as? Int {
+                    completionTokens = ct
+                }
+                if let choices = obj["choices"] as? [[String: Any]],
+                   let delta = choices.first?["delta"] as? [String: Any] {
+                    let text = (delta["content"] as? String)
+                        ?? (delta["reasoning_content"] as? String)
+                        ?? (delta["reasoning"] as? String)
+                        ?? ""
+                    if !text.isEmpty {
+                        if firstTok == nil { firstTok = CFAbsoluteTimeGetCurrent() }
+                        gotText = true
+                        chunkCount += 1
+                    }
+                }
+            }
+        } catch {
+            return AdminVerifyResult(ok: false, summary: "Verify failed: \(error.localizedDescription)")
+        }
+
+        guard gotText else {
+            return AdminVerifyResult(ok: false, summary: "Verify failed: empty response")
+        }
+        let tEnd = CFAbsoluteTimeGetCurrent()
+        let ttftMs = ((firstTok ?? tEnd) - t0) * 1000.0
+        let tokens = (completionTokens ?? 0) > 0 ? (completionTokens ?? chunkCount) : max(1, chunkCount)
+        let decodeDur = max(0.001, tEnd - (firstTok ?? t0))
+        var tps = tokens > 1 ? Double(tokens - 1) / decodeDur : Double(tokens) / max(0.001, tEnd - t0)
+        if let m = await fetchDecoded("/metrics", as: MetricsResponse.self),
+           let srvTps = m.mean_decode_tokens_per_sec, srvTps > 0.5 {
+            tps = srvTps
+        }
+        let tag = turboLabel.map { " · \($0)" } ?? ""
+        let summary = String(format: "Verified · %.1f t/s · %.0f ms%@", tps, ttftMs, tag)
+        return AdminVerifyResult(ok: true, summary: summary, decodeTps: tps, ttftMs: ttftMs, tokens: tokens)
     }
 
     static func fetchRouterFanStatus() async -> (status: String, detail: String) {

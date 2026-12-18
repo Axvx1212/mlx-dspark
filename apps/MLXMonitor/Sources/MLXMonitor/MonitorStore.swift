@@ -49,6 +49,10 @@ final class MonitorStore {
 
     var statusBanner: String?
     var copiedPort: Int?
+    var verifyingPort: Int?
+    var verifiedPort: Int?
+    var modelCatalog: [ModelCatalogEntry] = []
+    var isLoadingCatalog: Bool = false
 
     var isPinned: Bool = false {
         didSet {
@@ -580,14 +584,82 @@ final class MonitorStore {
         }
     }
 
-    func reloadInstance(port: Int, modelRepo: String = MonitorStore.defaultModelRepo) {
+    func reloadInstance(port: Int, modelRepo: String = MonitorStore.defaultModelRepo, mode: String = "dflash") {
         guard let client = clients[port] else { return }
-        showBanner("Loading \(modelRepo.components(separatedBy: "/").last ?? modelRepo) on :\(port)…")
+        let short = modelRepo.components(separatedBy: "/").last ?? modelRepo
+        showBanner("Loading \(short) on :\(port)…")
         Task {
-            let ok = await client.reloadModel(modelRepo, mode: "dflash")
+            // Trigger rapid /health polling while /admin/load runs in background so download progress bar animates
+            let pollKick = Task {
+                for _ in 0..<4 {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    await self.refreshNow(fullDiscovery: false)
+                }
+            }
+            let res = await client.reloadModel(modelRepo, mode: mode)
+            pollKick.cancel()
+            await self.refreshNow(fullDiscovery: true)
+            if res.ok {
+                self.showBanner("Loaded \(short) on :\(port)")
+            } else {
+                self.showBanner("Load failed: \(res.error ?? "check server.log")")
+            }
+        }
+    }
+
+    func cancelLoad(port: Int) {
+        guard let client = clients[port] else { return }
+        showBanner("Cancelling load on :\(port)…")
+        Task {
+            let ok = await client.cancelModelLoad()
             await self.refreshNow(fullDiscovery: false)
-            if !ok {
-                self.showBanner("Reload failed on :\(port)")
+            self.showBanner(ok ? "Load cancelled on :\(port)" : "Cancel request failed")
+        }
+    }
+
+    func refreshModelCatalog(port: Int) {
+        let totalGB = Double(latestHardware.totalMemoryBytes) / 1_073_741_824.0
+        let loadedName = latestInstances.first(where: { $0.port == port })?.modelName
+        if modelCatalog.isEmpty {
+            modelCatalog = ModelCatalogBuilder.build(from: nil, loadedModelName: loadedName, totalRamGB: totalGB)
+        }
+        guard let client = clients[port] else { return }
+        isLoadingCatalog = true
+        Task {
+            let resp = await client.fetchModelCatalog()
+            self.modelCatalog = ModelCatalogBuilder.build(
+                from: resp,
+                loadedModelName: loadedName,
+                totalRamGB: totalGB
+            )
+            self.isLoadingCatalog = false
+        }
+    }
+
+    func verifyInstance(port: Int) {
+        guard verifyingPort == nil,
+              let client = clients[port],
+              let inst = latestInstances.first(where: { $0.port == port }) else { return }
+        verifyingPort = port
+        showBanner("Verifying \(inst.modelName) on :\(port)…")
+        let turboLabel: String? = inst.turboPrecision.map { prec in
+            inst.megaMoe ? "Turbo v3 \(prec)" : prec
+        }
+        Task {
+            let res = await client.runLiveVerification(modelName: inst.modelName, turboLabel: turboLabel)
+            self.verifyingPort = nil
+            await self.refreshNow(fullDiscovery: false)
+            if res.ok {
+                self.verifiedPort = port
+                self.showBanner(res.summary)
+                Task {
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    if self.verifiedPort == port {
+                        self.verifiedPort = nil
+                    }
+                }
+            } else {
+                self.showBanner(res.summary)
             }
         }
     }

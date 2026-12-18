@@ -204,4 +204,54 @@ final class MLXMonitorCoreTests: XCTestCase {
         XCTAssertEqual(ByteFormatter.tokensCompact(2_450), "2.5K")
         XCTAssertEqual(ByteFormatter.tokensCompact(1_250_000), "1.3M")
     }
+
+    func testAdminModelsDecodingAndCatalogBuilder() throws {
+        let json = """
+        {
+          "loaded": "OpenUncensored/Inkling-2-Mini-Uncensored",
+          "installed": [
+            { "repo": "OpenUncensored/Inkling-2-Mini-Uncensored" },
+            { "repo": "mlx-community/gemma-4-12B-it-8bit" }
+          ],
+          "models": [
+            {
+              "id": "inkling-2-mini",
+              "target": "thinkingmachines/Inkling-2-Mini",
+              "mode": "dflash",
+              "ram": "~22 GB",
+              "ram_gb": 22.0,
+              "fits": true,
+              "target_installed": false
+            },
+            {
+              "id": "gemma-4-12b",
+              "target": "mlx-community/gemma-4-12B-it-8bit",
+              "mode": "dflash",
+              "ram": "~14 GB",
+              "ram_gb": 14.0,
+              "fits": true,
+              "target_installed": true
+            }
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(AdminModelsResponse.self, from: Data(json.utf8))
+        let entries = ModelCatalogBuilder.build(from: decoded, loadedModelName: "Inkling-2-Mini-Uncensored", totalRamGB: 128)
+
+        let uncensored = entries.first(where: { $0.repo == "OpenUncensored/Inkling-2-Mini-Uncensored" })
+        XCTAssertEqual(uncensored?.isLoaded, true)
+        XCTAssertEqual(uncensored?.cached, true)
+        XCTAssertEqual(uncensored?.fits, true)
+
+        let gemma = entries.first(where: { $0.repo == "mlx-community/gemma-4-12B-it-8bit" })
+        XCTAssertNotNil(gemma)
+        XCTAssertEqual(gemma?.cached, true)
+
+        // Verify RAM fit calculation on a 16 GB MacBook
+        let entries16 = ModelCatalogBuilder.build(from: nil, loadedModelName: nil, totalRamGB: 16)
+        let inkling16 = entries16.first(where: { $0.repo == "thinkingmachines/Inkling-2-Mini" })
+        let qwen8 = entries16.first(where: { $0.repo == "mlx-community/Qwen3-8B-8bit" })
+        XCTAssertEqual(inkling16?.fits, false)
+        XCTAssertEqual(qwen8?.fits, true)
+    }
 }

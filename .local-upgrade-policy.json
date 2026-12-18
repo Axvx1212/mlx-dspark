@@ -12,12 +12,17 @@
     "native/turbo_moe/",
     "apps/MLXMonitor/",
     "scripts/install.sh",
+    "scripts/quickstart.sh",
+    "scripts/doctor.py",
     "scripts/uninstall.sh",
     "scripts/selective_upstream_sync.py",
     "tests/test_selective_sync.py",
+    "tests/test_doctor.py",
     ".github/workflows/",
     ".local-upgrade-policy.json",
     "docs/assets/",
+    "AGENTS.md",
+    "CLAUDE.md",
     "README.md"
   ],
   "protected_hotpath_files": [

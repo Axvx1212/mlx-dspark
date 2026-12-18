@@ -32,7 +32,9 @@ public struct TurboInfo: Decodable, Sendable {
     public let enabled: Bool?
     public let precision: String?
     public let mega_moe: Bool?
+    public let mega_moe_v3: Bool?
     public let qrsg: Bool?
+    public let frspec_v: Int?
     public let drafter_turbo: Bool?
 }
 
@@ -133,6 +135,44 @@ public struct RouterHealthResponse: Decodable, Sendable {
 
 public struct AdminUnloadResponse: Decodable, Sendable {
     public let ready: Bool?
+}
+
+public struct AdminRegistryModel: Decodable, Sendable {
+    public let id: String?
+    public let target: String?
+    public let mode: String?
+    public let ram: String?
+    public let ram_gb: Double?
+    public let fits: Bool?
+    public let target_installed: Bool?
+    public let drafter_installed: Bool?
+    public let ready: Bool?
+}
+
+public struct AdminInstalledModel: Decodable, Sendable {
+    public let repo: String?
+}
+
+public struct AdminModelsResponse: Decodable, Sendable {
+    public let models: [AdminRegistryModel]?
+    public let installed: [AdminInstalledModel]?
+    public let loaded: String?
+}
+
+public struct AdminVerifyResult: Equatable, Sendable {
+    public let ok: Bool
+    public let summary: String
+    public let decodeTps: Double
+    public let ttftMs: Double
+    public let tokens: Int
+
+    public init(ok: Bool, summary: String, decodeTps: Double = 0, ttftMs: Double = 0, tokens: Int = 0) {
+        self.ok = ok
+        self.summary = summary
+        self.decodeTps = decodeTps
+        self.ttftMs = ttftMs
+        self.tokens = tokens
+    }
 }
 
 public struct SseEventData: Decodable, Sendable {

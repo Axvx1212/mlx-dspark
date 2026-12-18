@@ -10,6 +10,8 @@ struct PopoverView: View {
 
     @State private var expandedPorts: Set<Int> = []
     @State private var snippetPort: Int? = nil
+    @State private var switcherPort: Int? = nil
+    @State private var customModelRepo: String = ""
     @State private var gpuChartMode: GPUChartMode = .utilization
     @Environment(\.colorScheme) private var colorScheme
 
@@ -43,6 +45,7 @@ struct PopoverView: View {
         .onChange(of: store.isPopoverOpen) { _, open in
             if !open {
                 snippetPort = nil
+                switcherPort = nil
             }
         }
     }
@@ -247,6 +250,14 @@ struct PopoverView: View {
                 }
             }
 
+            // Inline Model Switcher Drawer (opens when Switch is clicked)
+            AccordionReveal(isExpanded: switcherPort == inst.port && inst.state != .stopped) {
+                VStack(spacing: 0) {
+                    HairlineDivider()
+                    modelSwitcherDrawer(inst)
+                }
+            }
+
             // Detailed 2×2 Spec Grid (Hairline Separated, Zero Nested Boxes)
             AccordionReveal(isExpanded: showGrid) {
                 VStack(spacing: 0) {
@@ -338,6 +349,13 @@ struct PopoverView: View {
                 }
             }
 
+            AccordionReveal(isExpanded: switcherPort == inst.port && inst.state != .stopped) {
+                VStack(spacing: 0) {
+                    HairlineDivider()
+                    modelSwitcherDrawer(inst)
+                }
+            }
+
             AccordionReveal(isExpanded: isExpanded && inst.state != .stopped) {
                 VStack(spacing: 0) {
                     HairlineDivider()
@@ -368,6 +386,12 @@ struct PopoverView: View {
                         .foregroundStyle(HudInk.secondary(colorScheme))
                         .lineLimit(1)
                     Spacer(minLength: 4)
+                    BorderlessIconButton(
+                        systemName: "xmark.circle",
+                        help: "Cancel in-flight download or model load"
+                    ) {
+                        store.cancelLoad(port: inst.port)
+                    }
                     if !inst.isPrimary {
                         instanceActionIcons(inst)
                     }
@@ -484,6 +508,133 @@ struct PopoverView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
+    }
+
+    // MARK: - Inline Model Switcher Drawer
+
+    private func modelSwitcherDrawer(_ inst: ModelInstanceSnapshot) -> some View {
+        let entries = Array(store.modelCatalog.prefix(6))
+
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text("Switch Model")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(HudInk.primary(colorScheme))
+
+                if store.isLoadingCatalog {
+                    Text("scanning…")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(HudInk.muted(colorScheme))
+                }
+
+                Spacer(minLength: 4)
+
+                BorderlessIconButton(systemName: "xmark", help: "Close model switcher") {
+                    withAnimation(HudMotion.expand) {
+                        switcherPort = nil
+                    }
+                }
+            }
+
+            VStack(spacing: 3) {
+                ForEach(entries) { entry in
+                    Button {
+                        withAnimation(HudMotion.expand) {
+                            switcherPort = nil
+                        }
+                        store.reloadInstance(port: inst.port, modelRepo: entry.repo, mode: entry.mode)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: entry.isLoaded ? "checkmark" : "circle")
+                                .font(.system(size: entry.isLoaded ? 10 : 6, weight: .semibold))
+                                .foregroundStyle(
+                                    entry.isLoaded
+                                        ? HudInk.ready(colorScheme)
+                                        : HudInk.muted(colorScheme).opacity(0.6)
+                                )
+                                .frame(width: 11)
+
+                            Text(entry.displayName)
+                                .font(.system(size: 11.5, weight: entry.isLoaded ? .semibold : .medium))
+                                .foregroundStyle(
+                                    entry.fits
+                                        ? HudInk.primary(colorScheme)
+                                        : HudInk.muted(colorScheme)
+                                )
+                                .lineLimit(1)
+
+                            Spacer(minLength: 4)
+
+                            if entry.cached {
+                                Text("cached")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(HudInk.ready(colorScheme))
+                            }
+
+                            Text(entry.ramLabel)
+                                .font(.system(size: 10.5, design: .monospaced).monospacedDigit())
+                                .foregroundStyle(
+                                    entry.fits ? HudInk.secondary(colorScheme) : HudInk.warning(colorScheme)
+                                )
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4.5)
+                        .background(
+                            entry.isLoaded
+                                ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.09)
+                                : Color.primary.opacity(colorScheme == .dark ? 0.04 : 0.03),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(QuietPressButtonStyle(pressedScale: 0.985))
+                    .help(
+                        entry.fits
+                            ? "Hot-swap :\(String(inst.port)) to \(entry.repo)"
+                            : "\(entry.repo) (\(entry.ramLabel)) may exceed free RAM on this Mac"
+                    )
+                }
+            }
+
+            HStack(spacing: 6) {
+                TextField("org/hf-model-repo", text: $customModelRepo)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(HudInk.primary(colorScheme))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .onSubmit {
+                        submitCustomModel(port: inst.port)
+                    }
+
+                QuietCapsuleButton(
+                    title: "Load",
+                    systemName: "arrow.down.circle",
+                    isDisabled: customModelRepo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    help: "Load custom Hugging Face MLX repo on :\(String(inst.port))"
+                ) {
+                    submitCustomModel(port: inst.port)
+                }
+            }
+            .padding(.top, 2)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
+    }
+
+    private func submitCustomModel(port: Int) {
+        let trimmed = customModelRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        customModelRepo = ""
+        withAnimation(HudMotion.expand) {
+            switcherPort = nil
+        }
+        store.reloadInstance(port: port, modelRepo: trimmed, mode: "dflash")
     }
 
     // MARK: - Clean 2×2 Engine Spec Grid (Detailed / Click-to-Inspect)
@@ -979,7 +1130,38 @@ struct PopoverView: View {
                     store.startPrimary()
                 }
             } else {
+                if inst.state.isReadyLike {
+                    let isVerifying = (store.verifyingPort == inst.port)
+                    let isVerified = (store.verifiedPort == inst.port)
+                    BorderlessIconButton(
+                        systemName: isVerified ? "checkmark.seal.fill" : "checkmark.shield",
+                        tint: isVerified
+                            ? HudInk.ready(colorScheme)
+                            : (isVerifying ? HudInk.accent(colorScheme) : nil),
+                        help: isVerifying
+                            ? "Running live verification prompt…"
+                            : "Verify model health & live tok/s on :\(String(inst.port))"
+                    ) {
+                        store.verifyInstance(port: inst.port)
+                    }
+                }
+
                 if !inst.state.isLoadingLike {
+                    BorderlessIconButton(
+                        systemName: "arrow.left.arrow.right",
+                        tint: switcherPort == inst.port ? HudInk.primary(colorScheme) : nil,
+                        help: "Switch or download a model on :\(String(inst.port))"
+                    ) {
+                        let opening = (switcherPort != inst.port)
+                        if opening {
+                            store.refreshModelCatalog(port: inst.port)
+                        }
+                        withAnimation(HudMotion.expand) {
+                            snippetPort = nil
+                            switcherPort = opening ? inst.port : nil
+                        }
+                    }
+
                     BorderlessIconButton(
                         systemName: store.copiedPort == inst.port ? "checkmark" : "doc.on.doc",
                         tint: store.copiedPort == inst.port
@@ -989,6 +1171,7 @@ struct PopoverView: View {
                     ) {
                         store.copyQuerySnippet(port: inst.port, model: inst.modelName)
                         withAnimation(HudMotion.expand) {
+                            switcherPort = nil
                             snippetPort = inst.port
                         }
                     }

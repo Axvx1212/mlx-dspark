@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Unified one-command installer for Inkling-2-Mini Turbo (Candidate C) + MLXMonitor Menu Bar UI
+# Unified one-command installer for Inkling-2-Mini Turbo v3 + Pool Router + MLXMonitor Menu Bar UI
 # Installs:
-#   1. Isolated Python venv (~/.local/share/inkling-mlx/venv) with editable mlx-dspark
+#   1. Isolated Python 3.13 venv (~/.local/share/inkling-mlx/venv) with editable mlx-dspark
 #   2. Native C++/Metal MegaMoE extension (_inkling_turbo_moe) compiled for your Apple Silicon GPU
 #   3. LaunchAgent `local.inkling-mlx` (OpenAI + Anthropic server on 127.0.0.1:18129)
-#   4. MLXMonitor.app (Liquid Glass two-tile + pure typographic menu bar UI) & `local.inkling-mlx.monitor`
-#   5. Selective daily upstream upgrader (`mlx-dspark-upgrade`) & `local.inkling-mlx.upgrade` (04:15 AM)
+#   4. LaunchAgent `local.inkling-mlx.router` (Pool router & T3/Pi sync on 127.0.0.1:18128)
+#   5. MLXMonitor.app (Liquid Glass menu bar HUD) & `local.inkling-mlx.monitor`
+#   6. CLI tools (`mlx-dspark-doctor`, `mlx-dspark-upgrade`) & optional daily 04:15 upstream sync
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,7 +24,10 @@ PREFIX_RUNGS="2048"
 REASONING_EFFORT="high"
 PRECISION="qvgo8"
 INSTALL_UI=1
+INSTALL_ROUTER=1
 INSTALL_AUTO_UPGRADE=1
+VERIFY_AFTER=0
+WAIT_TIMEOUT="900"
 OFFLINE_FLAG=""
 
 while [[ $# -gt 0 ]]; do
@@ -35,35 +39,38 @@ while [[ $# -gt 0 ]]; do
     --reasoning-effort) REASONING_EFFORT="$2"; shift 2 ;;
     --precision) PRECISION="$2"; shift 2 ;;
     --no-ui) INSTALL_UI=0; shift ;;
+    --no-router) INSTALL_ROUTER=0; shift ;;
     --no-auto-upgrade) INSTALL_AUTO_UPGRADE=0; shift ;;
+    --verify|--wait) VERIFY_AFTER=1; shift ;;
+    --wait-timeout) WAIT_TIMEOUT="$2"; shift 2 ;;
     --offline) OFFLINE_FLAG="1"; shift ;;
     -h|--help)
-      sed -n '2,12p' "$0"
-      echo "Flags: --model REPO --port PORT --host HOST --precision qvgo8|head8|bf16 --reasoning-effort low|medium|high --no-ui --no-auto-upgrade --offline"
+      sed -n '2,10p' "$0"
+      echo "Flags: --model REPO --port PORT --host HOST --precision qvgo8|head8|bf16 --reasoning-effort low|medium|high --no-ui --no-router --no-auto-upgrade --verify --offline"
       exit 0
       ;;
     *) echo "Unknown flag: $1" >&2; exit 1 ;;
   esac
 done
 
-echo "==> Installing mlx-dspark Turbo ($PRECISION) + MLXMonitor from $REPO_DIR"
+echo "==> Installing mlx-dspark Turbo ($PRECISION) + Router + MLXMonitor from $REPO_DIR"
 mkdir -p "$BASE_DIR" "$BIN_DIR" "$LOCAL_BIN" "$LAUNCH_DIR"
 
 # 1. Python venv + dependencies + editable install
 if ! command -v uv >/dev/null 2>&1; then
-  echo "ERROR: 'uv' is required (brew install uv, or curl -LsSf https://astral.sh/uv/install.sh | sh)." >&2
+  echo "ERROR: 'uv' is required (brew install uv, or run ./scripts/quickstart.sh to auto-install)." >&2
   exit 1
 fi
 
 if [[ ! -x "$VENV_DIR/bin/python" ]]; then
-  echo "[1/5] Creating Python 3.13 virtualenv at $VENV_DIR..."
+  echo "[1/6] Creating Python 3.13 virtualenv at $VENV_DIR..."
   uv venv --python 3.13 "$VENV_DIR"
 else
-  echo "[1/5] Reusing existing virtualenv at $VENV_DIR..."
+  echo "[1/6] Reusing existing virtualenv at $VENV_DIR..."
 fi
 
 VENV_PY="$VENV_DIR/bin/python"
-echo "[2/5] Installing editable mlx-dspark from $REPO_DIR..."
+echo "[2/6] Installing editable mlx-dspark from $REPO_DIR..."
 if "$VENV_PY" -c "import mlx, mlx_lm, mlx_vlm" >/dev/null 2>&1; then
   uv pip install --python "$VENV_PY" --no-deps -e "$REPO_DIR"
 else
@@ -71,7 +78,7 @@ else
 fi
 
 # 2. Build native C++/Metal MegaMoE extension
-echo "[3/5] Building native C++/Metal _inkling_turbo_moe extension..."
+echo "[3/6] Building native C++/Metal _inkling_turbo_moe extension..."
 if ! command -v cmake >/dev/null 2>&1; then
   echo "WARNING: cmake not found (brew install cmake) — skipping native MegaMoE build (Python fused fallback active)." >&2
 else
@@ -79,8 +86,8 @@ else
   "$VENV_PY" -c "import mlx.core as mx; print(mx.__version__)" > "$REPO_DIR/.mlx-version"
 fi
 
-# 3. Install LaunchAgent for local.inkling-mlx server
-echo "[4/5] Configuring LaunchAgent local.inkling-mlx (http://$HOST:$PORT)..."
+# 3. Install LaunchAgent for local.inkling-mlx server (wait cleanly for GPU teardown)
+echo "[4/6] Configuring LaunchAgent local.inkling-mlx (http://$HOST:$PORT · $MODEL)..."
 SERVER_PLIST="$LAUNCH_DIR/local.inkling-mlx.plist"
 OFFLINE_XML=""
 if [[ -n "$OFFLINE_FLAG" ]]; then
@@ -151,18 +158,32 @@ EOF
 cp -f "$SERVER_PLIST" "$BASE_DIR/local.inkling-mlx.plist"
 
 UID_NUM="$(id -u)"
-launchctl bootout "gui/$UID_NUM/local.inkling-mlx" >/dev/null 2>&1 || true
+if launchctl print "gui/$UID_NUM/local.inkling-mlx" >/dev/null 2>&1; then
+  launchctl bootout "gui/$UID_NUM/local.inkling-mlx" >/dev/null 2>&1 || true
+  # Wait for large Metal allocations to tear down (avoids macOS launchctl bootstrap error 5)
+  for _ in $(seq 1 30); do
+    launchctl print "gui/$UID_NUM/local.inkling-mlx" >/dev/null 2>&1 || break
+    sleep 0.5
+  done
+fi
 launchctl bootstrap "gui/$UID_NUM" "$SERVER_PLIST"
 launchctl enable "gui/$UID_NUM/local.inkling-mlx"
 launchctl kickstart -k "gui/$UID_NUM/local.inkling-mlx"
 
-# 4. Install selective upgrader CLI + optional daily LaunchAgent
+# 4. Install CLI wrappers (mlx-dspark-upgrade, mlx-dspark-doctor) + optional daily upgrader
 cat > "$BIN_DIR/mlx-dspark-upgrade" <<EOF
 #!/usr/bin/env bash
 exec python3 "$REPO_DIR/scripts/selective_upstream_sync.py" --repo "$REPO_DIR" "\$@"
 EOF
 chmod +x "$BIN_DIR/mlx-dspark-upgrade"
 ln -sf "$BIN_DIR/mlx-dspark-upgrade" "$LOCAL_BIN/mlx-dspark-upgrade"
+
+cat > "$BIN_DIR/mlx-dspark-doctor" <<EOF
+#!/usr/bin/env bash
+exec python3 "$REPO_DIR/scripts/doctor.py" "\$@"
+EOF
+chmod +x "$BIN_DIR/mlx-dspark-doctor"
+ln -sf "$BIN_DIR/mlx-dspark-doctor" "$LOCAL_BIN/mlx-dspark-doctor"
 
 if [[ "$INSTALL_AUTO_UPGRADE" -eq 1 ]]; then
   UPGRADE_PLIST="$LAUNCH_DIR/local.inkling-mlx.upgrade.plist"
@@ -209,20 +230,35 @@ EOF
   launchctl enable "gui/$UID_NUM/local.inkling-mlx.upgrade"
 fi
 
-# 5. Build & install MLXMonitor menu bar UI
+# 5. Install & start local pool router (:18128)
+if [[ "$INSTALL_ROUTER" -eq 1 ]]; then
+  echo "[5/6] Installing & starting local pool router (http://127.0.0.1:18128)..."
+  "$REPO_DIR/apps/MLXMonitor/router/install_router.sh"
+else
+  echo "[5/6] Skipping pool router (--no-router)."
+fi
+
+# 6. Build & install MLXMonitor menu bar UI
 if [[ "$INSTALL_UI" -eq 1 ]]; then
   MACOS_MAJOR="$(sw_vers -productVersion | cut -d. -f1)"
   if command -v swift >/dev/null 2>&1 && [[ "$MACOS_MAJOR" -ge 26 ]]; then
-    echo "[5/5] Building & installing MLXMonitor menu bar app..."
+    echo "[6/6] Building & installing MLXMonitor menu bar app..."
     "$REPO_DIR/apps/MLXMonitor/build_app.sh"
   else
-    echo "[5/5] Skipping MLXMonitor UI (requires Swift 6.2+ & macOS 26 Liquid Glass SDK; detected macOS $(sw_vers -productVersion))."
+    echo "[6/6] Skipping MLXMonitor UI (requires Swift 6.2+ & macOS 26 Liquid Glass SDK; detected macOS $(sw_vers -productVersion))."
   fi
 else
-  echo "[5/5] Skipping MLXMonitor UI (--no-ui)."
+  echo "[6/6] Skipping MLXMonitor UI (--no-ui)."
 fi
 
-echo ""
-echo "==> Done! Server loading in background at http://$HOST:$PORT"
-echo "    Health  : curl -s http://$HOST:$PORT/health | python3 -m json.tool"
-echo "    Upgrade : mlx-dspark-upgrade --status"
+if [[ "$VERIFY_AFTER" -eq 1 ]]; then
+  echo ""
+  echo "==> Waiting for model download & warmup, then running live validation..."
+  python3 "$REPO_DIR/scripts/doctor.py" --worker-url "http://$HOST:$PORT" --wait "$WAIT_TIMEOUT"
+else
+  echo ""
+  echo "==> Done! Server loading in background at http://$HOST:$PORT (router at http://127.0.0.1:18128)"
+  echo "    Validate : mlx-dspark-doctor --wait 600"
+  echo "    Health   : curl -s http://$HOST:$PORT/health | python3 -m json.tool"
+  echo "    Upgrade  : mlx-dspark-upgrade --status"
+fi
