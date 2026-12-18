@@ -17,6 +17,7 @@
     "tests/test_selective_sync.py",
     ".github/workflows/",
     ".local-upgrade-policy.json",
+    "docs/assets/",
     "README.md"
   ],
   "protected_hotpath_files": [
