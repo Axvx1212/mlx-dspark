@@ -24,6 +24,7 @@
     "tests/test_ane_prefill.py",
     ".github/workflows/",
     ".local-upgrade-policy.json",
+    "docs/ANE_PREFILL.md",
     "docs/assets/",
     "AGENTS.md",
     "CLAUDE.md",
