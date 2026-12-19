@@ -1,21 +1,20 @@
-"""Apple Neural Engine (ANE) + Metal GPU hybrid co-prefill for affine quantized linears.
+"""Apple Neural Engine (ANE) and Metal GPU hybrid prefill for affine quantized linears.
 
-During wide prompt prefill (``rows >= 512``), Apple Silicon's 16-core ANE executes dynamic
-FP16 ``A @ B^T`` matrix multiplications at ~6 TFLOPs (~4 W) via public ``CoreML.framework``
-APIs (zero-copy ``MLMultiArray`` over MLX unified memory) while the Metal GPU simultaneously
-computes the remaining rows and pre-dequantizes the next layer's weight.
+During wide prompt prefill (rows >= 512), the 16-core ANE executes dynamic FP16
+``A @ B^T`` matrix multiplications through public ``CoreML.framework`` APIs and
+zero-copy ``MLMultiArray`` buffers over MLX unified memory. The Metal GPU runs the
+remaining rows and pre-dequantizes the next layer's weight at the same time.
 
-Design & safety properties:
-  * **Prefill-only:** Never runs on decode widths (``rows < 512``).
-  * **Zero overflow risk:** Scales any activation tile with ``max(|x|) > 32`` down before
-    FP16 conversion and unscales the output back into the model's native dtype (e.g. BF16).
-  * **K-split MIL kernels:** Shapes with ``K > 8192`` (e.g. ``12288 -> 4096`` MLP down_proj)
-    split ``K`` into 4096-wide ANE-native tiles inside the compiled ``.mlmodelc`` graph so
-    CoreML never falls back to CPU.
-  * **Zero steady-state RAM overhead:** Reusable FP16 output scratch buffers are freed at the
-    end of prefill (``release_scratch``).
-  * **Graceful fallback:** Disabled cleanly on non-Apple-Silicon, missing ``libane_mm.dylib``,
-    unsupported tensor shapes, or ``MLX_DSPARK_ANE_PREFILL=0``.
+Key behaviors:
+  * Decode steps (rows < 512) bypass ANE and run on stock GPU kernels.
+  * Any activation tile with max(|x|) > 32 scales down before FP16 conversion and
+    scales back in the model's native dtype to prevent FP16 overflow.
+  * Shapes with K > 8192 (such as 12288 to 4096 down_proj) split K into 4096-wide
+    tiles inside the compiled ``.mlmodelc`` graph so CoreML stays on ANE.
+  * ``release_scratch`` frees all FP16 output scratch buffers when prefill ends,
+    leaving zero steady-state RAM overhead during decoding.
+  * Non-Apple-Silicon hosts, missing ``libane_mm.dylib``, unsupported shapes, or
+    ``MLX_DSPARK_ANE_PREFILL=0`` fall back to normal GPU prefill.
 """
 
 from __future__ import annotations

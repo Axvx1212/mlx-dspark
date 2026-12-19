@@ -1,143 +1,134 @@
-# ANE + GPU Hybrid Co-Prefill & M4 16 GB Optimization Notes
+# ANE+GPU prefill notes for M4 16 GB
 
-This document records the changes, measurements, trade-offs, abandoned experiments, and verification runs performed on this machine so the work can be resumed, audited, or rolled back cleanly later.
+This document records the changes, measurements, trade-offs, rejected experiments, and verification runs from optimizing `ornith-ai/Ornith-1.5-9B-MLX-4bit` on an Apple M4 MacBook Air with 16 GB of unified memory.
 
----
+## Machine and workload
 
-## 1. Machine & Target Workload
+The test machine is a fanless Apple MacBook Air M4, model `Mac16,12`, running macOS 27.0.1 with 16 GB of unified memory. It has a 10-core CPU with 4 performance cores, 6 efficiency cores, and 1 shared SME unit. Its 8-core Metal GPU reaches 2.80 TFLOPs in MLX and 2.67 TFLOPs in Apple MPS FP16. Its 16-core Apple Neural Engine, or ANE, reaches 6.0 to 6.5 TFLOPs on dynamic FP16 matrix multiplication at about 4 W.
 
-- **Hardware:** Apple MacBook Air M4 (`Mac16,12`, fanless), 10-core CPU (4P+6E, 1 shared SME unit), **8-core GPU** (`2.80 TFLOPs` MLX / `2.67 TFLOPs` MPS FP16 ceiling), **16-core ANE** (`~6.0–6.5 TFLOPs` dynamic FP16 at ~4 W), 16 GB unified memory, macOS 27.0.1.
-- **Runtime:** `mlx 0.33.0`, `mlx-dspark` (`local.inkling-mlx` on `:18129`, pool router on `:18128`, `MLXMonitor.app`).
-- **Model:** `ornith-ai/Ornith-1.5-9B-MLX-4bit` (`qwen3_5_text`, 32 layers: 24 GatedDeltaNet + 8 SDPA, `hidden=4096`, `intermediate=12288`, `vocab=248320`, 4-bit affine `group_size=64`).
-  - Dense `QuantizedLinear` body = `6.919B` params = **`103.68 TFLOPs`** for a 7,493-token prefill (~92% of prefill wall time; 24 GatedDeltaNet kernels = `0.72 s`, Conv1d+SiLU = `0.21 s`, 8 SDPA layers = `~2.31 s`).
-- **Client workload:** Pi coding agent inside T3 Code (~7,000–7,500-token system prompt + tool schema on Turn 1, multi-turn prefix-cache reuse on Turn 2+).
+The server runs `mlx 0.33.0` and `mlx-dspark` with `local.inkling-mlx` on port 18129, the pool router on port 18128, and `MLXMonitor.app` in the menu bar.
 
----
+The target model is `ornith-ai/Ornith-1.5-9B-MLX-4bit`, a `qwen3_5_text` model with 32 layers, 24 GatedDeltaNet layers, 8 SDPA layers, hidden size 4096, intermediate size 12288, vocabulary size 248320, and 4-bit affine quantization with group size 64. Its `QuantizedLinear` layers hold 6.919 billion parameters and require 103.68 TFLOPs for a 7,493-token prefill. Those linear projections account for about 92 percent of prefill time. The 24 GatedDeltaNet kernels take 0.72 seconds total, Conv1d plus SiLU takes 0.21 seconds, and the 8 SDPA layers take 2.31 seconds.
 
-## 2. What Got Better vs. What Got Worse
+The client is the Pi coding agent in T3 Code. Each Turn 1 request sends 7,000 to 7,500 tokens of system prompt and tool definitions, and Turn 2 reuses the cached prefix.
 
-### A. Overall Before (`dspark` drafter) → After (`lookup` + ANE+GPU Co-Prefill)
+## What improved and what got worse
 
-| Dimension | Before (`dspark` + 1.0 drafter) | Intermediate (`lookup` GPU-only) | Now (`lookup` + ANE+GPU) | Verdict |
+### Benchmark comparison
+
+| Metric | Old dspark mode | GPU lookup mode | ANE+GPU lookup mode | Outcome |
 | :--- | :---: | :---: | :---: | :--- |
-| **Turn 1 cold TTFT (7,493 tok)** | 46.33 s | 39.35 s | **27.28 s** (repeat: **26.97 s**) | **Much better** (`1.70×` vs `dspark`, `1.44×` vs `lookup`) |
-| **Turn 1 total wall time** | 53.90 s | 46.81 s | **39.64 s** (256 tok) / **34.16 s** (160 tok) | **Better** |
-| **Startup peak RAM** | 13.48 GB | 5.14 GB | **5.14 GB** | **Much better** (`-8.34 GB`, eliminates startup swap/GPU timeout) |
-| **Steady active RAM (1 session)** | 8.13 GB | 5.55 GB | **5.50–5.55 GB** | **Much better** (`-2.6 GB`) |
-| **Peak RAM during 7.5k T1+T2** | 13.48 GB | 8.02 GB | **7.83 GB** | **Better** (`-0.19 GB` vs `lookup`, `-5.65 GB` vs `dspark`) |
-| **Memory pressure & cache sheds** | `warn` · 2 sheds | `normal` · 0 sheds | **`normal` · 0 sheds** | **Much better** (prefix cache survives between turns) |
-| **Thermal throttling (fanless Air)** | not logged | not logged | **`thermalState = 0`** across back-to-back runs | **No throttling** |
-| **Turn 2 warm TTFT (prefix hit)** | 0.99 s | 0.88 s | **1.09 s** (136 new tok vs ~115 tok) | **Parity** (ANE is bypassed `<512` rows) |
-| **Peak decode speed (when not swapping)** | **28.3 tok/s** (T1) / **44.1 tok/s** (T2) | 20.8 / 24.8 tok/s | 20.6–22.1 / 23.6 tok/s (21.0 greedy) | **Worse vs. unswapped `dspark`** (`-25%` to `-45%`); **parity vs. `lookup`** |
-| **Doctor 48-tok greedy headline** | ~46.6 tok/s | ~21 tok/s | **21.0 tok/s** (TTFT 313 ms) | **Worse vs. `dspark`** (removed 6.6 GB drafter) |
-| **Numerical exactness (prefill)** | GPU BF16 reference | GPU BF16 reference | FP16 ANE+GPU (**KL = `0.000131`**, `max|Δlogit| = 1.70`, `0` NaNs) | **Slightly worse** (non-bit-identical fp-tie class; same top-1/top-2/top-5 set) |
-| **Code & build footprint** | upstream only | upstream only | +1 ObjC++ dylib (`51 KB`), +12 `.mlmodelc` bundles (`204 KB`), fixed shape list | **Added maintenance surface** (gated & cleanly isolated) |
+| Turn 1 cold TTFT for 7,493 tokens | 46.33 s | 39.35 s | 27.28 s, then 26.97 s on repeat | Faster by 1.70x over dspark mode and 1.44x over GPU lookup mode |
+| Turn 1 wall time | 53.90 s | 46.81 s | 39.64 s for 256 tokens, 34.16 s for 160 tokens | Faster |
+| Startup peak RAM | 13.48 GB | 5.14 GB | 5.14 GB | Lower by 8.34 GB |
+| Steady active RAM for one session | 8.13 GB | 5.55 GB | 5.50 to 5.55 GB | Lower by 2.6 GB |
+| Peak RAM across Turn 1 and Turn 2 | 13.48 GB | 8.02 GB | 7.83 GB | Lower by 0.19 GB over GPU lookup mode and 5.65 GB over dspark mode |
+| Memory pressure and prefix cache sheds | warn, 2 sheds | normal, 0 sheds | normal, 0 sheds | Prefix cache stays intact between turns |
+| Thermal state on fanless MacBook Air | not recorded | not recorded | 0 nominal across all runs | No thermal throttling |
+| Turn 2 warm TTFT on prefix hit | 0.99 s | 0.88 s | 1.09 s for 136 new tokens | Same path, since ANE skips inputs under 512 rows |
+| Decode speed when not swapping | 28.3 and 44.1 tokens per second | 20.8 and 24.8 tokens per second | 20.6 to 22.1, and 23.6 tokens per second | Slower by 25 to 45 percent versus unswapped dspark mode, equal to GPU lookup mode |
+| 48-token greedy smoke decode speed | 46.6 tokens per second | 21 tokens per second | 21.0 tokens per second, 313 ms TTFT | Slower than dspark mode after removing the 6.6 GB drafter |
+| Prefill numerical agreement with GPU BF16 | exact reference | exact reference | KL 0.000131, max logit delta 1.70, 0 NaNs | Not bit-identical, same top-1, top-2, and top-5 set |
+| Added code and build files | none | none | 51 KB dylib, 204 KB compiled models, fixed shapes | More code and one native build step |
 
-### Summary of What Got Worse / Limitations to Know
-1. **Decode tok/s dropped compared to `dspark` (when `dspark` wasn't thrashing):** Removing `stanleyphoong/Ornith-1.0-9B-DSpark` (6.6 GB) was necessary to stop macOS `memory_guard` from repeatedly shedding the 7k prefix cache and causing 60s re-prefills. The trade-off is losing speculative drafting (~28–44 tok/s → ~21–24 tok/s). Lookup n-gram drafting still kicks in on code/copy runs (`~1.26 tok/rd` average, up to `9 tok/rd` on repeated code).
-2. **Prefill is no longer bit-identical to pure GPU BF16:** ANE computes dynamic matmuls in FP16 (with dynamic `max|x| > 32` downscaling to prevent FP16 overflow). On the full 32-layer 7,493-token forward, KL divergence vs. GPU BF16 is `0.000131` with identical top-1/top-2 tokens and identical top-5 set. The library `wide_matmul()` default leaves ANE off (`ane=None`) so `test_wide_gemm.py` bit-identity tests remain untouched.
-3. **Fixed compiled MIL shapes:** The 12 bundled `.mlmodelc` graphs cover `M ∈ {1408, 1024, 512}` × `(K, N) ∈ {(4096, 12288), (12288, 4096), (4096, 8192), (4096, 4096)}`. Models with different hidden/FFN sizes (e.g. `hidden=2048` like Inkling-2-Mini or `hidden=5120` like Qwen3-14B) automatically fall back to stock GPU/CPU prefill until matching `.mlmodelc` bundles are generated.
-4. **Tail chunk underutilization:** A 7,493-token prompt chunks into `2048, 2048, 2048, 1349`. The 4th chunk (`1349` rows) uses `m_ane=1024` + `325` GPU rows (`~5.8 s`), leaving ~1.5 s on the table compared to a closer `M` bucket (e.g., `m_ane=960` or padding to `1408`).
-5. **Two concurrent 7.5k sessions still get tight on 16 GB:** A single 7.5k session sits comfortably at `5.55 GB` active / `7.83 GB` peak (`0` sheds). Caching two distinct 7.5k sessions simultaneously reaches `6.0 GB` active / `8.34 GB` peak and can trigger a `warn` shed if other apps (Chrome, etc.) use heavy RAM.
-6. **macOS / Apple Silicon + Xcode CLT dependency:** `libane_mm.dylib` is compiled locally with `clang++` against `CoreML.framework` (gitignored like `_inkling_turbo_moe*.so`). If missing or on non-Apple-Silicon, `get_ane_prefill()` silently returns `None`.
-7. **Notice on `doctor.py` reported tok/s:** `scripts/doctor.py` reads cumulative `mean_tokens_per_sec` from `/metrics` (`completion_tokens / total_wall_including_prefills`), so after running long 7.5k cold prefills it prints `~8.8 tok/s` even though actual live 48-token decode is `21.0 tok/s` (TTFT `313 ms`).
+### Trade-offs and limits
 
----
+1. **Lower single-stream decode speed than unswapped dspark mode.** Removing the 6.6 GB `stanleyphoong/Ornith-1.0-9B-DSpark` drafter stopped the memory guard from evicting the 7,500-token prefix cache and forcing 60-second re-prefills. That change lowered peak decode speed from 28 to 44 tokens per second down to 21 to 24 tokens per second. Lookup n-gram drafting still runs on copied code and averaged 1.26 tokens per round, reaching 9 tokens per round on repeated code blocks.
+2. **Prefill is no longer bit-identical to GPU BF16.** The ANE executes dynamic matrix multiplications in FP16, and the engine scales any activation tensor with a maximum absolute value above 32.0 down before casting to FP16. On the full 32-layer 7,493-token prompt, KL divergence from the GPU BF16 reference was 0.000131, NaN count was 0, and the top-1, top-2, and top-5 tokens matched. The library `wide_matmul` function keeps ANE disabled by default so `tests/test_wide_gemm.py` stays bit-identical.
+3. **Only four matrix shapes run on ANE.** The 12 compiled `.mlmodelc` bundles cover row counts 1408, 1024, and 512 for `(K, N)` shapes `(4096, 12288)`, `(12288, 4096)`, `(4096, 8192)`, and `(4096, 4096)`. Models with other hidden sizes, such as Inkling-2-Mini at 2048 or Qwen3-14B at 5120, fall back to GPU and CPU prefill until someone compiles matching bundles.
+4. **The final partial chunk runs below peak utilization.** A 7,493-token prompt splits into chunks of 2048, 2048, 2048, and 1349 tokens. The 1349-row chunk uses the 1024-row ANE bundle plus 325 GPU rows and takes 5.77 seconds. A closer row bucket or padding to 1408 may save about 1.5 seconds.
+5. **Two cached 7,500-token sessions remain tight on 16 GB.** One session holds 5.55 GB active RAM and 7.83 GB peak RAM with 0 sheds. Caching two separate 7,500-token sessions at once raises active RAM to 6.00 GB and peak RAM to 8.34 GB, which may trigger a memory guard warning when heavy desktop apps run alongside the server.
+6. **The native bridge requires Apple Silicon and Xcode command line tools.** `native/ane_prefill/build.py` compiles `src/mlx_dspark/libane_mm.dylib` locally with `clang++` against `CoreML.framework`. The `.gitignore` file excludes the compiled binary, matching `_inkling_turbo_moe*.so`. If the binary is absent or the host is not Apple Silicon, `get_ane_prefill()` returns `None` and the server runs normal GPU prefill.
+7. **The doctor script averages prefill time into its speed printout.** `scripts/doctor.py` reads cumulative `mean_tokens_per_sec` from `/metrics`, which divides total completion tokens by total wall time including long prefills. After two 7,500-token cold runs, the doctor output prints 8.8 tokens per second even though the live 48-token greedy request ran at 21.0 tokens per second with 313 ms TTFT.
 
-## 3. Changes Made
+## Changes made
 
-### A. LaunchAgent Configuration (Outside Git)
-- **Active plist:** `~/Library/LaunchAgents/local.inkling-mlx.plist`
-  - Changed `--mode dspark --drafter stanleyphoong/Ornith-1.0-9B-DSpark` → `--mode lookup` (no drafter).
-  - Kept `--model ornith-ai/Ornith-1.5-9B-MLX-4bit --context-window 32768 --prefix-cache-rungs 2048 --max-batch 1 --default-temperature 0.6 --default-top-p 0.95 --default-top-k 20`.
-- **Backup of previous `dspark` plist:** saved in conversation scratch (`local.inkling-mlx.plist.dspark.bak`).
-- **Cached drafter weights:** `stanleyphoong/Ornith-1.0-9B-DSpark` (`6.6 GB`) was **left untouched** in the HF cache in case you want to switch back.
+### LaunchAgent settings outside git
 
-### B. Repository Commits (`main`, commit `7934f29`)
-1. **`native/ane_prefill/ane_mm_bridge.mm`** — ObjC++ zero-copy CoreML bridge exporting `ane_load_model`, `ane_free_model`, and `ane_matmul_fp16` (`MLComputeUnitsCPUAndNeuralEngine`, `MLMultiArray` wrapping raw MLX unified-memory pointers with no copy).
-2. **`native/ane_prefill/build.py`** — Compiles `src/mlx_dspark/libane_mm.dylib` (`51 KB`, gitignored).
-3. **`src/mlx_dspark/data/ane_models/*.mlmodelc`** (12 bundles, `204 KB` total) — Weightless compiled MIL graphs for `M ∈ {1408, 1024, 512}` and `(K, N) ∈ {(4096, 12288), (12288, 4096), (4096, 8192), (4096, 4096)}`. The `12288 → 4096` graphs use a **3-way K-split (`3 × 4096`)** summed inside MIL because CoreML falls back to CPU for single matmuls with `K > 8192` (`74.5 ms` → `24.17 ms` = `3.08×`).
-4. **`src/mlx_dspark/ane_prefill.py`** — `ANEPrefillEngine` + `get_ane_prefill()`:
-   - Runs `m_ane` rows on ANE while concurrently running the remaining `rows - m_ane` tail rows AND next-layer weight FP16 dequantization on Metal GPU via `mx.async_eval`.
-   - Dynamic FP16 overflow guard: computes `scale = max(|x|) / 32.0` whenever `max(|x|) > 32.0`, scaling both ANE and GPU FP16 inputs and unscaling back to the model's native dtype (BF16).
-   - Sibling input caching: reuses `(x16_a, scale)` across sibling projections sharing the same `x` (`gate_proj`/`up_proj`, `in_proj_qkv`/`in_proj_z`).
-   - Pending-safe 2-slot output buffer ring (`(b0, b1)` per `(m_ane, out_n)` with `_pending_out` guard): eliminates per-layer `mx.eval(y)` sync flushes (~3.4 s saved) while preventing buffer aliasing even for 3+ same-shape siblings.
-   - `end_chunk()` and `release_scratch()` free all scratch buffers when prefill finishes (0 steady RAM retained).
-   - `benchmark_gain(model)` measures 2048-row speedup vs. GPU dequant+GEMM on the widest supported layer (`1.89×` on M4 base).
-5. **`src/mlx_dspark/wide_gemm.py`**:
-   - Fixed `_split_call` and `measure_cpu_split` so `w.astype(mx.float32)` runs inside `with mx.stream(mx.cpu):` (avoiding GPU↔CPU stream serialization on non-ANE fallback).
-   - Added optional `ane=None` parameter to `wide_matmul(...)`; routes eligible wide ops to `_ane.matmul` first, suppresses `_cpu_split` fallthrough for tiny unsupported layers (`k_proj`, `v_proj`, `in_proj_ba`) while ANE is active, and calls `_ane.release_scratch()` on exit.
-6. **`src/mlx_dspark/generate.py`** — Added `ANE_PREFILL` module global, included it in `stock_kernels()`, wired `ane=ANE_PREFILL` and `ANE_PREFILL.end_chunk()` into `_prefill_plain` and `_prefill_tapped`.
-7. **`src/mlx_dspark/calibrate.py`** — Bumped CPU-split cache key to `cpusplit32v2` and added `apply_ane_prefill(target, target_repo=...)` (cached under `aneprefill`, enables only when measured gain `≥ 1.15×` so large-GPU chips like M4 Max/Ultra are never slowed down).
-8. **`src/mlx_dspark/server.py` & `src/mlx_dspark/cli.py`** — Call `apply_ane_prefill()` at load time and expose `"ane_prefill": true|false` in `GET /health`.
-9. **`scripts/install.sh`, `.gitignore`, `.local-upgrade-policy.json`** — Auto-build `libane_mm.dylib` during install, gitignore the binary, and register all new ANE files under `owned_paths` so `mlx-dspark-upgrade` preserves them.
-10. **`tests/test_ane_prefill.py`** — 7 unit tests covering accuracy, K-split, overflow guard, 3D+bias, decode/unsupported fallback, scratch cleanup, and 3-sibling non-aliasing.
+We updated `~/Library/LaunchAgents/local.inkling-mlx.plist` to switch from `--mode dspark --drafter stanleyphoong/Ornith-1.0-9B-DSpark` to `--mode lookup`. All other flags stayed the same: `--model ornith-ai/Ornith-1.5-9B-MLX-4bit`, `--context-window 32768`, `--prefix-cache-rungs 2048`, `--max-batch 1`, `--default-temperature 0.6`, `--default-top-p 0.95`, and `--default-top-k 20`.
 
----
+The previous `dspark` plist is saved as `local.inkling-mlx.plist.dspark.bak` in the conversation scratch directory. The 6.6 GB `stanleyphoong/Ornith-1.0-9B-DSpark` checkpoint remains in the Hugging Face cache.
 
-## 4. Experiment Log (What Was Tried & Rejected)
+### Repository changes in commit 7934f29
 
-Do not repeat these dead ends on base M4 MacBook Air:
+1. `native/ane_prefill/ane_mm_bridge.mm` implements a zero-copy Objective-C++ CoreML bridge with `ane_load_model`, `ane_free_model`, and `ane_matmul_fp16`. It configures `MLComputeUnitsCPUAndNeuralEngine` and wraps MLX unified-memory pointers in `MLMultiArray` without copying buffers.
+2. `native/ane_prefill/build.py` compiles `src/mlx_dspark/libane_mm.dylib`, a 51 KB shared library.
+3. `src/mlx_dspark/data/ane_models/*.mlmodelc` stores 12 weightless compiled CoreML MIL bundles totaling 204 KB. The three `12288` by `4096` bundles split `K` into three `4096`-wide matrix multiplications and sum them inside MIL, because CoreML falls back to the CPU whenever a single matrix multiplication has `K` greater than 8192. That split reduced `(1408, 12288, 4096)` latency from 74.5 ms on CPU to 24.17 ms on ANE, a 3.08x speedup.
+4. `src/mlx_dspark/ane_prefill.py` defines `ANEPrefillEngine` and `get_ane_prefill()`. It dispatches `m_ane` rows to ANE while launching the remaining `rows - m_ane` rows and the next layer's FP16 weight dequantization on the Metal GPU via `mx.async_eval`. It guards against FP16 overflow by dividing inputs by `max(|x|) / 32.0` whenever `max(|x|)` exceeds 32.0, then multiplying the output back in the model's native dtype. It caches `(x16_a, scale)` across sibling projections that share the same input tensor, such as `gate_proj` with `up_proj` and `in_proj_qkv` with `in_proj_z`. It uses a 2-slot output buffer ring per `(m_ane, out_n)` with a `_pending_out` guard so the engine skips per-layer `mx.eval(y)` flushes and avoids buffer aliasing even for three or more same-shape siblings. `end_chunk()` and `release_scratch()` free all scratch buffers when prefill ends. `benchmark_gain(model)` times a 2048-row forward on the widest supported layer against GPU dequantize plus GEMM and measured 1.89x on this M4.
+5. `src/mlx_dspark/wide_gemm.py` moves `w.astype(mx.float32)` inside `with mx.stream(mx.cpu):` in `_split_call` and `measure_cpu_split` so non-ANE CPU splits do not serialize behind the Metal GPU. It also adds an optional `ane=None` parameter to `wide_matmul()`, routes supported wide calls to `_ane.matmul`, skips `_cpu_split` fallthrough on small unsupported layers such as `k_proj`, `v_proj`, and `in_proj_ba` while ANE is active, and calls `_ane.release_scratch()` on exit.
+6. `src/mlx_dspark/generate.py` adds the `ANE_PREFILL` module global, includes it in `stock_kernels()`, passes `ane=ANE_PREFILL` to `wide_matmul()` in `_prefill_plain` and `_prefill_tapped`, and calls `ANE_PREFILL.end_chunk()` between prefill chunks.
+7. `src/mlx_dspark/calibrate.py` bumps the CPU-split cache key to `cpusplit32v2` and adds `apply_ane_prefill(target, target_repo=...)`. The probe runs once per machine, MLX version, and model, caches its result under `aneprefill`, and enables ANE+GPU prefill only when measured gain is at least 1.15x. Larger-GPU chips such as M4 Max and M4 Ultra therefore stay on GPU prefill.
+8. `src/mlx_dspark/server.py` and `src/mlx_dspark/cli.py` call `apply_ane_prefill()` during model load, and `server.py` exposes `"ane_prefill"` in `GET /health`.
+9. `scripts/install.sh`, `.gitignore`, and `.local-upgrade-policy.json` compile `libane_mm.dylib` during installation, ignore the compiled dylib in git, and list the new ANE files under `owned_paths` so `mlx-dspark-upgrade` keeps them.
+10. `tests/test_ane_prefill.py` adds 7 unit tests for hybrid accuracy, K-split accuracy, overflow scaling, 3D inputs with bias, decode-width and unsupported-shape fallback, scratch cleanup, and three-sibling non-aliasing.
 
-| Experiment | Measured Result | Why Rejected / Lesson Learned |
+## Rejected experiments
+
+Do not repeat these approaches on a base M4 MacBook Air:
+
+| Experiment | Measured result | Reason rejected |
 | :--- | :--- | :--- |
-| Pure GPU wide GEMM (`chunk=2048`, MLX BF16) | `42.07 s` (`178.1 tok/s`) | 8-core M4 GPU ceiling is `2.80 TF` MLX (`2.67 TF` MPS); `103.68 TF / 2.80 TF = 37 s` hard silicon floor. |
-| CPU `mx.quantized_matmul` | `>90 s` | Naive CPU C++ loop, unusable. |
-| Original `wide_gemm` CPU split (`w.astype(f32)` on GPU stream) | `97 ms` vs `76 ms` GPU-only | Widening on GPU stream serialized CPU behind GPU. Fixed by moving cast into `mx.stream(mx.cpu)` (`1.40×` single-op). |
-| `mx.async_eval` across 32 lazy CPU+GPU layers | `0.58–0.94×` | Multi-layer GPU/CPU queue drift lost overlap. |
-| 2-step FP32 CPU+GPU at `chunk=3750` | `44.98 s`, `peak=9.72 GB`, `thermal=1` | Hit MacBook Air PID thermal/power limit in Chunk 2. |
-| 2-step BF16 CPU+GPU at `chunk=2048`/`2500` | `34.57 s` (`7.94 / 9.12 / 10.11 / 7.40 s`) | Best CPU+GPU-only result; ~24–28 W combined draw still triggers Air thermal/power downclocking after ~8 s. |
-| CoreML ANE un-split `(1408, 12288, 4096)` | `74.5 ms` (`1.9 TF`) | CoreML rejects `K > 8192` on ANE and silently falls back to CPU. Fixed by 3-way `3 × 4096` K-split MIL graph (`24.17 ms`, `5.86 TF`). |
-| Pure ANE `M=2048` (GPU idle) | `37.41 s` (`25.52 s` ANE + `11.71 s` prep) | Left 8-core GPU idle during ANE execution. Fixed by `1408` ANE + `640` GPU split + async next-weight dequant (`25.61 s` standalone). |
-| Live server ANE+GPU with per-layer `mx.eval(y)` + sync `xg16` + `_cpu_split` fallthrough | `30.64 s` (`30.58 s` repeat) | 736 synchronous GPU flushes + CPU rail wakeup on tiny projections cost ~3.4–5 s. Fixed by 2-slot output ring + async GPU tail + skipping `_cpu_split` when ANE active → **`27.28 s` / `26.97 s`**. |
+| Pure GPU wide GEMM at chunk 2048 in BF16 | 42.07 s, 178.1 tokens per second | The 8-core M4 GPU caps at 2.80 TFLOPs in MLX, so 103.68 TFLOPs has a 37-second hardware floor. |
+| CPU `mx.quantized_matmul` | Over 90 s | The CPU kernel runs a slow scalar loop. |
+| Original `wide_gemm` CPU split with `w.astype(f32)` on the GPU stream | 97 ms versus 76 ms GPU only | Casting weights on the GPU stream forced the CPU to wait for the GPU. Moving the cast to the CPU stream fixed this to 1.40x on a single matrix multiplication. |
+| `mx.async_eval` across 32 lazy CPU+GPU layers | 0.58x to 0.94x | Queue drift across layers broke CPU and GPU overlap. |
+| Two-step FP32 CPU+GPU at chunk 3750 | 44.98 s, 9.72 GB peak, thermal state 1 | Power draw triggered MacBook Air thermal throttling in Chunk 2. |
+| Two-step BF16 CPU+GPU at chunks 2048 and 2500 | 34.57 s with chunk times 7.94, 9.12, 10.11, and 7.40 s | Combined CPU SME and GPU draw of 24 to 28 W caused MacBook Air power downclocking after 8 seconds. |
+| CoreML ANE without K-split on `(1408, 12288, 4096)` | 74.5 ms, 1.9 TFLOPs | CoreML routed `K > 8192` to the CPU. Splitting into three 4096-wide matrix multiplications brought latency to 24.17 ms at 5.86 TFLOPs. |
+| Pure ANE at 2048 rows with idle GPU | 37.41 s, 25.52 s ANE plus 11.71 s prep | Leaving the GPU idle wasted 2.8 TFLOPs. Splitting 1408 rows to ANE and 640 rows to GPU with async weight dequantization cut standalone time to 25.61 s. |
+| Live server ANE+GPU with per-layer `mx.eval(y)`, synchronous `xg16`, and `_cpu_split` fallthrough | 30.64 s, then 30.58 s on repeat | The 736 synchronous GPU flushes and CPU fallback on small projections added 3.4 to 5 seconds. Switching to the 2-slot ring, async GPU tail, and GPU-only small layers brought live TTFT to 27.28 s and 26.97 s. |
 
----
+## Verification runs
 
-## 5. Verification & Test Commands
+### Unit tests
 
-### A. Unit Test Suites (All Passed)
+Run the unit suites with:
+
 ```bash
 PY="$HOME/.local/share/inkling-mlx/venv/bin/python"
 "$PY" -m unittest tests/test_ane_prefill.py tests/test_selective_sync.py tests/test_doctor.py -v
 PYTHONPATH="apps/MLXMonitor/router" "$PY" -m unittest apps/MLXMonitor/router/test_fan_control.py -v
 ```
-- `tests/test_ane_prefill.py`: **7/7 PASS** (`1.29 s`) — `(4096, 12288)` hybrid, `(12288, 4096)` K-split hybrid, overflow scale guard (`max|x| ~ 5000`), 3D+bias, decode/unsupported fallback, `wide_matmul` scratch cleanup, 3-sibling non-aliasing.
-- `tests/test_selective_sync.py`: **9/9 PASS** (including `test_required_invariants_hold_on_repo`).
-- `tests/test_doctor.py`: **6/6 PASS**.
-- `apps/MLXMonitor/router/test_fan_control.py`: **5/5 PASS**.
-- `tests/test_wide_gemm.py`: core + all 6 `(bits ∈ {4,8} × dtype ∈ {f32,f16,bf16})` bit-identity checks **PASS**.
 
-### B. Standalone Quality & Full-Model Prefill Gate
-- Full 32-layer 7,493-token prefill (`ornith-ai/Ornith-1.5-9B-MLX-4bit`):
-  - **Time:** `25.61 s` (`292.6 tok/s`) vs. `42.07 s` GPU BF16 reference (`1.64×`).
-  - **Chunks:** `(2048, 6.13 s), (2048, 6.69 s), (2048, 7.02 s), (1349, 5.77 s)`.
-  - **Quality:** `KL = 0.000131`, `max|Δlogit| = 1.703`, `0` NaNs, identical top-1 (`760`), top-2 (`9764`), and top-5 set.
-  - **Peak RAM & Thermals:** `7.70 GB`, `thermalState = 0`.
+Results on commit `7934f29`:
 
-### C. Live End-to-End Server Benchmark (`http://127.0.0.1:18129`)
-- **Turn 1 (cold, 7,493 tok, `T=0.6`, `top_p=0.95`, `top_k=20`):** `TTFT = 27.28 s`, `wall = 39.64 s`, `256 tok`, `decode = 20.6 tok/s`, `active = 5.50 GB`, `peak = 7.83 GB`, `pressure = normal`, `sheds = 0`, `thermal = 0`. Correctly diagnosed `a - b` → `a + b` in `calc.py`.
-- **Turn 2 (warm, 7,629 tok, prefix-cache hit):** `TTFT = 1.09 s`, `wall = 13.77 s`, `300 tok`, `decode = 23.6 tok/s`, `active = 5.55 GB`, `peak = 7.83 GB`, `pressure = normal`, `sheds = 0`, `thermal = 0`.
-- **Turn 1b (2nd cold back-to-back, 7,510 tok):** `TTFT = 26.97 s`, `wall = 34.16 s`, `160 tok`, `decode = 22.1 tok/s`, `active = 6.00 GB`, `peak = 8.34 GB`, `pressure = normal`, `sheds = 0`, `thermal = 0`.
-- **48-token greedy smoke:** `TTFT = 313 ms`, `wall = 2.55 s`, `48 tok`, `decode = 21.0 tok/s`.
-- **Doctor gate (`python3 scripts/doctor.py`):** **5/5 PASS** (`Hardware & Runtime`, `Primary Worker`, `Pool Router`, `MLXMonitor UI`, `Live Inference`).
+- `tests/test_ane_prefill.py` passed 7 of 7 tests in 1.29 seconds.
+- `tests/test_selective_sync.py` passed 9 of 9 tests, including `test_required_invariants_hold_on_repo`.
+- `tests/test_doctor.py` passed 6 of 6 tests.
+- `apps/MLXMonitor/router/test_fan_control.py` passed 5 of 5 tests.
+- `tests/test_wide_gemm.py` passed all core context-manager checks and all 6 bit-identity combinations across 4-bit and 8-bit weights in float32, float16, and bfloat16.
 
----
+### Standalone full-model prefill check
 
-## 6. Controls, Rollback & Ideas If You Pick This Up Later
+On `ornith-ai/Ornith-1.5-9B-MLX-4bit` with the 7,493-token prompt, standalone ANE+GPU prefill finished in 25.61 seconds at 292.6 tokens per second, compared with 42.07 seconds for GPU BF16 reference prefill. The four chunk times were 6.13 seconds for 2048 tokens, 6.69 seconds for 2048 tokens, 7.02 seconds for 2048 tokens, and 5.77 seconds for 1349 tokens. KL divergence against the GPU BF16 reference logits was 0.000131, maximum absolute logit difference was 1.703, NaN count was 0, top-1 token 760 and top-2 token 9764 matched, and the top-5 token set matched. Peak memory was 7.70 GB and thermal state stayed at 0.
 
-### Runtime Controls
-- **Disable ANE prefill without touching code:** set `MLX_DSPARK_ANE_PREFILL=0` in the environment / LaunchAgent plist.
-- **Force ANE prefill (skip cached probe):** set `MLX_DSPARK_ANE_PREFILL=force`.
-- **Rebuild the native CoreML bridge:**
-  ```bash
-  "$HOME/.local/share/inkling-mlx/venv/bin/python" native/ane_prefill/build.py
-  ```
-- **Clear cached calibration** (forces re-probe of `aneprefill` / `cpusplit32v2`): delete or edit `~/.cache/mlx_dspark/calibration.json`.
-- **Switch back to `dspark` mode (if you have extra free RAM or a 24+ GB Mac):** restore `local.inkling-mlx.plist.dspark.bak` to `~/Library/LaunchAgents/local.inkling-mlx.plist` and `launchctl bootout` → `launchctl bootstrap`.
+### Live server benchmark on port 18129
 
-### Next Optimizations If You Resume Later
-1. **Dynamic/padded `M` for remainder chunks (~1–1.5 s further TTFT gain):** Add an `M=896` or `M=1280` bundle (or zero-pad `1349 → 1408` when within ~10%) so Chunk 4 runs at the same `~8 TF` utilization as Chunks 1–3.
-2. **Fused `gate_proj + up_proj` (`4096 → 24576`):** Single ANE call per MLP input cuts dispatch + weight-load overhead by ~1 ms/layer (~0.13 s total across 4 chunks).
-3. **Support additional model families:** Generate `.mlmodelc` bundles for `hidden ∈ {2048, 3072, 5120}` using `coremltools` MIL (`uv run --no-project --with coremltools ...`, keeping K-split chunks `≤ 4096` whenever `K > 8192`).
-4. **Longer-session RAM headroom:** Test `--kv-bits 8` if you routinely keep multiple 16k–32k threads cached simultaneously on 16 GB.
-5. **Re-testing `dspark` with a smaller drafter or `--prefix-cache-slots 1`:** If a smaller (`<2 GB`) Ornith 1.5 drafter is released later, it could recover speculative decode speed (`~35+ tok/s`) without triggering 16 GB swap thrashing while keeping ANE+GPU cold prefill intact.
+We ran the two-turn coding prompt plus a back-to-back second cold Turn 1 against `http://127.0.0.1:18129/v1/chat/completions` with temperature 0.6, top_p 0.95, and top_k 20:
+
+- Turn 1 cold with 7,493 prompt tokens reached 27.28 seconds TTFT, 39.64 seconds wall time, 256 completion tokens, and 20.6 tokens per second decode. Active RAM was 5.50 GB, peak RAM was 7.83 GB, pressure was normal, sheds were 0, and thermal state was 0. The reply identified the `a - b` bug in `calc.py` and returned `a + b`.
+- Turn 2 warm with 7,629 prompt tokens reached 1.09 seconds TTFT, 13.77 seconds wall time, 300 completion tokens, and 23.6 tokens per second decode. Active RAM was 5.55 GB, peak RAM was 7.83 GB, pressure was normal, sheds were 0, and thermal state was 0.
+- Turn 1b cold back-to-back with 7,510 prompt tokens reached 26.97 seconds TTFT, 34.16 seconds wall time, 160 completion tokens, and 22.1 tokens per second decode. Active RAM was 6.00 GB, peak RAM was 8.34 GB, pressure was normal, sheds were 0, and thermal state was 0.
+- A 48-token greedy smoke request reached 313 ms TTFT, 2.55 seconds wall time, and 21.0 tokens per second decode.
+- `python3 scripts/doctor.py` passed 5 of 5 checks across Hardware and Runtime, Primary Worker, Pool Router, MLXMonitor UI, and Live Inference.
+
+## Runtime controls and rollback
+
+- Set `MLX_DSPARK_ANE_PREFILL=0` to disable ANE+GPU prefill without editing code.
+- Set `MLX_DSPARK_ANE_PREFILL=force` to enable ANE+GPU prefill without running the startup benchmark.
+- Rebuild the native CoreML bridge with:
+
+```bash
+"$HOME/.local/share/inkling-mlx/venv/bin/python" native/ane_prefill/build.py
+```
+
+- Delete or edit `~/.cache/mlx_dspark/calibration.json` to re-run the cached `aneprefill` and `cpusplit32v2` probes.
+- To restore `dspark` mode, copy `local.inkling-mlx.plist.dspark.bak` over `~/Library/LaunchAgents/local.inkling-mlx.plist`, run `launchctl bootout`, wait for the worker to exit, and run `launchctl bootstrap`.
+
+## Possible next steps
+
+1. **Speed up partial tail chunks.** Add an 896-row or 1280-row `.mlmodelc` bundle, or zero-pad row counts within 10 percent of 1408, to cut another 1.0 to 1.5 seconds from the 1349-token final chunk.
+2. **Fuse `gate_proj` and `up_proj`.** Running a single `4096` by `24576` ANE call per MLP block removes one dispatch per layer.
+3. **Compile bundles for more model sizes.** Use `uv run --no-project --with coremltools` to build `.mlmodelc` bundles for hidden sizes 2048, 3072, and 5120, keeping K-split tiles at or below 4096 whenever `K` exceeds 8192.
+4. **Test 8-bit KV cache quantization.** Passing `--kv-bits 8` may reduce RAM pressure when holding multiple 16,000-token to 32,000-token threads cached on 16 GB.
+5. **Revisit speculative decoding if a smaller drafter appears.** An Ornith 1.5 drafter under 2 GB may raise decode speed back above 30 tokens per second without pushing 16 GB unified memory into swap while keeping ANE+GPU cold prefill enabled.
