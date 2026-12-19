@@ -1286,6 +1286,9 @@ CPU_SPLIT = None           # prefill CPU co-prefill: {"min_rows": N, "fracs": {w
 # fp-tie class (like the last-row head) and its fraction is a measured constant; the
 # CLI/server set it from calibrate.apply_cpu_split (cached). M4 Pro / Qwen3.8-27B-4bit:
 # 1.41x prefill at a 0.3 fraction, greedy continuation token-identical.
+ANE_PREFILL = None         # prefill ANE+GPU co-prefill engine (see ane_prefill.py). None
+# disables (library default); CLI/server set it via calibrate.apply_ane_prefill when
+# CoreML ANE+GPU measures faster than GPU alone for this machine+model.
 
 
 def _release_prefill_scratch(target, rows: int) -> None:
@@ -1320,15 +1323,16 @@ def _cache_arrays(cache) -> list:
 @contextlib.contextmanager
 def stock_kernels():
     """Run what is inside on MLX's stock kernels: the prefill patches (dequantize-once GEMM,
-    CPU co-prefill) off for the block. The verify kernels (small-M, SDPA split, multi-row
-    attention) are scoped to the speculative loops and never reach a plain decode."""
-    global WIDE_GEMM_MIN_ROWS, WIDE_GEMM_SHAPES, CPU_SPLIT
-    saved = (WIDE_GEMM_MIN_ROWS, WIDE_GEMM_SHAPES, CPU_SPLIT)
-    WIDE_GEMM_MIN_ROWS = WIDE_GEMM_SHAPES = CPU_SPLIT = None
+    CPU co-prefill, ANE+GPU co-prefill) off for the block. The verify kernels (small-M,
+    SDPA split, multi-row attention) are scoped to the speculative loops and never reach a
+    plain decode."""
+    global WIDE_GEMM_MIN_ROWS, WIDE_GEMM_SHAPES, CPU_SPLIT, ANE_PREFILL
+    saved = (WIDE_GEMM_MIN_ROWS, WIDE_GEMM_SHAPES, CPU_SPLIT, ANE_PREFILL)
+    WIDE_GEMM_MIN_ROWS = WIDE_GEMM_SHAPES = CPU_SPLIT = ANE_PREFILL = None
     try:
         yield
     finally:
-        WIDE_GEMM_MIN_ROWS, WIDE_GEMM_SHAPES, CPU_SPLIT = saved
+        WIDE_GEMM_MIN_ROWS, WIDE_GEMM_SHAPES, CPU_SPLIT, ANE_PREFILL = saved
 
 
 def _mark_stops(marks, base: int, n: int) -> list[int]:
@@ -1352,7 +1356,7 @@ def _prefill_plain(target, ids: list[int], cache, chunk: int | None = None,
     stops = _mark_stops(marks, base, len(ids))
     logits = None
     many = len(ids) > chunk or bool(stops)
-    with wide_matmul(WIDE_GEMM_MIN_ROWS, WIDE_GEMM_SHAPES, CPU_SPLIT):
+    with wide_matmul(WIDE_GEMM_MIN_ROWS, WIDE_GEMM_SHAPES, CPU_SPLIT, ane=ANE_PREFILL):
         i = 0
         while i < len(ids):
             end = min(i + chunk, len(ids))
@@ -1363,6 +1367,8 @@ def _prefill_plain(target, ids: list[int], cache, chunk: int | None = None,
                                        head_last_row=PREFILL_LAST_ROW_HEAD)
             if many and not last:
                 mx.eval(_cache_arrays(cache))
+                if ANE_PREFILL is not None:
+                    ANE_PREFILL.end_chunk()
                 if len(ids) > chunk or end - i >= PREFILL_CLEAR_ROWS:
                     mx.clear_cache()
                 if on_chunk is not None:
@@ -1388,7 +1394,7 @@ def _prefill_tapped(target, ids: list[int], cache, tap, drafter=None, ctx_caches
     parts = []
     pos = ctx_offset
     many = len(ids) > chunk or bool(stops)
-    with wide_matmul(WIDE_GEMM_MIN_ROWS, WIDE_GEMM_SHAPES, CPU_SPLIT):
+    with wide_matmul(WIDE_GEMM_MIN_ROWS, WIDE_GEMM_SHAPES, CPU_SPLIT, ane=ANE_PREFILL):
         i = 0
         while i < len(ids):
             end = min(i + chunk, len(ids))
@@ -1408,6 +1414,8 @@ def _prefill_tapped(target, ids: list[int], cache, tap, drafter=None, ctx_caches
                 # what force the rest of the forward and keep the graph from growing
                 mx.eval(_cache_arrays(cache),
                         [c.k for c in ctx_caches] if ctx_caches else fused)
+                if ANE_PREFILL is not None:
+                    ANE_PREFILL.end_chunk()
                 if len(ids) > chunk or end - i >= PREFILL_CLEAR_ROWS:
                     mx.clear_cache()
                 if on_chunk is not None:

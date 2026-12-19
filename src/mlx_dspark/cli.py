@@ -252,9 +252,10 @@ def cmd_generate(argv: list[str]) -> None:
     apply_wide_gemm(target, drafter, target_repo=target_repo, min_rows=args.wide_gemm_min)
     # prefill CPU co-prefill: a measured fraction of each wide matmul's rows runs on the
     # CPU stream concurrently with the GPU (see wide_gemm.py)
-    from .calibrate import apply_cpu_split
+    from .calibrate import apply_ane_prefill, apply_cpu_split
 
     apply_cpu_split(target, drafter, target_repo=target_repo, frac=args.cpu_split)
+    apply_ane_prefill(target, target_repo=target_repo)
     on_text = None if args.no_stream else _emit
     print("\n" + "=" * 64)
     print(f"  ▶  {label}   ·   {target_repo.split('/')[-1]}")

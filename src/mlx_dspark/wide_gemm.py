@@ -88,6 +88,7 @@ _orig_call = nn.QuantizedLinear.__call__
 _min_rows = 0                       # 0 = wide (dequant+GEMM) path inactive
 _shapes: frozenset | None = None    # None = every eligible shape; else an allowlist
 _cpu_split: dict | None = None      # {"min_rows": N, "fracs": {width: frac}} or None = off
+_ane = None                         # optional ANEPrefillEngine for ANE+GPU hybrid co-prefill
 _ROUND = 64                         # CPU row slice granularity (GEMM tile friendly)
 
 SAFE_MIN_ROWS = 256   # qmm has not reached GEMM tiling below this: the idea loses on
@@ -156,10 +157,11 @@ def _split_call(self, x, rows: int, frac: float):
     lead = x.shape[:-1]
     x2 = x.reshape(rows, x.shape[-1])
     if CPU_SPLIT_FP32:
-        # widen on the GPU stream, GEMM on the CPU stream in fp32 (BLAS, not BNNS), round once
-        w32 = w.astype(mx.float32)
+        # widen and GEMM on the CPU stream in fp32 (Accelerate BLAS, not BNNS), round once:
+        # widening on the GPU stream serializes CPU behind the GPU's `y_gpu` command buffer
+        # on M4, forfeiting overlap; widening on CPU lets GPU start `y_gpu` right after dequant.
         with mx.stream(mx.cpu):
-            y_cpu = (x2[:n_cpu].astype(mx.float32) @ w32.T).astype(x.dtype)
+            y_cpu = (x2[:n_cpu].astype(mx.float32) @ w.astype(mx.float32).T).astype(x.dtype)
     else:
         with mx.stream(mx.cpu):
             y_cpu = x2[:n_cpu] @ w.T
@@ -173,8 +175,14 @@ def _split_call(self, x, rows: int, frac: float):
 def _wide_call(self, x):
     if not _eligible(self):
         return _orig_call(self, x)
+    if _ane is not None:
+        y = _ane.matmul(self, x)
+        if y is not None:
+            return y
     rows = _rows(x)
-    frac = frac_for(_cpu_split, rows)
+    # When ANE+GPU hybrid prefill is active, keep small unsupported shapes (e.g. k/v/ba)
+    # purely on GPU rather than waking up the CPU FP32 BLAS rail alongside ANE+GPU.
+    frac = 0.0 if _ane is not None else frac_for(_cpu_split, rows)
     if frac:
         y = _split_call(self, x, rows, frac)
         if y is not None:
@@ -192,12 +200,14 @@ def _wide_call(self, x):
 
 
 @contextlib.contextmanager
-def wide_matmul(min_rows: int | None, shapes=None, cpu_split: dict | None = None):
+def wide_matmul(min_rows: int | None, shapes=None, cpu_split: dict | None = None, ane=None):
     """Route ``nn.QuantizedLinear`` through dequantize+GEMM for forwards at least
     ``min_rows`` wide, and — when ``cpu_split`` is given (see :func:`measure_cpu_split`)
     — hand a measured fraction of the rows to the CPU stream from its ``min_rows`` up.
-    ``None``/0 for both disables it — the context manager is then a no-op, so call sites
-    stay unconditional.
+    When ``ane`` is given (an :class:`mlx_dspark.ane_prefill.ANEPrefillEngine`), wide
+    supported shapes co-execute across the Apple Neural Engine and Metal GPU.
+    ``None``/0 for all three disables it — the context manager is then a no-op, so call
+    sites stay unconditional.
 
     Patching the class (rather than the model) is deliberate: it covers the mlx-lm and
     mlx-vlm target routes and the drafter's context projections with no family code. It
@@ -208,9 +218,9 @@ def wide_matmul(min_rows: int | None, shapes=None, cpu_split: dict | None = None
     identity boundary is not negotiable by flag. ``shapes`` is the allowlist of
     :func:`shape_key` values that verified bit-identical; ``None`` allows every eligible
     shape (only correct when the caller has verified them some other way)."""
-    global _min_rows, _shapes, _cpu_split
+    global _min_rows, _shapes, _cpu_split, _ane
     split = cpu_split if (cpu_split and cpu_split.get("fracs")) else None
-    if (not min_rows and split is None) or nn.QuantizedLinear.__call__ is _wide_call:
+    if (not min_rows and split is None and ane is None) or nn.QuantizedLinear.__call__ is _wide_call:
         yield                       # disabled, or already active (nested call)
         return
     _min_rows = max(int(min_rows), SAFE_MIN_ROWS) if min_rows else 0
@@ -219,6 +229,7 @@ def wide_matmul(min_rows: int | None, shapes=None, cpu_split: dict | None = None
         split = {"min_rows": max(int(split.get("min_rows") or SAFE_MIN_ROWS), SAFE_MIN_ROWS),
                  "fracs": {int(k): float(v) for k, v in split["fracs"].items()}}
     _cpu_split = split
+    _ane = ane
     prev = nn.QuantizedLinear.__call__   # restore to ENTRY value, not the import-time
     # original — this context nests inside small_m_matmul (prefill inside a decode
     # loop), and restoring _orig_call would silently strip that patch mid-generation.
@@ -227,9 +238,13 @@ def wide_matmul(min_rows: int | None, shapes=None, cpu_split: dict | None = None
         yield
     finally:
         nn.QuantizedLinear.__call__ = prev
+        if _ane is not None:
+            with contextlib.suppress(Exception):
+                _ane.release_scratch()
         _min_rows = 0
         _shapes = None
         _cpu_split = None
+        _ane = None
 
 
 def active() -> bool:
@@ -430,9 +445,8 @@ def measure_cpu_split(*models, widths: tuple[int, ...] = (512, 1024, 2048),
             wd = mx.dequantize(w, s, b, group_size=gs, bits=bits)
             n = cpu_rows(a.shape[0], frac)
             if CPU_SPLIT_FP32:
-                wd32 = wd.astype(mx.float32)
                 with mx.stream(mx.cpu):
-                    y1 = (a[:n].astype(mx.float32) @ wd32.T).astype(a.dtype)
+                    y1 = (a[:n].astype(mx.float32) @ wd.astype(mx.float32).T).astype(a.dtype)
             else:
                 with mx.stream(mx.cpu):
                     y1 = a[:n] @ wd.T

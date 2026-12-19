@@ -9,7 +9,10 @@
   "owned_paths": [
     "src/mlx_dspark/inkling_turbo.py",
     "src/mlx_dspark/tree_sampling.py",
+    "src/mlx_dspark/ane_prefill.py",
+    "src/mlx_dspark/data/ane_models/",
     "native/turbo_moe/",
+    "native/ane_prefill/",
     "apps/MLXMonitor/",
     "scripts/install.sh",
     "scripts/quickstart.sh",
@@ -18,6 +21,7 @@
     "scripts/selective_upstream_sync.py",
     "tests/test_selective_sync.py",
     "tests/test_doctor.py",
+    "tests/test_ane_prefill.py",
     ".github/workflows/",
     ".local-upgrade-policy.json",
     "docs/assets/",

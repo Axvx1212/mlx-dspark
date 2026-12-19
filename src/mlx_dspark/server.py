@@ -426,6 +426,7 @@ class Engine:
         sdpa_split: bool = False,
         multirow_attn: bool = False,
         cpu_split: dict | None = None,
+        ane_prefill: bool = False,
         executor: ThreadPoolExecutor | None = None,
         depth_capper=None,
         tree_nodes: int | None = None,
@@ -469,6 +470,7 @@ class Engine:
         self.small_m = small_m                             # small-M MMA verify kernel active
         self.cpu_split = cpu_split                         # prefill CPU co-prefill config (None = off)
         self.cpu_split_suspended = None                    # the config the memory guard turned off (#31)
+        self.ane_prefill = ane_prefill                     # prefill ANE+GPU hybrid co-prefill active
         #   (i.e. the per-shape probe admitted ≥1 shape AND it wasn't forced off) — reported
         #   in /health so a client can see the knob, and so issue-#14-style A/Bs are possible
         self.warmup_enabled = False                        # set by load(); drives the `cold` flag
@@ -834,14 +836,15 @@ class Engine:
             apply_wide_gemm(tgt, draft, target_repo=target_repo, min_rows=wide_gemm_min)
             # prefill CPU co-prefill (see wide_gemm.py): a measured fraction of each wide
             # matmul's rows on the CPU stream, concurrently with the GPU. Same rails.
-            from .calibrate import apply_cpu_split
+            from .calibrate import apply_ane_prefill, apply_cpu_split
 
             split_cfg = apply_cpu_split(tgt, draft, target_repo=target_repo, frac=cpu_split)
+            ane_active = apply_ane_prefill(tgt, target_repo=target_repo)
             return (tgt, tok, draft, ctrl, bool(smm_ids), sdpa_cfg is not None, split_cfg,
-                    mra_cfg is not None)
+                    mra_cfg is not None, ane_active)
 
         (tgt, tok, draft, cap_controller, small_m_active, sdpa_split_active, split_cfg,
-         multirow_active) = executor.submit(_load_models).result()
+         multirow_active, ane_active) = executor.submit(_load_models).result()
         user_pinned_cap = isinstance(max_draft_tokens, int)
         if max_draft_tokens == "auto":
             max_draft_tokens = None                     # controller drives, up to the full block
@@ -960,6 +963,7 @@ class Engine:
                   sdpa_split=sdpa_split_active,
                   multirow_attn=multirow_active,
                   cpu_split=split_cfg,
+                  ane_prefill=ane_active,
                   executor=executor,
                   depth_capper=depth_capper,
                   tree_nodes=tree_nodes, tree_setting=tree)
@@ -2910,6 +2914,7 @@ def make_handler(engine: Engine, api_key: str | None):
                     # the config the memory guard suspended for this session (null unless
                     # macOS reported pressure and co-prefill was on — issue #31)
                     "cpu_split_suspended": getattr(engine, "cpu_split_suspended", None),
+                    "ane_prefill": bool(getattr(engine, "ane_prefill", False)),
                     # whether this load ran a warmup pass (throwaway generation to compile
                     # kernels + ramp the clock so the first real request is warm). On by
                     # default; serve --no-warmup / the /admin/load "warmup" override turn it off.

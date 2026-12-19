@@ -1003,7 +1003,7 @@ def cpu_split_config(target, drafter=None, *, target_repo: str,
 
     # the fp32/BLAS and bf16/BNNS routes have different balance points (the fp32 rows move 2x
     # the bytes), so each is calibrated under its own key
-    key = _cache_key("cpusplit32" if CPU_SPLIT_FP32 else "cpusplit", target_repo, None)
+    key = _cache_key("cpusplit32v2" if CPU_SPLIT_FP32 else "cpusplit", target_repo, None)
     entry = load_cached(key, cache_dir)
     if entry is None:
         if verbose:
@@ -1045,6 +1045,44 @@ def apply_cpu_split(target, drafter=None, *, target_repo: str,
             raise ValueError(f"cpu split fraction must be in (0, 1), got {frac!r}")
         _gen.CPU_SPLIT = {"min_rows": SAFE_MIN_ROWS, "fracs": {SAFE_MIN_ROWS: f}}
     return _gen.CPU_SPLIT
+
+
+def apply_ane_prefill(target, *, target_repo: str,
+                      cache_dir: str | None = None, verbose: bool = True) -> bool:
+    """Turn ANE+GPU hybrid co-prefill on for this process (``generate.ANE_PREFILL``) when
+    the CoreML ANE bridge is present, the model has supported wide shapes, and a one-time
+    cached probe confirms a >=1.15x speedup over GPU alone on this chip."""
+    from . import generate as _gen
+    from .ane_prefill import get_ane_prefill
+
+    eng = get_ane_prefill()
+    if eng is None or not eng.prepare_for_model(target.model):
+        _gen.ANE_PREFILL = None
+        return False
+
+    force = os.environ.get("MLX_DSPARK_ANE_PREFILL", "").strip().lower() == "force"
+    if force:
+        _gen.ANE_PREFILL = eng
+        if verbose:
+            print(f"  prefill ANE+GPU: forced on ({eng.loaded_shapes} compiled shapes)", flush=True)
+        return True
+
+    key = _cache_key("aneprefill", target_repo, None)
+    entry = load_cached(key, cache_dir)
+    if entry is None:
+        ok, gain = eng.benchmark_gain(target.model)
+        entry = {"enabled": bool(ok), "gain": round(gain, 3)}
+        save_cached(key, entry, cache_dir)
+    enabled = bool(entry.get("enabled"))
+    _gen.ANE_PREFILL = eng if enabled else None
+    if verbose:
+        gain = entry.get("gain", 1.0)
+        if enabled:
+            print(f"  prefill ANE+GPU: on ({gain:.2f}x on widest layer, "
+                  f"{eng.loaded_shapes} compiled shapes)", flush=True)
+        else:
+            print(f"  prefill ANE+GPU: off ({gain:.2f}x on widest layer)", flush=True)
+    return enabled
 
 
 def _gpu_gen() -> int | None:

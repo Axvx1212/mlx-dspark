@@ -77,13 +77,16 @@ else
   uv pip install --python "$VENV_PY" -e "$REPO_DIR"
 fi
 
-# 2. Build native C++/Metal MegaMoE extension
+# 2. Build native C++/Metal MegaMoE extension + CoreML ANE prefill bridge
 echo "[3/6] Building native C++/Metal _inkling_turbo_moe extension..."
 if ! command -v cmake >/dev/null 2>&1; then
   echo "WARNING: cmake not found (brew install cmake) — skipping native MegaMoE build (Python fused fallback active)." >&2
 else
   "$VENV_PY" "$REPO_DIR/native/turbo_moe/build.py"
   "$VENV_PY" -c "import mlx.core as mx; print(mx.__version__)" > "$REPO_DIR/.mlx-version"
+fi
+if command -v clang++ >/dev/null 2>&1 && [[ -f "$REPO_DIR/native/ane_prefill/build.py" ]]; then
+  "$VENV_PY" "$REPO_DIR/native/ane_prefill/build.py" || echo "WARNING: ANE prefill bridge build failed — GPU prefill fallback active." >&2
 fi
 
 # 3. Install LaunchAgent for local.inkling-mlx server (wait cleanly for GPU teardown)

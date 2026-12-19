@@ -28,8 +28,9 @@ apps/MacApp/.build/
 apps/MacApp/build/
 apps/MacApp/build.noindex/
 
-# Local native turbo C++/Metal extension binary & build artifacts
+# Local native turbo C++/Metal & ANE bridge extension binaries & build artifacts
 src/mlx_dspark/_inkling_turbo_moe*.so
+src/mlx_dspark/libane_mm.dylib
 .build/
 .mlx-version
 apps/MLXMonitor/.build/
