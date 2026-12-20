@@ -26,9 +26,11 @@ from __future__ import annotations
 import atexit
 import contextlib
 import gc
+import inspect
 import json
 import os
 import queue as _queue
+import signal
 import sys
 import threading
 import time
@@ -549,9 +551,16 @@ class Engine:
                     else None)          # dflash: [DFlashCtxWindow] (DFlashDraftModel)
         if self.mode == "dflash":
             checkpoint = True
+        extra = {}
+        if "spill_ident" in inspect.signature(PrefixCache.__init__).parameters:
+            # written into every L2 spill file and checked on reload, so a spill made for
+            # another model, KV quantization or mode is never loaded into this one
+            extra["spill_ident"] = {"model": self.target_repo,
+                                    "kv_bits": getattr(self.target, "kv_bits", None),
+                                    "mode": self.mode}
         return PrefixCache(self.target.make_cache, make_ctx,
                            l2_dir=l2_dir, max_ram_bytes=max(0, max_ram_mb) * 1024 * 1024,
-                           slots=self.prefix_cache_slots, checkpoint=checkpoint)
+                           slots=self.prefix_cache_slots, checkpoint=checkpoint, **extra)
 
     def _boundary_probes(self) -> list[tuple[list[int], int]]:
         """Per-chat-template measurement of the *stable prompt boundary* for checkpoint-mode
@@ -1229,6 +1238,7 @@ class Engine:
         reuse_len = 0
         on_prefill = None
         prefill_marks = None
+        spill_before = self._spill_stats()        # acquire() may reload a spilled slot
         if self.prefix is not None:
             cache, ctx, reuse_len = self.prefix.acquire(prompt_ids)
             if self.prefix.wants_checkpoint():
@@ -1313,7 +1323,28 @@ class Engine:
             prompt_ids=prompt_ids, recorder=recorder, on_round=on_round, on_text=on_text,
             ttft=ttft, swap_before=swap_before, cold=cold, cache=cache, ctx=ctx,
             reuse_len=reuse_len, on_prefill=on_prefill, prefill_marks=prefill_marks,
-            eff_cap=eff_cap, progress_seen=progress_seen, on_prefill_chunk=on_prefill_chunk)
+            eff_cap=eff_cap, progress_seen=progress_seen, on_prefill_chunk=on_prefill_chunk,
+            spill_before=spill_before)
+
+    def _spill_stats(self) -> dict:
+        """The prefix cache's L2 spill counters (``PrefixCache.spill_stats``: spills, reloads,
+        failures), or {} when it keeps none (no prefix cache, or one without the counters)."""
+        stats = getattr(self.prefix, "spill_stats", None) if self.prefix is not None else None
+        return dict(stats) if isinstance(stats, dict) else {}
+
+    def _spill_note(self, run) -> str:
+        """`` · l2 spill=… reload=…`` for the done-line when this request moved a slot to or
+        from SSD (or failed to), else "". In a batch session another request's spill can land
+        on this line; the counters themselves are exact (/health prefix_cache.spill)."""
+        before = getattr(run, "spill_before", None) or {}
+        after = self._spill_stats()
+        delta = {k: after.get(k, 0) - before.get(k, 0)
+                 for k in ("spills", "reloads", "spill_failures", "reload_failures")}
+        if not any(delta.values()):
+            return ""
+        failed = delta["spill_failures"] + delta["reload_failures"]
+        return (f" · l2 spill={delta['spills']} reload={delta['reloads']}"
+                + (f" failed={failed}" if failed else ""))
 
     def _cap_at(self, context: int):
         """The draft cap for a prompt of ``context`` tokens: the configured one, depth-adjusted
@@ -1375,7 +1406,7 @@ class Engine:
                   f"prompt={res.prompt_tokens} (cached={res.reused_tokens}) · "
                   f"out={res.num_tokens} · prefill={res.prefill_seconds:.2f}s · "
                   f"decode={res.decode_seconds:.2f}s ({res.decode_tokens_per_sec:.1f} tok/s) · "
-                  f"finish={res.finish_reason}",
+                  f"finish={res.finish_reason}{self._spill_note(run)}",
                   file=sys.stderr, flush=True)
         return res
 
@@ -4230,9 +4261,36 @@ def run_server(engine, *, host: str = "127.0.0.1", port: int = 8080,
         print("=" * 64, flush=True)
     else:
         print(flush=True)
+    _remove_disk_state_on_sigterm(engine)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nshutting down.")
     finally:
         httpd.server_close()
+
+
+def _remove_disk_state_on_sigterm(engine) -> None:
+    """``launchctl`` stop/bootout/kickstart -k and the Mac app's quit (also parent_watch) end
+    ``serve`` with SIGTERM, whose default ends the process at once: no atexit, so the prefix
+    cache's L2 spill files outlived the process (until the next start swept them). This
+    handler releases the prefix cache (which removes them), then ends the process exactly as
+    the default would: same signal, same exit status, and it does not wait for an in-flight
+    generation (a graceful exit would join the MLX thread and can outlast launchd's stop
+    timeout). The MLX thread may be mid-request; nothing it does matters once this runs.
+    Installed only around ``serve_forever`` (the main thread wakes every 0.5 s there), and
+    only in the main thread (a library or test calling run_server elsewhere keeps its own
+    handling)."""
+    if threading.current_thread() is not threading.main_thread():
+        return
+
+    def on_sigterm(signum, _frame):
+        with contextlib.suppress(Exception):     # a holder with no model, a released cache…
+            prefix = engine.prefix
+            if prefix is not None:
+                prefix.release()
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
+    with contextlib.suppress(ValueError):        # not the main interpreter
+        signal.signal(signal.SIGTERM, on_sigterm)

@@ -52,6 +52,11 @@ LEVEL_ORDER = {"normal": 0, "unknown": 0, "warn": 1, "critical": 2}
 DEFAULT_INTERVAL_S = 3.0
 DEFAULT_REARM_S = 120.0
 DEFAULT_DEFER_S = 60.0
+# What a CRITICAL shed did to the prefix cache, for /health. It drops every slot held in RAM;
+# a slot already spilled to SSD may survive it (with the per-process L2 spill), so the next
+# turn re-prefills only when its conversation was not on SSD.
+_CRITICAL_NOTE = ("emptied in RAM, so the next turn re-prefills unless its conversation was "
+                  "spilled to SSD")
 
 
 def _allocator_bytes() -> int:
@@ -261,7 +266,7 @@ class MemoryGuard:
             "level": "attention",
             "message": (f"Memory guard freed {last['freed_bytes'] / gb:.1f} GB when macOS "
                         f"reported {last['level'].upper()} pressure — the prefix cache was "
-                        f"{'emptied, so the next turn re-prefills' if last['level'] == 'critical' else 'trimmed (rungs dropped; conversations kept)'}."
+                        f"{_CRITICAL_NOTE if last['level'] == 'critical' else 'trimmed (rungs dropped; conversations kept)'}."
                         + (" CPU co-prefill is off for the rest of this session."
                            if last.get("cpu_split") == "suspended" else "")
                         + (" ANE co-prefill is off for the rest of this session."

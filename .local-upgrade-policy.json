@@ -93,7 +93,9 @@
       "on_round(critical_only=self._prefill_staging)",
       "def _after_generation(",
       "def _output_budget(",
-      "A.context_overflow_error("
+      "A.context_overflow_error(",
+      "extra[\"spill_ident\"] = {",
+      "def _remove_disk_state_on_sigterm("
     ],
     "src/mlx_dspark/load.py": [
       "on_progress=None"

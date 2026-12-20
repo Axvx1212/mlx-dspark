@@ -1828,3 +1828,43 @@ def test_output_budget_without_a_window_keeps_the_configured_cap():
     assert S._output_budget(eng, 900, 5000, 900) is None   # none at all
     assert S._output_budget(eng, 100, None, 900) == 777    # default fits the room
     assert S._output_budget(eng, 400, None, 900) == 500    # default shrunk to the room
+
+
+def test_sigterm_releases_the_prefix_cache_then_dies_by_sigterm(tmp_path):
+    """launchctl stops end `serve` with SIGTERM. The handler releases the prefix cache (the
+    L2 spill files) and then ends the process exactly as the default SIGTERM would."""
+    import signal
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    marker = tmp_path / "released"
+    script = f"""
+import sys
+from types import SimpleNamespace
+from mlx_dspark import server as S
+
+class _Prefix:
+    l2_dir = None
+    def release(self):
+        open({str(marker)!r}, "w").write("ok")
+
+eng = SimpleNamespace(mode="baseline", model_id="m", target_repo="t", drafter_repo=None,
+                      prefix=_Prefix(), cap_controller=None, sampling_defaults={{}})
+S.run_server(eng, host="127.0.0.1", port=0)
+"""
+    src = str(Path(S.__file__).resolve().parents[1])
+    proc = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True,
+                            env={**__import__("os").environ, "PYTHONPATH": src})
+    try:
+        for line in proc.stdout:                      # wait for the banner: serving now
+            if "listening on" in line:
+                break
+        time.sleep(0.3)                               # into serve_forever
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=20) == -signal.SIGTERM
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert marker.read_text() == "ok"

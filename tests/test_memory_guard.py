@@ -240,7 +240,9 @@ def test_warning_row_appears_after_a_shed():
     assert row["code"] == "memory_guard" and "trimmed" in row["message"] and row["action"]
     assert "conversations kept" in row["message"]
     rig.guard.shed("critical")
-    assert "emptied" in rig.guard.warning()["message"]
+    msg = rig.guard.warning()["message"]
+    # true with or without the L2 spill: a CRITICAL shed keeps only slots already on SSD
+    assert "emptied in RAM" in msg and "unless its conversation was spilled to SSD" in msg
 
 
 def test_polling_thread_feeds_observe(monkeypatch):

@@ -200,3 +200,52 @@ def test_a_pending_warn_runs_when_the_request_ends():
         assert guard.info()["sheds"] == 1 and guard.info()["pending"] is None
     finally:
         engine.close()
+
+
+def test_the_engine_names_its_model_in_the_l2_spill_identity(monkeypatch):
+    """A PrefixCache that takes ``spill_ident`` (the per-process L2 spill) gets the model, KV
+    quantization and mode, so it never reloads a spill written for another; one that does
+    not take it is built as before."""
+    seen = []
+    real = S.PrefixCache
+
+    class _WithIdent(real):
+        def __init__(self, *a, spill_ident=None, **k):
+            seen.append(spill_ident)
+            super().__init__(*a, **k)
+
+    monkeypatch.setattr(S, "PrefixCache", _WithIdent)
+    engine = _engine("baseline")
+    try:
+        assert seen == [{"model": "tiny", "kv_bits": engine.target.kv_bits, "mode": "baseline"}]
+    finally:
+        engine.close()
+
+    class _Without(real):
+        def __init__(self, make_cache, make_ctx=None, *, min_reuse=16, l2_dir=None,
+                     max_ram_bytes=0, slots=2, checkpoint=False):
+            seen.append("plain")
+            super().__init__(make_cache, make_ctx, min_reuse=min_reuse, l2_dir=l2_dir,
+                             max_ram_bytes=max_ram_bytes, slots=slots, checkpoint=checkpoint)
+
+    monkeypatch.setattr(S, "PrefixCache", _Without)
+    _engine("baseline").close()
+    assert seen[-1] == "plain"
+
+
+def test_the_done_line_reports_l2_spills_and_reloads(capsys):
+    from types import SimpleNamespace
+
+    engine = _engine("baseline")
+    try:
+        stats = {"spills": 3, "spill_failures": 0, "reloads": 1, "reload_failures": 0,
+                 "bytes_written": 10}
+        engine.prefix.spill_stats = stats
+        run = engine._begin_request(LONG, on_text=None)
+        assert engine._spill_note(run) == ""                  # nothing moved
+        stats.update(spills=4, reloads=2, reload_failures=1)
+        assert engine._spill_note(run) == " · l2 spill=1 reload=1 failed=1"
+        engine.prefix.spill_stats = None                       # a cache without counters
+        assert engine._spill_note(SimpleNamespace()) == ""
+    finally:
+        engine.close()
