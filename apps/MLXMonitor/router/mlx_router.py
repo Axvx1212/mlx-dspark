@@ -247,18 +247,14 @@ class PoolState:
                 "contextWindow": ctx_win,
                 "maxTokens": max_out,
                 "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-                "compat": {
-                    "thinkingFormat": "openai",
-                    "supportsReasoningEffort": bool(info.get("supports_reasoning_effort", False)),
-                },
             }
             models_list.append(entry)
 
         doc = {
             "providers": {
                 "inkling-local": {
-                    "baseUrl": f"http://{ROUTER_HOST}:{ROUTER_PORT}/v1",
-                    "api": "openai-completions",
+                    "baseUrl": f"http://{ROUTER_HOST}:{ROUTER_PORT}",
+                    "api": "anthropic-messages",
                     "apiKey": "mlx-dspark",
                     "models": models_list,
                 }
