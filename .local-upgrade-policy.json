@@ -45,7 +45,11 @@
     "src/mlx_dspark/generate.py",
     "src/mlx_dspark/server.py",
     "src/mlx_dspark/load.py",
-    "src/mlx_dspark/cli.py"
+    "src/mlx_dspark/cli.py",
+    "src/mlx_dspark/prefix_cache.py",
+    "src/mlx_dspark/memory_guard.py",
+    "src/mlx_dspark/calibrate.py",
+    "src/mlx_dspark/wide_gemm.py"
   ],
   "required_invariants": {
     "src/mlx_dspark/inkling_turbo.py": [
@@ -72,13 +76,24 @@
       "verify_sampled_tree_sparse_gpu,",
       "walk_masked,",
       "sampled_tree_on =",
-      "verify_sampled_tree_sparse_gpu("
+      "verify_sampled_tree_sparse_gpu(",
+      "ane=ANE_PREFILL",
+      "ANE_PREFILL.end_chunk()"
     ],
     "src/mlx_dspark/server.py": [
       "_turbo.install_turbo_drafter(",
       "\"turbo\": getattr(getattr(engine, \"target\", None), \"inkling_turbo\", None)",
       "\"active_requests\":",
-      "def start_initial_load("
+      "def start_initial_load(",
+      "def _on_memory_shed(",
+      "ane.suspend()",
+      "_wg.suspend_offload(",
+      "_ane.release_singleton_models()",
+      "on_round(critical_only=True)",
+      "on_round(critical_only=self._prefill_staging)",
+      "def _after_generation(",
+      "def _output_budget(",
+      "A.context_overflow_error("
     ],
     "src/mlx_dspark/load.py": [
       "on_progress=None"
@@ -86,6 +101,36 @@
     "src/mlx_dspark/cli.py": [
       "--sync-load",
       "holder.start_initial_load("
+    ],
+    "src/mlx_dspark/prefix_cache.py": [
+      "class PrefixCache",
+      "def acquire(",
+      "def checkpoint(",
+      "def shed(",
+      "def _save_checkpoint_spill("
+    ],
+    "src/mlx_dspark/memory_guard.py": [
+      "def on_round(self, *, critical_only",
+      "def on_idle(",
+      "on_shed=None",
+      "self._on_shed(level)"
+    ],
+    "src/mlx_dspark/calibrate.py": [
+      "def apply_ane_prefill(",
+      "from .ane_prefill import get_ane_prefill",
+      "eng.prepare_for_model(",
+      "_gen.ANE_PREFILL = eng"
+    ],
+    "src/mlx_dspark/wide_gemm.py": [
+      "def wide_matmul(",
+      "ane=None):",
+      "_ane.matmul(self, x)",
+      "def suspend_offload("
+    ],
+    "src/mlx_dspark/ane_prefill.py": [
+      "def release_singleton_models(",
+      "def suspend(",
+      "def prepare_for_model("
     ],
     "apps/MLXMonitor/Package.swift": [
       "name: \"MLXMonitor\""

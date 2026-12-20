@@ -95,6 +95,49 @@ class TestSelectiveSyncPolicy(unittest.TestCase):
         )
         self.assertEqual(dec, "TRY_SHARED")
 
+    SPILL_AND_ANE_HOOK_FILES = (
+        "src/mlx_dspark/prefix_cache.py",     # L2 SSD spill of checkpoint slots
+        "src/mlx_dspark/memory_guard.py",     # critical-only between prefill chunks, on_idle
+        "src/mlx_dspark/calibrate.py",        # turns ANE co-prefill on (apply_ane_prefill)
+        "src/mlx_dspark/wide_gemm.py",        # routes prefill GEMMs to ANE; suspend_offload
+    )
+
+    def test_spill_and_ane_hook_files_are_shared_and_guarded(self):
+        """Upstream is active in these files, so its commits are tried (not skipped as owned),
+        but each carries local hooks that a clean cherry-pick must not drop."""
+        inv = self.policy["required_invariants"]
+        for path in self.SPILL_AND_ANE_HOOK_FILES:
+            dec, _ = SYNC.classify_commit(
+                "abcdef0123456789", [path], self.policy, allow_commits=set(),
+                include_hotpath=False, include_non_runtime=False,
+            )
+            self.assertEqual(dec, "TRY_SHARED", path)
+            self.assertTrue(inv.get(path), f"no required_invariants for {path}")
+        for needle in ("class PrefixCache", "def acquire(", "def checkpoint(", "def shed(",
+                       "def _save_checkpoint_spill("):
+            self.assertIn(needle, inv["src/mlx_dspark/prefix_cache.py"])
+        self.assertIn("_ane.release_singleton_models()", inv["src/mlx_dspark/server.py"])
+        self.assertIn("def release_singleton_models(", inv["src/mlx_dspark/ane_prefill.py"])
+
+    def test_an_upstream_change_dropping_a_spill_or_guard_hook_is_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="test-selective-sync-inv-") as td:
+            wt = Path(td)
+            for rel in self.policy["required_invariants"]:
+                dst = wt / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_text((REPO_ROOT / rel).read_text())
+            self.assertEqual(SYNC.check_invariants(wt, self.policy), [])
+            for rel, old, new in (
+                ("src/mlx_dspark/prefix_cache.py", "def _save_checkpoint_spill(", "def _spill("),
+                ("src/mlx_dspark/memory_guard.py", "def on_idle(", "def drain("),
+            ):
+                f = wt / rel
+                f.write_text(f.read_text().replace(old, new))
+            failures = SYNC.check_invariants(wt, self.policy)
+        self.assertEqual(len(failures), 2, failures)
+        self.assertIn("def _save_checkpoint_spill(", failures[0] + failures[1])
+        self.assertIn("def on_idle(", failures[0] + failures[1])
+
     def test_classify_isolated_runtime_safe(self):
         dec, _ = SYNC.classify_commit(
             "eeeeffff00001111",
