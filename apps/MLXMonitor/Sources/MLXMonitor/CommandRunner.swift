@@ -181,7 +181,14 @@ actor ToolLocator {
     }
 
     private static func resolveLoginPath() async -> String {
-        let shell = ProcessInfo.processInfo.environment["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
+        // LaunchAgents get no $SHELL, so ask the user database for the account's login shell (fish here).
+        var shell = "/bin/zsh"
+        if let pw = getpwuid(getuid()), let sh = pw.pointee.pw_shell {
+            let s = String(cString: sh)
+            if FileManager.default.isExecutableFile(atPath: s) { shell = s }
+        } else if let env = ProcessInfo.processInfo.environment["SHELL"], !env.isEmpty {
+            shell = env
+        }
         let out = await CommandRunner.run(shell, ["-l", "-c", "printenv PATH"], timeout: 8)
         var path = ""
         if out.ok, let text = String(data: out.stdout, encoding: .utf8) {
