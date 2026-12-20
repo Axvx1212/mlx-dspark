@@ -794,13 +794,15 @@ def test_target_inkling_verify_rollback_equals_plain_forwards():
     assert t._txn is None
 
 
-def test_target_inkling_target_bits_quantizes_tags_the_curve_and_still_rolls_back():
+def test_target_inkling_target_bits_quantizes_tags_the_curve_and_still_rolls_back(monkeypatch):
     from mlx_dspark.target import Target
 
     t = Target(_tiny_inkling(), tokenizer=None, target_bits=8)
     assert t.target_bits == 8 and t.calibration_tag.endswith("|tb8")
     attn = t.model.language_model.model.layers[0].self_attn
     assert type(attn.q_proj).__name__ == "QuantizedLinear" and attn.q_proj.bits == 8
+    # the released weights: Turbo's default precision (qvgo8) re-quantizes at load and reports 8
+    monkeypatch.setenv("MLX_DSPARK_INKLING_TURBO_PRECISION", "bf16")
     assert Target(_tiny_inkling(), tokenizer=None).target_bits == 0
     with pytest.raises(ValueError, match="4-bit"):
         Target(_tiny_inkling(), tokenizer=None, target_bits=4)
@@ -1021,9 +1023,12 @@ def _tiny_inkling_dflash2(target, softcap_mode="after_correction"):
     return d.bind(target.model)
 
 
-def test_a_dflash_head_binds_the_inkling_embed_head_and_real_vocabulary():
+def test_a_dflash_head_binds_the_inkling_embed_head_and_real_vocabulary(monkeypatch):
     from mlx_dspark.target import Target
 
+    # the released head: under Turbo's head8 / qvgo8 precision the drafter reads the target's
+    # 8-bit head copy instead (inkling.draft_logits), so it is not lm_head to 1e-4
+    monkeypatch.setenv("MLX_DSPARK_INKLING_TURBO_PRECISION", "bf16")
     model = _tiny_inkling()
     t = Target(model, tokenizer=None)
     d = _tiny_inkling_dflash2(t)

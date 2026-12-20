@@ -126,11 +126,14 @@ def test_inkling_stock_switches_everything_off_and_puts_it_back():
 
 
 @metal
-def test_inkling_engine_races_stock_against_its_own_plain_decode():
+def test_inkling_engine_races_stock_against_its_own_plain_decode(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
     from test_inkling_batch import _target
 
+    # the stock arm races the released weights: under Turbo's default qvgo8 the target reports
+    # target_bits 8 and Engine.stock_runtime() offers no stock arm, by design
+    monkeypatch.setenv("MLX_DSPARK_INKLING_TURBO_PRECISION", "bf16")
     ex = ThreadPoolExecutor(max_workers=1)
     t = ex.submit(lambda: _target()[0]).result()
     engine = _engine(t, t.tokenizer, executor=ex)

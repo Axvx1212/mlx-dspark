@@ -304,10 +304,13 @@ def _solo_for(t, drafter, log):
 
 
 @metal
-def test_a_lone_request_runs_the_single_stream_loop_and_hands_over_both_ways():
+def test_a_lone_request_runs_the_single_stream_loop_and_hands_over_both_ways(monkeypatch):
     """Alone -> the single-stream loop; another request arrives -> it yields at a round and both
     decode together; the other finishes -> the loop picks the first one up again, with every
     context row of the batched stretch in the drafter's cache. The tokens are the greedy run's."""
+    # the fixture's bf16 weights: Turbo's default qvgo8 re-quantizes them, and greedy step 16 of
+    # PROMPTS[2] then ties to 8e-5, inside the batched stretch's rounding (see the step test)
+    monkeypatch.setenv("MLX_DSPARK_INKLING_TURBO_PRECISION", "bf16")
     t, _ = _target()
     drafter, log, arrivals = _Drafter(), [], []
     want_a, want_b = _greedy(t, PROMPTS[2], 24), _greedy(t, PROMPTS[0], 5)
