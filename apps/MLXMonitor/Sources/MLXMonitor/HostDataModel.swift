@@ -141,6 +141,7 @@ final class HostDataModel {
         loopTask?.cancel()
         loopTask = nil
         guard open else { return }
+        checkReachabilityIfStale()
         loopTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 self?.tick()
@@ -156,10 +157,10 @@ final class HostDataModel {
             if localSessions.isDue(every: Self.sessionsInterval, retryAfter: Self.sessionsInterval, now: now) {
                 refreshLocalSessions()
             }
-            if localClaude.isDue(every: Self.limitsInterval, retryAfter: Self.retryAfterFailure, now: now) {
+            if limitsDue(localClaude, now: now) {
                 refreshLocalClaude()
             }
-            if localAgy.isDue(every: Self.limitsInterval, retryAfter: Self.retryAfterFailure, now: now) {
+            if limitsDue(localAgy, now: now) {
                 refreshLocalAgy()
             }
         case .remote(let alias):
@@ -168,14 +169,31 @@ final class HostDataModel {
                 refreshRemoteStats(alias)
             }
             let claude = remoteClaude[alias] ?? Cached()
-            if claude.isDue(every: Self.limitsInterval, retryAfter: Self.retryAfterFailure, now: now) {
+            if limitsDue(claude, now: now) {
                 refreshRemoteClaude(alias)
             }
         }
-        if lastReachabilityCheck.map({ now.timeIntervalSince($0) >= Self.reachabilityInterval }) ?? true {
-            lastReachabilityCheck = now
-            checkReachability()
+    }
+
+    /// Every 5 min (retry after 60 s on failure), and soon after any shown limit's reset time passes
+    /// so a stale "% left" never outlives its window by more than a few seconds.
+    private func limitsDue(_ c: Cached<[UsageLimit]>, now: Date) -> Bool {
+        if c.isDue(every: Self.limitsInterval, retryAfter: Self.retryAfterFailure, now: now) { return true }
+        guard !c.inFlight, let limits = c.value, let updatedAt = c.updatedAt else { return false }
+        let passed = limits.contains { l in
+            guard let r = l.resetsAt else { return false }
+            return r <= now && updatedAt < r
         }
+        guard passed else { return false }
+        return c.lastAttemptAt.map { now.timeIntervalSince($0) >= 20 } ?? true
+    }
+
+    /// Host-menu dots: probe other hosts on popover open and when the menu opens, at most once a minute.
+    func checkReachabilityIfStale() {
+        let now = Date()
+        if let last = lastReachabilityCheck, now.timeIntervalSince(last) < Self.reachabilityInterval { return }
+        lastReachabilityCheck = now
+        checkReachability()
     }
 
     // MARK: - Local Sources
@@ -256,8 +274,8 @@ final class HostDataModel {
                 }
             case .failure(let err):
                 c.lastError = err.description
+                // A timeout means slow (e.g. a busy Docker daemon), not unreachable; only ssh's own failure is.
                 if case .unreachable = err { self.markReachable(alias, false) }
-                if case .timedOut = err { self.markReachable(alias, false) }
             }
             self.remoteStats[alias] = c
         }

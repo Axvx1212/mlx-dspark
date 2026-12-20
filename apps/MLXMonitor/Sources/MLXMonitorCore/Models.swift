@@ -753,10 +753,15 @@ public enum DefaultModel {
         return reported.components(separatedBy: "/").last ?? reported
     }
 
-    /// Repo + mode to (re)load: the reported model when it maps to a repo, else the default.
-    public static func loadTarget(reported: String?) -> (repo: String, mode: String, displayName: String) {
+    /// Repo + mode to (re)load: the reported model when it maps to a repo this Mac can run, else the default.
+    /// A preset gated by unified memory (Inkling-2-Mini below 32 GB) falls back to Ornith, so an unloaded
+    /// server launched with Inkling never starts a ~21 GB download on a small Mac. `totalRamGB <= 0` = unknown.
+    public static func loadTarget(reported: String?, totalRamGB: Double = 0) -> (repo: String, mode: String, displayName: String) {
         if let reported = reported?.trimmingCharacters(in: .whitespacesAndNewlines), !reported.isEmpty {
             if let preset = ModelCatalogBuilder.preset(matching: reported) {
+                guard ModelCatalogBuilder.isPresetAllowed(preset, totalRamGB: totalRamGB) else {
+                    return (repo, mode, displayName)
+                }
                 return (preset.repo, preset.mode, preset.displayName)
             }
             if reported.contains("/") {
@@ -772,10 +777,11 @@ public enum DefaultModel {
 public enum ParallelCapacity {
     public static let headroomBytes: UInt64 = 2 * 1_073_741_824
 
-    /// Estimated resident bytes for one more instance of `model` (preset RAM estimate, else measured, else 24 GB).
+    /// Estimated resident bytes for one more instance of `model`: the larger of the preset RAM estimate and
+    /// the measured footprint of the running instance; 24 GB when neither is known.
     public static func slotBytes(model: String?, measuredBytes: UInt64) -> UInt64 {
         if let model, let preset = ModelCatalogBuilder.preset(matching: model) {
-            return UInt64(preset.ramGB * 1_073_741_824)
+            return max(UInt64(preset.ramGB * 1_073_741_824), measuredBytes)
         }
         if measuredBytes > 0 { return measuredBytes }
         return 24 * 1_073_741_824

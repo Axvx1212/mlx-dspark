@@ -39,6 +39,7 @@ struct HostBar: View {
         let host = hosts.selectedHost
         HStack(spacing: 8) {
             Button {
+                if !menuOpen { hosts.checkReachabilityIfStale() }
                 withAnimation(HudMotion.expand) { menuOpen.toggle() }
             } label: {
                 HStack(spacing: 6) {
@@ -264,24 +265,27 @@ struct UsageLimitsCard: View {
 
     @ViewBuilder
     private func providerSection(_ block: ProviderBlock, now: Date) -> some View {
+        let status = providerStatus(block, now: now)
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(block.name)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(HudInk.primary(colorScheme))
-                if let sub = block.subtitle {
+                // The status wins the row's width when there is one; the account subtitle moves to the tooltip.
+                if status == nil, let sub = block.subtitle {
                     Text(sub)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(HudInk.muted(colorScheme))
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                if let status = providerStatus(block, now: now) {
+                if let status {
                     Text(status)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(HudInk.muted(colorScheme))
                         .lineLimit(1)
-                        .help(block.cached.lastError.map { "Last attempt: \($0)" } ?? "")
+                        .help(([block.subtitle] + [block.cached.lastError.map { "last attempt: \($0)" }])
+                            .compactMap { $0 }.joined(separator: " · "))
                 }
             }
 
@@ -363,6 +367,7 @@ private struct LimitRow: View {
         if let cd = limit.countdown(now: now) {
             return Text("\(Image(systemName: "arrow.clockwise")) \(cd)")
         }
+        if let r = limit.resetsAt, r <= now { return Text("resetting…") }
         if let note = limit.note { return Text(note) }
         return Text("reset time unknown")
     }
@@ -641,12 +646,12 @@ struct RemoteSystemCard: View {
             return "unreachable · last seen " + (state?.lastSeen.map { UsageMath.ago($0, now: now) } ?? "never")
         }
         guard let stats else { return cached.lastError == nil ? "checking…" : "unavailable" }
+        if cached.lastError != nil, let at = cached.updatedAt {
+            return "unavailable · last seen \(UsageMath.ago(at, now: now))"
+        }
         var parts: [String] = []
         if let c = stats.cores { parts.append("\(c) cores") }
         if let l = stats.load1 { parts.append(String(format: "load %.2f", l)) }
-        if cached.lastError != nil, let at = cached.updatedAt {
-            parts.append("last seen \(UsageMath.ago(at, now: now))")
-        }
         return parts.joined(separator: " · ")
     }
 

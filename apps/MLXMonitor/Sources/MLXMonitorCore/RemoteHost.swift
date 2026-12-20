@@ -294,8 +294,8 @@ public enum RemoteProbe {
     echo '@@load'; cat /proc/loadavg 2>/dev/null
     echo '@@df'; df -BG / 2>/dev/null | tail -n 1
     echo '@@uptime'; uptime -p 2>/dev/null
-    echo '@@jellyfin'; timeout 8 docker stats --no-stream --format '{{json .}}' jellyfin 2>/dev/null
-    echo '@@jellyfin_port'; timeout 4 docker port jellyfin 2>/dev/null | head -n 4
+    echo '@@jellyfin'; timeout 5 docker stats --no-stream --format '{{json .}}' jellyfin 2>/dev/null
+    echo '@@jellyfin_port'; timeout 2 docker port jellyfin 2>/dev/null | head -n 4
     echo '@@gpu'
     for d in /sys/class/drm/card*/device; do
       if [ -r "$d/gpu_busy_percent" ]; then
@@ -309,11 +309,11 @@ public enum RemoteProbe {
     pgrep -f '[o]pencode serve' >/dev/null 2>&1 && echo opencode
     pgrep -f '[a]ntigravity(-hub)?-server' >/dev/null 2>&1 && echo 'antigravity server'
     echo '@@t3port'
-    timeout 4 python3 - <<'PY'
+    timeout 2 python3 - <<'PY'
     \(t3PortPython)
     PY
     echo '@@sessions'
-    timeout 6 python3 - <<'PY'
+    timeout 3 python3 - <<'PY'
     \(sessionsPython)
     PY
     echo '@@end'
@@ -625,7 +625,10 @@ public enum T3SessionMapper {
     public static func map(_ rows: [T3SessionRow]) -> [T3Session] {
         var seen = Set<String>()
         var out: [T3Session] = []
+        // Per thread keep the most active run (running beats a queued follow-up), then the newest.
         let sorted = rows.sorted { a, b in
+            let ra = statusRank(a.status), rb = statusRank(b.status)
+            if ra != rb { return ra < rb }
             let da = startDate(a) ?? .distantPast
             let db = startDate(b) ?? .distantPast
             return da > db
@@ -650,7 +653,19 @@ public enum T3SessionMapper {
                 startedAt: startDate(row)
             ))
         }
-        return out
+        // Display order: newest first.
+        return out.sorted { ($0.startedAt ?? .distantPast) > ($1.startedAt ?? .distantPast) }
+    }
+
+    static func statusRank(_ status: String?) -> Int {
+        switch status {
+        case "running": return 0
+        case "waiting": return 1
+        case "starting": return 2
+        case "preparing": return 3
+        case "queued": return 4
+        default: return 5
+        }
     }
 
     static func startDate(_ row: T3SessionRow) -> Date? {

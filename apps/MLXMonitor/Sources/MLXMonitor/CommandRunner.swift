@@ -129,7 +129,8 @@ enum CommandRunner {
                     self.process.terminate()
                     let pid = self.process.processIdentifier
                     self.queue.asyncAfter(deadline: .now() + 1.0) {
-                        if pid > 0 { kill(pid, SIGKILL) }
+                        // Still our child (not reaped, so the pid cannot have been reused)?
+                        if pid > 0, self.process.isRunning { kill(pid, SIGKILL) }
                     }
                 }
                 self.outPipe.fileHandleForReading.readabilityHandler = nil

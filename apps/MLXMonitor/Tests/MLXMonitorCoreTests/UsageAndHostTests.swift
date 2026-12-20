@@ -696,3 +696,49 @@ final class ModelCatalogRAMTests: XCTestCase {
         XCTAssertFalse(ParallelCapacity.canSpawn(freeBytes: tenGB, slotBytes: slot, pressure: .warn))
     }
 }
+
+// MARK: - Review follow-ups
+
+final class ReviewFollowUpTests: XCTestCase {
+    func testLoadTargetNeverPicksInklingBelow32GB() {
+        let small = DefaultModel.loadTarget(reported: "Inkling-2-Mini", totalRamGB: 16)
+        XCTAssertEqual(small.repo, "ornith-ai/Ornith-1.5-9B-MLX-4bit")
+        XCTAssertEqual(small.mode, "lookup")
+        let uncensored = DefaultModel.loadTarget(reported: "OpenUncensored/Inkling-2-Mini-Uncensored", totalRamGB: 24)
+        XCTAssertEqual(uncensored.repo, "ornith-ai/Ornith-1.5-9B-MLX-4bit")
+        let big = DefaultModel.loadTarget(reported: "Inkling-2-Mini", totalRamGB: 64)
+        XCTAssertEqual(big.repo, "thinkingmachines/Inkling-2-Mini")
+        XCTAssertEqual(big.mode, "dflash")
+        let qwen = DefaultModel.loadTarget(reported: "Qwen3-8B-8bit", totalRamGB: 16)
+        XCTAssertEqual(qwen.repo, "mlx-community/Qwen3-8B-8bit")
+    }
+
+    func testParallelSlotUsesLargerOfEstimateAndMeasured() {
+        let gib: UInt64 = 1_073_741_824
+        XCTAssertEqual(ParallelCapacity.slotBytes(model: "ornith-ai/Ornith-1.5-9B-MLX-4bit", measuredBytes: 0), 7 * gib)
+        XCTAssertEqual(ParallelCapacity.slotBytes(model: "ornith-ai/Ornith-1.5-9B-MLX-4bit", measuredBytes: 9 * gib), 9 * gib)
+        XCTAssertEqual(ParallelCapacity.slotBytes(model: "unknown/model", measuredBytes: 0), 24 * gib)
+    }
+
+    func testRunningRunBeatsNewerQueuedFollowUpInSameThread() throws {
+        let json = """
+        [{"run_id":"r2","thread_id":"t","status":"queued","requested_at":"2026-12-20T10:10:00Z","title":"T"},
+         {"run_id":"r1","thread_id":"t","status":"running","requested_at":"2026-12-20T09:00:00Z","started_at":"2026-12-20T09:00:01Z","title":"T"}]
+        """
+        let rows = try JSONDecoder().decode([T3SessionRow].self, from: Data(json.utf8))
+        let sessions = T3SessionMapper.map(rows)
+        XCTAssertEqual(sessions.count, 1)
+        XCTAssertEqual(sessions.first?.status, "running")
+    }
+
+    func testProbeRemoteStepsStayWellUnderTheFifteenSecondCap() {
+        // Sum of the `timeout N` budgets inside the remote script (ssh adds its own connect time).
+        let script = RemoteProbe.script
+        let regex = try! NSRegularExpression(pattern: #"timeout (\d+) "#)
+        let ns = script as NSString
+        let total = regex.matches(in: script, range: NSRange(location: 0, length: ns.length))
+            .compactMap { Int(ns.substring(with: $0.range(at: 1))) }
+            .reduce(0, +)
+        XCTAssertLessThanOrEqual(total, 12)
+    }
+}

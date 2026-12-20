@@ -93,6 +93,7 @@ struct PopoverView: View {
             // Overlay scrollers only appear while scrolling, so the at-rest look is unchanged.
             ScrollView(.vertical, showsIndicators: true) {
                 cardsStack
+                    .frame(width: 376)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 2)
             }
@@ -258,7 +259,7 @@ struct PopoverView: View {
                         outlined: inst.state == .stopped || inst.state == .noModel
                     )
 
-                    Text(inst.modelName)
+                    Text(DefaultModel.displayName(reported: inst.modelName))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(HudInk.primary(colorScheme))
                         .lineLimit(1)
@@ -366,7 +367,7 @@ struct PopoverView: View {
                         outlined: inst.state == .stopped || inst.state == .noModel
                     )
 
-                    Text(inst.modelName)
+                    Text(DefaultModel.displayName(reported: inst.modelName))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(HudInk.primary(colorScheme))
                         .lineLimit(1)
@@ -597,7 +598,7 @@ struct PopoverView: View {
     // MARK: - Inline Model Switcher Drawer
 
     private func modelSwitcherDrawer(_ inst: ModelInstanceSnapshot) -> some View {
-        let entries = Array(store.modelCatalog.prefix(6))
+        let entries = Array(store.modelCatalog.prefix(8))
 
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {

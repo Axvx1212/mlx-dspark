@@ -220,12 +220,16 @@ final class MonitorStore {
 
     /// Display name the "Load" button would load on an unloaded instance.
     func loadTargetName(for inst: ModelInstanceSnapshot) -> String {
-        DefaultModel.loadTarget(reported: inst.modelName).displayName
+        DefaultModel.loadTarget(reported: inst.modelName, totalRamGB: Self.physicalMemoryGB).displayName
+    }
+
+    nonisolated static var physicalMemoryGB: Double {
+        Double(physicalMemoryBytes) / 1_073_741_824.0
     }
 
     private func parallelTarget(_ list: [ModelInstanceSnapshot]) -> (repo: String, mode: String, displayName: String) {
         let primary = list.first { $0.isPrimary }
-        return DefaultModel.loadTarget(reported: primary?.modelName)
+        return DefaultModel.loadTarget(reported: primary?.modelName, totalRamGB: Self.physicalMemoryGB)
     }
 
     private func parallelSlotBytes(_ list: [ModelInstanceSnapshot]) -> UInt64 {
@@ -639,7 +643,10 @@ final class MonitorStore {
     /// Loads `modelRepo` (or, when nil, the model the instance reports / was launched with, else Ornith).
     func reloadInstance(port: Int, modelRepo: String? = nil, mode: String? = nil) {
         guard let client = clients[port] else { return }
-        let fallback = DefaultModel.loadTarget(reported: latestInstances.first { $0.port == port }?.modelName)
+        let fallback = DefaultModel.loadTarget(
+            reported: latestInstances.first { $0.port == port }?.modelName,
+            totalRamGB: Self.physicalMemoryGB
+        )
         let modelRepo = modelRepo ?? fallback.repo
         let mode = mode ?? (modelRepo == fallback.repo ? fallback.mode : "dflash")
         let short = modelRepo.components(separatedBy: "/").last ?? modelRepo
