@@ -94,7 +94,10 @@ final class ServerClient {
             isPrimary: isPrimary,
             managedByApp: managedByApp,
             state: discovered == nil ? .stopped : .booting,
-            modelName: discovered?.modelHint ?? (isPrimary ? "Inkling-2-Mini" : "mlx-dspark"),
+            // Prefer the model the process was launched with; the primary falls back to the default (Ornith).
+            modelName: isPrimary
+                ? DefaultModel.displayName(reported: discovered?.modelHint)
+                : (discovered?.modelHint.map { DefaultModel.displayName(reported: $0) } ?? "mlx-dspark"),
             mode: discovered?.modeHint,
             tpsHistory: tpsHistory,
             processFootprintBytes: discovered?.footprintBytes ?? 0,

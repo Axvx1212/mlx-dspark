@@ -1,0 +1,737 @@
+import Foundation
+
+// MARK: - Hosts
+
+/// A host the HUD can show: this Mac, or an `~/.ssh/config` alias reached with `ssh -o BatchMode=yes`.
+public enum MonitorHost: Hashable, Sendable, Identifiable {
+    case local
+    case remote(String)
+
+    public var id: String {
+        switch self {
+        case .local: return "local"
+        case .remote(let alias): return "ssh:\(alias)"
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .local: return "This Mac"
+        case .remote(let alias): return alias
+        }
+    }
+
+    /// Persisted form for UserDefaults.
+    public var storageKey: String { id }
+
+    public init?(storageKey: String) {
+        if storageKey == "local" {
+            self = .local
+        } else if storageKey.hasPrefix("ssh:") {
+            let alias = String(storageKey.dropFirst(4))
+            guard SSHConfig.isSafeAlias(alias) else { return nil }
+            self = .remote(alias)
+        } else {
+            return nil
+        }
+    }
+}
+
+public enum SSHConfig {
+    /// `Host` aliases (no wildcard patterns) mapped to their `HostName` (or the alias itself).
+    public static func hosts(configText: String) -> [(alias: String, hostName: String)] {
+        var out: [(String, String)] = []
+        var current: [String] = []
+        var hostNames: [String: String] = [:]
+        for raw in configText.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            let parts = line.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" || $0 == "=" })
+            guard parts.count == 2 else { continue }
+            let key = parts[0].lowercased()
+            let value = parts[1].trimmingCharacters(in: CharacterSet(charactersIn: " \t=\""))
+            if key == "host" {
+                current = value.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+                    .filter { !$0.contains("*") && !$0.contains("?") && !$0.hasPrefix("!") && isSafeAlias($0) }
+                for alias in current where !out.contains(where: { $0.0 == alias }) {
+                    out.append((alias, alias))
+                }
+            } else if key == "match" {
+                current = []
+            } else if key == "hostname" {
+                for alias in current where hostNames[alias] == nil {
+                    hostNames[alias] = value
+                }
+            }
+        }
+        return out.map { ($0.0, hostNames[$0.0] ?? $0.1) }
+    }
+
+    /// Only plain aliases reach `ssh` as an argument (no options, no shell metacharacters).
+    public static func isSafeAlias(_ alias: String) -> Bool {
+        guard !alias.isEmpty, alias.count <= 64, !alias.hasPrefix("-") else { return false }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
+        return alias.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    /// Tailscale CGNAT range 100.64.0.0/10.
+    public static func isTailscaleAddress(_ host: String) -> Bool {
+        let octets = host.split(separator: ".").compactMap { Int($0) }
+        guard octets.count == 4, octets[0] == 100 else { return host.hasSuffix(".ts.net") }
+        return (64...127).contains(octets[1])
+    }
+}
+
+public enum TailscaleStatusParser {
+    /// "direct", "relay <derp>" or "offline" for the peer with this IP / host name, from `tailscale status --json`.
+    public static func connection(json: Data, address: String, alias: String) -> String? {
+        guard let obj = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+              let peers = obj["Peer"] as? [String: Any] else { return nil }
+        for case let peer as [String: Any] in peers.values {
+            let ips = (peer["TailscaleIPs"] as? [String]) ?? []
+            let host = (peer["HostName"] as? String) ?? ""
+            let dns = (peer["DNSName"] as? String) ?? ""
+            guard ips.contains(address)
+                    || host.caseInsensitiveCompare(alias) == .orderedSame
+                    || dns.lowercased().hasPrefix(alias.lowercased() + ".") else { continue }
+            if (peer["Online"] as? Bool) == false { return "offline" }
+            if let cur = peer["CurAddr"] as? String, !cur.isEmpty { return "direct" }
+            if let relay = peer["Relay"] as? String, !relay.isEmpty { return "relay \(relay)" }
+            return nil
+        }
+        return nil
+    }
+}
+
+// MARK: - Host Spec ("M4 · 16 GB", "Ryzen 3 · 9.6 GB")
+
+public enum HostSpec {
+    public static func local(chipName: String, memoryBytes: UInt64) -> String {
+        let chip = chipName.replacingOccurrences(of: "Apple ", with: "")
+        let gb = Double(memoryBytes) / 1_073_741_824
+        return memoryBytes > 0 ? "\(chip) · \(gbLabel(gb))" : chip
+    }
+
+    public static func remote(_ stats: RemoteHostStats) -> String? {
+        var parts: [String] = []
+        if let family = stats.cpuFamily { parts.append(family) }
+        if let total = stats.memTotalMB, total > 0 { parts.append(gbLabel(Double(total) / 1024)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// "16 GB", "9.6 GB", "116 GB".
+    public static func gbLabel(_ gb: Double) -> String {
+        if gb >= 99.5 || abs(gb - gb.rounded()) < 0.05 {
+            return "\(Int(gb.rounded())) GB"
+        }
+        return String(format: "%.1f GB", gb)
+    }
+
+    /// "24 MB", "408 MB", "2 GB", "1.5 GB".
+    public static func bytesLabel(_ bytes: UInt64) -> String {
+        let mb = Double(bytes) / 1_048_576
+        if mb < 1000 { return "\(Int(mb.rounded())) MB" }
+        return gbLabel(mb / 1024)
+    }
+}
+
+// MARK: - Remote Stats (one batched SSH call)
+
+public struct JellyfinStats: Equatable, Sendable {
+    public var memBytes: UInt64
+    public var memPercent: Double
+    public var cpuPercent: Double
+
+    public init(memBytes: UInt64, memPercent: Double, cpuPercent: Double) {
+        self.memBytes = memBytes
+        self.memPercent = memPercent
+        self.cpuPercent = cpuPercent
+    }
+}
+
+public struct IGPUStats: Equatable, Sendable {
+    public var busyPercent: Int?
+    public var vramUsedBytes: UInt64?
+    public var vramTotalBytes: UInt64?
+
+    public init(busyPercent: Int? = nil, vramUsedBytes: UInt64? = nil, vramTotalBytes: UInt64? = nil) {
+        self.busyPercent = busyPercent
+        self.vramUsedBytes = vramUsedBytes
+        self.vramTotalBytes = vramTotalBytes
+    }
+}
+
+public struct RemoteHostStats: Equatable, Sendable {
+    public var cpuModel: String?
+    public var cores: Int?
+    public var load1: Double?
+    public var memTotalMB: Int?
+    public var memUsedMB: Int?
+    public var diskUsedGB: Int?
+    public var diskTotalGB: Int?
+    public var uptime: String?
+    public var jellyfin: JellyfinStats?
+    public var jellyfinPort: Int?
+    public var gpu: IGPUStats?
+    public var services: [String]
+    public var t3Port: Int?
+    /// Nil when the sessions query failed (missing DB, busy, …), as opposed to "zero running".
+    public var sessionRows: [T3SessionRow]?
+
+    public init(
+        cpuModel: String? = nil,
+        cores: Int? = nil,
+        load1: Double? = nil,
+        memTotalMB: Int? = nil,
+        memUsedMB: Int? = nil,
+        diskUsedGB: Int? = nil,
+        diskTotalGB: Int? = nil,
+        uptime: String? = nil,
+        jellyfin: JellyfinStats? = nil,
+        jellyfinPort: Int? = nil,
+        gpu: IGPUStats? = nil,
+        services: [String] = [],
+        t3Port: Int? = nil,
+        sessionRows: [T3SessionRow]? = nil
+    ) {
+        self.cpuModel = cpuModel
+        self.cores = cores
+        self.load1 = load1
+        self.memTotalMB = memTotalMB
+        self.memUsedMB = memUsedMB
+        self.diskUsedGB = diskUsedGB
+        self.diskTotalGB = diskTotalGB
+        self.uptime = uptime
+        self.jellyfin = jellyfin
+        self.jellyfinPort = jellyfinPort
+        self.gpu = gpu
+        self.services = services
+        self.t3Port = t3Port
+        self.sessionRows = sessionRows
+    }
+
+    /// "Ryzen 3 3200U" from "AMD Ryzen 3 3200U with Radeon Vega Mobile Gfx".
+    public var cpuShortName: String? {
+        guard var s = cpuModel?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
+        if let r = s.range(of: " with ", options: .caseInsensitive) { s = String(s[..<r.lowerBound]) }
+        if let r = s.range(of: " CPU @", options: .caseInsensitive) { s = String(s[..<r.lowerBound]) }
+        if let r = s.range(of: " @ ") { s = String(s[..<r.lowerBound]) }
+        for junk in ["(R)", "(TM)", "(tm)", "AMD ", "Intel ", " Processor", " processor"] {
+            s = s.replacingOccurrences(of: junk, with: junk.hasPrefix(" ") ? "" : (junk.hasSuffix(" ") ? "" : ""))
+        }
+        s = s.replacingOccurrences(of: "  ", with: " ").trimmingCharacters(in: .whitespaces)
+        if let r = s.range(of: #"\s+\d+-Core$"#, options: .regularExpression) { s = String(s[..<r.lowerBound]) }
+        return s.isEmpty ? nil : s
+    }
+
+    /// "Ryzen 3" (first two words of the short name).
+    public var cpuFamily: String? {
+        guard let short = cpuShortName else { return nil }
+        let words = short.split(separator: " ")
+        return words.prefix(2).joined(separator: " ")
+    }
+
+    /// "VEGA" when the CPU string names its integrated Radeon Vega GPU.
+    public var igpuName: String? {
+        guard let model = cpuModel else { return nil }
+        if model.range(of: "Vega", options: .caseInsensitive) != nil { return "VEGA" }
+        if model.range(of: "Radeon", options: .caseInsensitive) != nil { return "RADEON" }
+        return nil
+    }
+
+    public var memUsedFraction: Double? {
+        guard let t = memTotalMB, t > 0, let u = memUsedMB else { return nil }
+        return min(1, max(0, Double(u) / Double(t)))
+    }
+
+    public var diskUsedFraction: Double? {
+        guard let t = diskTotalGB, t > 0, let u = diskUsedGB else { return nil }
+        return min(1, max(0, Double(u) / Double(t)))
+    }
+
+    /// "idle" / "active" from Jellyfin CPU and iGPU busy %, nil when the container is not running.
+    public var jellyfinActivity: String? {
+        guard let jf = jellyfin else { return nil }
+        let busy = gpu?.busyPercent ?? 0
+        return (jf.cpuPercent >= 5 || busy >= 5) ? "active" : "idle"
+    }
+}
+
+/// Bash script sent over `ssh <alias> bash -s` (stdin), strictly read-only, sectioned with `@@name` markers.
+public enum RemoteProbe {
+    public static let sessionsPython = """
+    import json, os, sqlite3
+    p = os.path.expanduser('~/.t3-voice/userdata/statev2.sqlite')
+    try:
+        if not os.path.exists(p):
+            raise FileNotFoundError(p)
+        con = sqlite3.connect('file:' + p + '?mode=ro', uri=True, timeout=2)
+        con.row_factory = sqlite3.Row
+        rows = [dict(r) for r in con.execute(\(pythonStringLiteral(T3SessionsQuery.sql)))]
+        con.close()
+        print(json.dumps(rows))
+    except Exception as e:
+        print(json.dumps({'error': type(e).__name__}))
+    """
+
+    public static let t3PortPython = """
+    import json, os
+    try:
+        d = json.load(open(os.path.expanduser('~/.t3-voice/userdata/server-runtime.json')))
+        pid = int(d.get('pid') or 0)
+        # Only report the port while that T3 server process is alive (Linux /proc check, no signals sent).
+        print(int(d.get('port') or 0) if pid > 0 and os.path.isdir('/proc/%d' % pid) else '')
+    except Exception:
+        print('')
+    """
+
+    public static let script: String = """
+    set +e
+    export LC_ALL=C
+    echo '@@nproc'; nproc 2>/dev/null
+    echo '@@cpu'; grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2-
+    echo '@@free'; free -m 2>/dev/null
+    echo '@@load'; cat /proc/loadavg 2>/dev/null
+    echo '@@df'; df -BG / 2>/dev/null | tail -n 1
+    echo '@@uptime'; uptime -p 2>/dev/null
+    echo '@@jellyfin'; timeout 5 docker stats --no-stream --format '{{json .}}' jellyfin 2>/dev/null
+    echo '@@jellyfin_port'; timeout 2 docker port jellyfin 2>/dev/null | head -n 4
+    echo '@@gpu'
+    for d in /sys/class/drm/card*/device; do
+      if [ -r "$d/gpu_busy_percent" ]; then
+        echo "busy $(cat "$d/gpu_busy_percent" 2>/dev/null)"
+        echo "vram_used $(cat "$d/mem_info_vram_used" 2>/dev/null)"
+        echo "vram_total $(cat "$d/mem_info_vram_total" 2>/dev/null)"
+        break
+      fi
+    done
+    echo '@@services'
+    pgrep -f '[o]pencode serve' >/dev/null 2>&1 && echo opencode
+    pgrep -f '[a]ntigravity(-hub)?-server' >/dev/null 2>&1 && echo 'antigravity server'
+    echo '@@t3port'
+    timeout 2 python3 - <<'PY'
+    \(t3PortPython)
+    PY
+    echo '@@sessions'
+    timeout 3 python3 - <<'PY'
+    \(sessionsPython)
+    PY
+    echo '@@end'
+    """
+
+    static func pythonStringLiteral(_ s: String) -> String {
+        let escaped = s
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'''", with: "\\'\\'\\'")
+        return "'''" + escaped + "'''"
+    }
+
+    public static func sections(_ text: String) -> [String: [String]] {
+        var out: [String: [String]] = [:]
+        var current: String?
+        for line in text.components(separatedBy: .newlines) {
+            if line.hasPrefix("@@") {
+                current = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                if let c = current, out[c] == nil { out[c] = [] }
+                continue
+            }
+            guard let c = current else { continue }
+            out[c, default: []].append(line)
+        }
+        return out
+    }
+
+    /// Parse the sectioned output. Missing / malformed sections leave fields nil.
+    public static func parse(_ text: String) -> RemoteHostStats {
+        let s = sections(text)
+        var stats = RemoteHostStats()
+        func lines(_ k: String) -> [String] {
+            (s[k] ?? []).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+
+        stats.cores = lines("nproc").first.flatMap { Int($0) }
+        stats.cpuModel = lines("cpu").first
+
+        for line in lines("free") where line.hasPrefix("Mem:") {
+            let cols = line.split(separator: " ").compactMap { Int($0) }
+            // total used free shared buff/cache available
+            if let total = cols.first {
+                stats.memTotalMB = total
+                if cols.count >= 6 {
+                    stats.memUsedMB = max(0, total - cols[5])
+                } else if cols.count >= 2 {
+                    stats.memUsedMB = cols[1]
+                }
+            }
+        }
+
+        stats.load1 = lines("load").first?.split(separator: " ").first.flatMap { Double($0) }
+
+        if let df = lines("df").first {
+            let cols = df.split(separator: " ").map(String.init)
+            // Filesystem 1G-blocks Used Available Use% Mounted
+            if cols.count >= 3 {
+                stats.diskTotalGB = Int(cols[1].replacingOccurrences(of: "G", with: ""))
+                stats.diskUsedGB = Int(cols[2].replacingOccurrences(of: "G", with: ""))
+            }
+        }
+
+        stats.uptime = lines("uptime").first.flatMap(compactUptime)
+
+        if let jf = lines("jellyfin").first(where: { $0.hasPrefix("{") }),
+           let data = jf.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let mem = (obj["MemUsage"] as? String).flatMap { parseDockerBytes($0.components(separatedBy: "/").first ?? "") }
+            let memPct = (obj["MemPerc"] as? String).flatMap(parsePercent)
+            let cpuPct = (obj["CPUPerc"] as? String).flatMap(parsePercent)
+            if let mem, let memPct, let cpuPct {
+                stats.jellyfin = JellyfinStats(memBytes: mem, memPercent: memPct, cpuPercent: cpuPct)
+            }
+        }
+
+        for line in lines("jellyfin_port") {
+            // "8096/tcp -> 0.0.0.0:8096"
+            guard line.hasPrefix("8096/") || stats.jellyfinPort == nil,
+                  let arrow = line.range(of: "->") else { continue }
+            let host = line[arrow.upperBound...].trimmingCharacters(in: .whitespaces)
+            if let p = host.split(separator: ":").last.flatMap({ Int($0) }) {
+                if line.contains("/tcp") { stats.jellyfinPort = p }
+                if line.hasPrefix("8096/") { break }
+            }
+        }
+
+        var gpu = IGPUStats()
+        var sawGpu = false
+        for line in lines("gpu") {
+            let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { continue }
+            switch parts[0] {
+            case "busy": gpu.busyPercent = Int(parts[1]); sawGpu = sawGpu || gpu.busyPercent != nil
+            case "vram_used": gpu.vramUsedBytes = UInt64(parts[1]); sawGpu = sawGpu || gpu.vramUsedBytes != nil
+            case "vram_total": gpu.vramTotalBytes = UInt64(parts[1]); sawGpu = sawGpu || gpu.vramTotalBytes != nil
+            default: break
+            }
+        }
+        if sawGpu { stats.gpu = gpu }
+
+        stats.services = lines("services")
+        stats.t3Port = lines("t3port").first.flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
+
+        if let json = lines("sessions").first(where: { $0.hasPrefix("[") }),
+           let data = json.data(using: .utf8),
+           let rows = try? JSONDecoder().decode([T3SessionRow].self, from: data) {
+            stats.sessionRows = rows
+        }
+        return stats
+    }
+
+    /// "up 5 days, 17 hours, 44 minutes" → "up 5d 17h"; "up 3 hours, 2 minutes" → "up 3h 2m".
+    public static func compactUptime(_ s: String) -> String? {
+        let lower = s.lowercased()
+        guard lower.hasPrefix("up") else { return nil }
+        var weeks = 0, days = 0, hours = 0, minutes = 0
+        let scanner = lower.dropFirst(2).split(separator: ",")
+        for chunk in scanner {
+            let p = chunk.trimmingCharacters(in: .whitespaces).split(separator: " ")
+            guard p.count == 2, let n = Int(p[0]) else { continue }
+            if p[1].hasPrefix("year") { days += n * 365 }
+            else if p[1].hasPrefix("week") { weeks += n }
+            else if p[1].hasPrefix("day") { days += n }
+            else if p[1].hasPrefix("hour") { hours += n }
+            else if p[1].hasPrefix("minute") { minutes += n }
+        }
+        days += weeks * 7
+        if days > 0 { return "up \(days)d \(hours)h" }
+        if hours > 0 { return "up \(hours)h \(minutes)m" }
+        return "up \(minutes)m"
+    }
+
+    /// "416.8MiB" → bytes. Accepts B, kB/KiB, MB/MiB, GB/GiB.
+    public static func parseDockerBytes(_ s: String) -> UInt64? {
+        let t = s.trimmingCharacters(in: .whitespaces)
+        guard let idx = t.firstIndex(where: { $0.isLetter }) else { return nil }
+        guard let value = Double(t[..<idx].trimmingCharacters(in: .whitespaces)) else { return nil }
+        let unit = t[idx...].lowercased()
+        let mult: Double
+        switch unit {
+        case "b": mult = 1
+        case "kb": mult = 1_000
+        case "kib": mult = 1_024
+        case "mb": mult = 1_000_000
+        case "mib": mult = 1_048_576
+        case "gb": mult = 1_000_000_000
+        case "gib": mult = 1_073_741_824
+        case "tb": mult = 1_000_000_000_000
+        case "tib": mult = 1_099_511_627_776
+        default: return nil
+        }
+        return UInt64(max(0, value * mult))
+    }
+
+    static func parsePercent(_ s: String) -> Double? {
+        Double(s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "%", with: ""))
+    }
+}
+
+// MARK: - T3 Code Sessions (read-only SQLite on statev2.sqlite)
+
+public enum T3SessionsQuery {
+    /// Runs that are still in flight, joined to their thread projection. Read-only.
+    public static let sql = """
+    SELECT r.run_id AS run_id,
+           r.thread_id AS thread_id,
+           r.status AS status,
+           r.provider AS provider,
+           r.provider_instance_id AS provider_instance_id,
+           r.requested_at AS requested_at,
+           CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.modelSelection') END AS model_selection,
+           CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.startedAt') END AS started_at,
+           t.title AS title,
+           t.runtime_mode AS runtime_mode,
+           CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.branch') END AS branch,
+           CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END AS worktree_path
+    FROM orchestration_v2_projection_runs r
+    LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
+    WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+      AND (t.deleted_at IS NULL)
+    ORDER BY r.requested_at DESC
+    LIMIT 50
+    """
+
+    public static let columns = [
+        "run_id", "thread_id", "status", "provider", "provider_instance_id", "requested_at",
+        "model_selection", "started_at", "title", "runtime_mode", "branch", "worktree_path",
+    ]
+}
+
+public struct T3SessionRow: Codable, Equatable, Sendable {
+    public var run_id: String?
+    public var thread_id: String?
+    public var status: String?
+    public var provider: String?
+    public var provider_instance_id: String?
+    public var requested_at: String?
+    /// JSON text of `$.modelSelection`: `{"model": "...", "options": [{"id": "effort", "value": "xhigh"}, ...]}`
+    /// (older payloads use an options object).
+    public var model_selection: String?
+    public var started_at: String?
+    public var title: String?
+    public var runtime_mode: String?
+    public var branch: String?
+    public var worktree_path: String?
+
+    public init(
+        run_id: String? = nil,
+        thread_id: String? = nil,
+        status: String? = nil,
+        provider: String? = nil,
+        provider_instance_id: String? = nil,
+        requested_at: String? = nil,
+        model_selection: String? = nil,
+        started_at: String? = nil,
+        title: String? = nil,
+        runtime_mode: String? = nil,
+        branch: String? = nil,
+        worktree_path: String? = nil
+    ) {
+        self.run_id = run_id
+        self.thread_id = thread_id
+        self.status = status
+        self.provider = provider
+        self.provider_instance_id = provider_instance_id
+        self.requested_at = requested_at
+        self.model_selection = model_selection
+        self.started_at = started_at
+        self.title = title
+        self.runtime_mode = runtime_mode
+        self.branch = branch
+        self.worktree_path = worktree_path
+    }
+
+    /// Build from a column-name → text dictionary (local SQLite reader).
+    public init(columns: [String: String]) {
+        self.init(
+            run_id: columns["run_id"],
+            thread_id: columns["thread_id"],
+            status: columns["status"],
+            provider: columns["provider"],
+            provider_instance_id: columns["provider_instance_id"],
+            requested_at: columns["requested_at"],
+            model_selection: columns["model_selection"],
+            started_at: columns["started_at"],
+            title: columns["title"],
+            runtime_mode: columns["runtime_mode"],
+            branch: columns["branch"],
+            worktree_path: columns["worktree_path"]
+        )
+    }
+}
+
+public struct T3Session: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let status: String
+    public let model: String?
+    public let effort: String?
+    public let fastMode: Bool
+    public let runtimeMode: String?
+    public let branch: String?
+    public let provider: String?
+    public let startedAt: Date?
+
+    public init(
+        id: String,
+        title: String,
+        status: String,
+        model: String?,
+        effort: String?,
+        fastMode: Bool,
+        runtimeMode: String?,
+        branch: String?,
+        provider: String?,
+        startedAt: Date?
+    ) {
+        self.id = id
+        self.title = title
+        self.status = status
+        self.model = model
+        self.effort = effort
+        self.fastMode = fastMode
+        self.runtimeMode = runtimeMode
+        self.branch = branch
+        self.provider = provider
+        self.startedAt = startedAt
+    }
+
+    public var isRunning: Bool { status == "running" }
+
+    /// Non-model spec parts: effort, "fast", runtime mode, branch.
+    public var specTail: [String] {
+        var parts: [String] = []
+        if let effort, !effort.isEmpty { parts.append(effort) }
+        if fastMode { parts.append("fast") }
+        if let runtimeMode, !runtimeMode.isEmpty { parts.append(runtimeMode) }
+        if let branch, !branch.isEmpty { parts.append(branch) }
+        return parts
+    }
+
+    public func elapsed(now: Date) -> String? {
+        guard let startedAt else { return nil }
+        return T3SessionMapper.elapsed(from: startedAt, now: now)
+    }
+}
+
+public enum T3SessionMapper {
+    public static func map(_ rows: [T3SessionRow]) -> [T3Session] {
+        var seen = Set<String>()
+        var out: [T3Session] = []
+        // Per thread keep the most active run (running beats a queued follow-up), then the newest.
+        let sorted = rows.sorted { a, b in
+            let ra = statusRank(a.status), rb = statusRank(b.status)
+            if ra != rb { return ra < rb }
+            let da = startDate(a) ?? .distantPast
+            let db = startDate(b) ?? .distantPast
+            return da > db
+        }
+        for row in sorted {
+            let key = row.thread_id ?? row.run_id ?? UUID().uuidString
+            guard !seen.contains(key) else { continue }
+            seen.insert(key)
+            let sel = modelSelection(row.model_selection)
+            let title = (row.title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? "Untitled thread"
+            out.append(T3Session(
+                id: key,
+                title: title,
+                status: row.status ?? "running",
+                model: sel.model.map(modelDisplayName),
+                effort: sel.effort,
+                fastMode: sel.fast,
+                runtimeMode: row.runtime_mode,
+                branch: row.branch,
+                provider: row.provider_instance_id ?? row.provider,
+                startedAt: startDate(row)
+            ))
+        }
+        // Display order: newest first.
+        return out.sorted { ($0.startedAt ?? .distantPast) > ($1.startedAt ?? .distantPast) }
+    }
+
+    static func statusRank(_ status: String?) -> Int {
+        switch status {
+        case "running": return 0
+        case "waiting": return 1
+        case "starting": return 2
+        case "preparing": return 3
+        case "queued": return 4
+        default: return 5
+        }
+    }
+
+    static func startDate(_ row: T3SessionRow) -> Date? {
+        if let s = row.started_at, let d = AntigravityUsageParser.parseISO(s) { return d }
+        if let s = row.requested_at, let d = AntigravityUsageParser.parseISO(s) { return d }
+        return nil
+    }
+
+    /// Model id, effort and fast mode out of `$.modelSelection` (options as `[{id, value}]` or `{key: value}`).
+    public static func modelSelection(_ json: String?) -> (model: String?, effort: String?, fast: Bool) {
+        guard let json, let data = json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return (nil, nil, false)
+        }
+        let model = obj["model"] as? String
+        var options: [String: Any] = [:]
+        if let arr = obj["options"] as? [[String: Any]] {
+            for item in arr {
+                if let id = item["id"] as? String { options[id] = item["value"] }
+            }
+        } else if let dict = obj["options"] as? [String: Any] {
+            options = dict
+        }
+        let effort = (options["effort"] as? String) ?? (options["reasoningEffort"] as? String)
+        let fast = (options["fastMode"] as? Bool) ?? ((options["fastMode"] as? NSNumber)?.boolValue ?? false)
+        return (model, effort, fast)
+    }
+
+    /// "claude-opus-5-5" → "Opus 5.5"; "claude-sonnet-4-5-20250929" → "Sonnet 4.5"; others unchanged.
+    public static func modelDisplayName(_ raw: String) -> String {
+        var id = raw.trimmingCharacters(in: .whitespaces)
+        if let slash = id.lastIndex(of: "/") { id = String(id[id.index(after: slash)...]) }
+        if let bracket = id.firstIndex(of: "[") { id = String(id[..<bracket]) }
+        guard id.lowercased().hasPrefix("claude-") else { return raw }
+        var tokens = id.dropFirst("claude-".count).split(separator: "-").map(String.init)
+        if let last = tokens.last, last.count == 8, Int(last) != nil { tokens.removeLast() }
+        guard let family = tokens.first, family.allSatisfy({ $0.isLetter }) else { return raw }
+        let nums = tokens.dropFirst().prefix { Int($0) != nil }
+        let rest = tokens.dropFirst(1 + nums.count)
+        var name = family.prefix(1).uppercased() + family.dropFirst()
+        if !nums.isEmpty { name += " " + nums.joined(separator: ".") }
+        if !rest.isEmpty { name += " " + rest.joined(separator: " ") }
+        return name
+    }
+
+    /// "17m", "2h 19m", "3d 4h", "<1m".
+    public static func elapsed(from start: Date, now: Date) -> String {
+        let mins = Int(max(0, now.timeIntervalSince(start)) / 60)
+        let days = mins / 1440
+        let hours = (mins % 1440) / 60
+        let minutes = mins % 60
+        if days >= 1 { return "\(days)d \(hours)h" }
+        if hours >= 1 { return "\(hours)h \(minutes)m" }
+        if minutes >= 1 { return "\(minutes)m" }
+        return "<1m"
+    }
+
+    /// Compact one-liner: "3 running · Fix A: prefix cache", "0 running · also up: opencode".
+    public static func compactLine(_ sessions: [T3Session], services: [String] = []) -> String {
+        let running = sessions.count
+        var line = "\(running) running"
+        if let first = sessions.first {
+            line += " · \(first.title)"
+        } else if !services.isEmpty {
+            line += " · also up: \(services.joined(separator: ", "))"
+        }
+        return line
+    }
+}
