@@ -1,13 +1,14 @@
 import Foundation
 import MLXMonitorCore
 import Observation
-import SQLite3
 
 /// Last good value of one data source, with when it was fetched and why the latest attempt failed (if it did).
 struct Cached<T: Equatable>: Equatable {
     var value: T?
     var updatedAt: Date?
     var lastAttemptAt: Date?
+    /// When the last attempt returned (failure backoff counts from here).
+    var lastFinishedAt: Date?
     var lastError: String?
     var inFlight: Bool = false
 
@@ -75,7 +76,6 @@ final class HostDataModel {
     static let sessionsInterval: TimeInterval = 3
     static let remotePollChoices: [TimeInterval] = [2, 5, 10, 15, 30, 60, 120]
     static let defaultRemotePollInterval: TimeInterval = 5
-    static let remoteRetryAfterFailure: TimeInterval = 10
     static let limitsInterval: TimeInterval = 300
     static let retryAfterFailure: TimeInterval = 60
     static let reachabilityInterval: TimeInterval = 60
@@ -85,6 +85,8 @@ final class HostDataModel {
         didSet {
             guard oldValue != remotePollInterval else { return }
             UserDefaults.standard.set(remotePollInterval, forKey: Self.remotePollKey)
+            // The traces are one point per poll: a new interval changes their time scale, so start them again.
+            for alias in remoteHistory.keys { remoteHistory[alias]?.resetTraces() }
             if isOpen { tick() }
         }
     }
@@ -105,6 +107,8 @@ final class HostDataModel {
     private(set) var remoteStats: [String: Cached<RemoteHostStats>] = [:]
     /// CPU, load, iGPU and Jellyfin traces per remote host, built from consecutive stats polls.
     private(set) var remoteHistory: [String: RemoteHostHistory] = [:]
+    /// When each remote host's sessions list was last fetched fresh (a failed sessions query keeps the old list).
+    private(set) var remoteSessionsUpdatedAt: [String: Date] = [:]
 
     @ObservationIgnored private var isOpen = false
     @ObservationIgnored private var loopTask: Task<Void, Never>?
@@ -151,6 +155,11 @@ final class HostDataModel {
         remoteHosts.first { $0.alias == alias }
     }
 
+    /// The host's last stats are not current: it is unreachable, or its latest poll failed.
+    func remoteIsStale(_ alias: String) -> Bool {
+        remoteState(alias)?.reachable == false || remoteStats[alias]?.lastError != nil
+    }
+
     // MARK: - Lifecycle
 
     func setPopoverOpen(_ open: Bool) {
@@ -195,14 +204,17 @@ final class HostDataModel {
         }
     }
 
-    /// Remote stats run on a fixed cadence measured from each poll's start (a probe takes ~1–2 s, so timing
-    /// from its end would stretch a 5 s gap to ~7 s); one probe at a time, so at 2 s a slow probe just delays
-    /// the next. After a failure, at least 10 s between retries. The tick runs every 0.25 s.
+    /// See `RemotePollSchedule` (cadence from each poll's start; failure backoff from its end). The tick runs
+    /// every 0.25 s.
     private func remoteStatsDue(_ c: Cached<RemoteHostStats>, now: Date) -> Bool {
-        guard !c.inFlight else { return false }
-        guard let last = c.lastAttemptAt else { return true }
-        let every = c.lastError == nil ? remotePollInterval : max(Self.remoteRetryAfterFailure, remotePollInterval)
-        return now.timeIntervalSince(last) >= every - 0.05
+        RemotePollSchedule.isDue(
+            inFlight: c.inFlight,
+            lastAttemptAt: c.lastAttemptAt,
+            lastFinishedAt: c.lastFinishedAt,
+            failed: c.lastError != nil,
+            interval: remotePollInterval,
+            now: now
+        )
     }
 
     /// Every 5 min (retry after 60 s on failure), and soon after any shown limit's reset time passes
@@ -315,8 +327,11 @@ final class HostDataModel {
             guard let self else { return }
             var c = self.remoteStats[alias] ?? Cached()
             c.inFlight = false
+            c.lastFinishedAt = Date()
             switch result {
-            case .success(let stats):
+            case .success(let fresh):
+                if fresh.sessionRows != nil { self.remoteSessionsUpdatedAt[alias] = Date() }
+                let stats = fresh.keepingSessions(of: c.value)
                 c.value = stats
                 c.updatedAt = Date()
                 c.lastError = nil
@@ -324,7 +339,7 @@ final class HostDataModel {
                     stats, at: Date(), maxGap: RemoteHostHistory.maxGap(forPollInterval: self.remotePollInterval)
                 )
                 self.markReachable(alias, true)
-                if let spec = HostSpec.remote(stats) {
+                if let spec = HostSpec.remote(stats), spec != self.remoteState(alias)?.spec {
                     self.updateRemote(alias) { $0.spec = spec }
                     UserDefaults.standard.set(spec, forKey: Self.hostSpecKeyPrefix + alias)
                 }
@@ -347,6 +362,7 @@ final class HostDataModel {
             guard let self else { return }
             var c = self.remoteClaude[alias] ?? Cached()
             c.inFlight = false
+            c.lastFinishedAt = Date()
             switch result {
             case .success(let limits):
                 c.value = limits
@@ -424,6 +440,31 @@ enum HostFetchers {
         "-o", "LogLevel=ERROR",
     ]
 
+    /// Private (0700) directory for the ssh control sockets; nil if it cannot be made.
+    private static let sshControlDirectory: String? = {
+        let dir = "\(NSHomeDirectory())/Library/Caches/MLXMonitor/ssh"
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
+        } catch {
+            return nil
+        }
+        return dir
+    }()
+
+    /// One reused ssh connection per host: without it a 2 s poll logs in anew (handshake, PAM, a login
+    /// session) every time. The first call starts a background master that lingers 60 s after the last use
+    /// (the keepalives end it sooner if the link dies). Its stdin/stdout go to /dev/null and stderr is
+    /// CommandRunner's /dev/null, so no pipe stays open. Skipped if the socket path would not fit.
+    static func sshMuxOptions(alias: String) -> [String] {
+        guard SSHConfig.isSafeAlias(alias), let dir = sshControlDirectory else { return [] }
+        let path = "\(dir)/\(alias)"
+        // sun_path holds 104 bytes; ssh binds a temporary name with a 17-character suffix first.
+        guard path.utf8.count + 17 < 104 else { return [] }
+        return ["-o", "ControlMaster=auto", "-o", "ControlPath=\(path)", "-o", "ControlPersist=60"]
+    }
+
     /// `claude -p /usage` costs zero tokens: it is a local command.
     static func localClaudeUsage() async -> Result<[UsageLimit], FetchError> {
         guard let bin = await ToolLocator.shared.locate("claude") else { return .failure(.notInstalled("claude")) }
@@ -469,7 +510,7 @@ enum HostFetchers {
         let remote = "bash -lc \"cd /tmp && claude -p /usage --no-session-persistence --output-format json < /dev/null\""
         let out = await CommandRunner.run(
             "/usr/bin/ssh",
-            ["-n"] + sshBaseOptions + [alias, remote],
+            ["-n"] + sshBaseOptions + sshMuxOptions(alias: alias) + [alias, remote],
             currentDirectory: neutralDirectory,
             timeout: 15
         )
@@ -487,7 +528,7 @@ enum HostFetchers {
         guard SSHConfig.isSafeAlias(alias) else { return .failure(.unreachable) }
         let out = await CommandRunner.run(
             "/usr/bin/ssh",
-            sshBaseOptions + [alias, "bash -s"],
+            sshBaseOptions + sshMuxOptions(alias: alias) + [alias, "bash -s"],
             currentDirectory: neutralDirectory,
             stdin: Data(RemoteProbe.script.utf8),
             timeout: 15
@@ -528,56 +569,9 @@ enum HostFetchers {
         "\(NSHomeDirectory())/.t3-voice/userdata/statev2.sqlite"
     }
 
-    /// In-flight T3 runs from `statev2.sqlite`, opened `mode=ro` (never written), plus threads whose run has
-    /// ended while subagents they started still work. Nil on any error in the main query (missing file,
-    /// SQLITE_BUSY, schema change) so the caller keeps its last good list; the subagent query is best effort
-    /// (older T3 versions have no subagents table).
+    /// In-flight T3 runs plus threads waiting on subagents (see `T3SessionsReader`, read-only). Nil on any
+    /// failure, so the caller keeps its last good list.
     nonisolated static func readLocalSessionRows() -> [T3SessionRow]? {
-        let path = localStateDBPath
-        guard FileManager.default.fileExists(atPath: path) else { return nil }
-        var comps = URLComponents()
-        comps.scheme = "file"
-        comps.path = path
-        comps.queryItems = [URLQueryItem(name: "mode", value: "ro")]
-        guard let uri = comps.string else { return nil }
-
-        var db: OpaquePointer?
-        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX
-        guard sqlite3_open_v2(uri, &db, flags, nil) == SQLITE_OK, let db else {
-            sqlite3_close(db)
-            return nil
-        }
-        defer { sqlite3_close(db) }
-        sqlite3_busy_timeout(db, 300)
-
-        guard let rows = sessionRows(db, T3SessionsQuery.sql) else { return nil }
-        return rows + (sessionRows(db, T3SessionsQuery.subagentSQL) ?? [])
-    }
-
-    private nonisolated static func sessionRows(_ db: OpaquePointer, _ sql: String) -> [T3SessionRow]? {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            return nil
-        }
-        defer { sqlite3_finalize(stmt) }
-
-        var rows: [T3SessionRow] = []
-        while true {
-            let rc = sqlite3_step(stmt)
-            if rc == SQLITE_ROW {
-                var cols: [String: String] = [:]
-                for i in 0..<sqlite3_column_count(stmt) {
-                    guard let namePtr = sqlite3_column_name(stmt, i) else { continue }
-                    if let text = sqlite3_column_text(stmt, i) {
-                        cols[String(cString: namePtr)] = String(cString: text)
-                    }
-                }
-                rows.append(T3SessionRow(columns: cols))
-            } else if rc == SQLITE_DONE {
-                return rows
-            } else {
-                return nil
-            }
-        }
+        T3SessionsReader.read(path: localStateDBPath)
     }
 }
