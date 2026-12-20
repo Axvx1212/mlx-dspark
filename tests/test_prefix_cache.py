@@ -651,3 +651,107 @@ def test_short_prompt_does_not_evict_long_slots():
     _feed(c, 19)
     pc3.checkpoint(c, None, 19, short)
     assert [len(s.tokens) for s in pc3._slots] == [399]
+
+
+def test_checkpoint_slot_spills_to_ssd_and_restores_boundary_and_rung(tmp_path):
+    """Inactive hybrid checkpoint slots spill to l2_dir when RAM exceeds max_ram_bytes,
+    freeing RAM while keeping boundary + rung restores exact (including QuantizedKVCache
+    nested-tuple states and recurrent array states)."""
+    import mlx.core as mx
+
+    class _FakeQKV:
+        def __init__(self):
+            self.offset = 0
+            self.q = mx.zeros((1, 1, 1, 4), dtype=mx.uint32)
+            self.s = mx.zeros((1, 1, 1, 1), dtype=mx.float16)
+            self.b = mx.zeros((1, 1, 1, 1), dtype=mx.float16)
+
+        def is_trimmable(self):
+            return True
+
+        def trim(self, n):
+            self.offset = max(0, self.offset - n)
+
+        @property
+        def state(self):
+            return ((self.q, self.s, self.b), (self.q, self.s, self.b))
+
+        @state.setter
+        def state(self, v):
+            (self.q, self.s, self.b), _ = v
+
+        @property
+        def meta_state(self):
+            return [self.offset]
+
+        @meta_state.setter
+        def meta_state(self, m):
+            self.offset = int(m[0])
+
+    class _FakeRecurrent:
+        def __init__(self):
+            self.arr = mx.zeros((2, 4), dtype=mx.float32)
+
+        def is_trimmable(self):
+            return False
+
+        @property
+        def state(self):
+            return [self.arr, None]
+
+        @state.setter
+        def state(self, v):
+            self.arr = v[0]
+
+    def _mk_real_hybrid():
+        return [_FakeQKV(), _FakeRecurrent()]
+
+    def _feed_real(cache, n, val):
+        cache[0].offset += n
+        cache[0].q = mx.full((1, 1, 1, 4), val, dtype=mx.uint32)
+        cache[1].arr = mx.full((2, 4), float(val), dtype=mx.float32)
+        mx.eval(cache[0].q, cache[1].arr)
+
+    l2 = str(tmp_path / "spill")
+    # Tiny 1-byte RAM cap forces every inactive slot (index >= 1) to spill while slot 0 stays hot.
+    pc = PrefixCache(_mk_real_hybrid, None, min_reuse=4, checkpoint=True, slots=3,
+                     l2_dir=l2, max_ram_bytes=1, min_slot_tokens=0)
+
+    p1 = list(range(100, 140))
+    c1, _, _ = pc.acquire(p1)
+    _feed_real(c1, 16, 11)
+    pc.rung(c1, 16)
+    _feed_real(c1, 20, 22)                  # total 36
+    pc.checkpoint(c1, None, 36, p1)
+    assert pc._slots[0].spilled is False    # active slot stays hot in RAM
+
+    p2 = list(range(200, 240))
+    c2, _, _ = pc.acquire(p2)
+    _feed_real(c2, 36, 33)
+    pc.checkpoint(c2, None, 36, p2)
+    assert pc._slots[0].spilled is False    # p2 hot in RAM
+    assert pc._slots[1].spilled is True     # p1 spilled to SSD
+    assert pc._slots[1].snapshot is None and pc._slots[1].rungs == {}
+    assert pc._slots[1].rung_positions == [16]
+
+    # Exact boundary hit reloads p1 from SSD and spills p2 instead.
+    restored, _, reuse = pc.acquire(p1 + [999])
+    assert reuse == 36
+    assert pc._slots[0].tokens == p1[:36] and pc._slots[0].spilled is False
+    assert pc._slots[1].tokens == p2[:36] and pc._slots[1].spilled is True
+    assert restored[0].offset == 36
+    assert mx.array_equal(restored[0].q, c1[0].q).item()
+    assert mx.array_equal(restored[1].arr, c1[1].arr).item()
+
+    # Partial rung hit on a spilled slot also reloads cleanly.
+    c3, _, _ = pc.acquire(list(range(300, 340)))
+    _feed_real(c3, 36, 44)
+    pc.checkpoint(c3, None, 36, list(range(300, 340)))
+    assert pc._slots[1].tokens == p1[:36] and pc._slots[1].spilled is True
+    restored_r, _, reuse_r = pc.acquire(p1[:20] + [888] * 10)
+    assert reuse_r == 16
+    assert restored_r[0].offset == 16
+    assert float(restored_r[1].arr[0, 0].item()) == 11.0
+
+    pc.reset()
+    assert list((tmp_path / "spill").glob("*.safetensors")) == []

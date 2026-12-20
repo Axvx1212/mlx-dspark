@@ -225,6 +225,30 @@ def _restore(make_cache, make_ctx, snapshot):
     return cache, ctx
 
 
+def _pack_tree(v, prefix: str, arrs: dict[str, mx.array]):
+    """Encode nested lists/tuples/mx.arrays/scalars into a JSON descriptor + flat array dict."""
+    if isinstance(v, mx.array):
+        key = prefix
+        arrs[key] = v
+        return {"__a__": key}
+    if isinstance(v, tuple):
+        return {"__t__": [_pack_tree(x, f"{prefix}.{i}", arrs) for i, x in enumerate(v)]}
+    if isinstance(v, list):
+        return {"__l__": [_pack_tree(x, f"{prefix}.{i}", arrs) for i, x in enumerate(v)]}
+    return v
+
+
+def _unpack_tree(desc, arrs: dict[str, mx.array]):
+    if isinstance(desc, dict):
+        if "__a__" in desc:
+            return arrs[desc["__a__"]]
+        if "__t__" in desc:
+            return tuple(_unpack_tree(x, arrs) for x in desc["__t__"])
+        if "__l__" in desc:
+            return [_unpack_tree(x, arrs) for x in desc["__l__"]]
+    return desc
+
+
 def _snapshot_ram_bytes(snapshot) -> int:
     snap, snap_ctx = snapshot
     total = sum(_tree_bytes(state) for state, _ in snap)
@@ -242,7 +266,8 @@ class _Slot:
     positions where the non-trimmable layer states were captured, enabling partial reuse
     below the boundary (trimmable layers come from ``snapshot`` trimmed back)."""
 
-    __slots__ = ("cache", "ctx", "nontrim", "rungs", "sid", "snapshot", "spilled", "tokens")
+    __slots__ = ("cache", "ctx", "is_checkpoint", "nontrim", "rung_positions", "rungs",
+                 "sid", "snapshot", "spilled", "tokens")
 
     def __init__(self, tokens, cache, ctx, sid: int, snapshot=None, rungs=None,
                  nontrim=None):
@@ -251,8 +276,10 @@ class _Slot:
         self.ctx = ctx
         self.spilled = False
         self.sid = sid                # unique id -> distinct spill filenames
-        self.snapshot = snapshot      # not None => checkpoint slot
+        self.snapshot = snapshot      # None when trim slot OR while spilled to disk
+        self.is_checkpoint: bool = snapshot is not None
         self.rungs: dict = rungs or {}   # pos -> [(layer_idx, state, meta_state)]
+        self.rung_positions: list[int] = sorted(self.rungs)
         self.nontrim: list[int] = nontrim or []   # layer idxs non-trimmable at snapshot time
 
 
@@ -302,12 +329,12 @@ class PrefixCache:
             lcp = _lcp(slot.tokens, prompt_ids)
             best_lcp = max(best_lcp, lcp)
             rung = None
-            if slot.snapshot is not None:
+            if slot.is_checkpoint:
                 if lcp >= len(slot.tokens) and len(prompt_ids) > len(slot.tokens):
                     reuse = len(slot.tokens)     # the boundary itself
                 else:
                     # partial: deepest rung under the divergence point
-                    rung = max((r for r in slot.rungs
+                    rung = max((r for r in slot.rung_positions
                                 if self.min_reuse <= r <= lcp and r < len(prompt_ids)),
                                default=0) or None
                     reuse = rung or 0
@@ -320,7 +347,13 @@ class PrefixCache:
             # a future request from the same fan-out will diverge here too — worth a rung
             self._anchor = best_lcp
         if best is not None and best_len >= self.min_reuse:
-            if best.snapshot is not None:
+            if best.is_checkpoint:
+                if best.spilled:
+                    if not self._load_checkpoint_spill(best):
+                        self._slots.remove(best)
+                        self._evict(best)
+                        return (self.make_cache(),
+                                (self.make_ctx() if self.make_ctx else None), 0)
                 if best_rung is None:
                     cache, ctx = _restore(self.make_cache, self.make_ctx, best.snapshot)
                 else:
@@ -343,6 +376,7 @@ class PrefixCache:
                             self._pending_rungs.setdefault(r, cap)
                 self._slots.remove(best)
                 self._slots.insert(0, best)          # LRU touch
+                self._maybe_spill()
                 self.hits += 1
                 self.reused_tokens += best_len
                 return cache, ctx, best_len
@@ -390,18 +424,23 @@ class PrefixCache:
         tokens = list(prompt_ids[:n_prompt])
         rungs = {r: cap for r, cap in pending.items() if self.min_reuse <= r < n_prompt}
         for slot in self._slots:                 # already have this exact boundary
-            if slot.snapshot is not None and slot.tokens == tokens:
-                slot.rungs.update(rungs)
-                self._cap_rungs(slot)
+            if slot.is_checkpoint and slot.tokens == tokens:
+                if not slot.spilled:
+                    slot.rungs.update(rungs)
+                    self._cap_rungs(slot)
                 return
         if self._short_prompt_would_evict_long(n_prompt):
             return
         nontrim = [i for i, c in enumerate(cache) if not _layer_trimmable(c)]
         for old in [s for s in self._slots
-                    if s.snapshot is not None and len(s.tokens) < n_prompt
+                    if s.is_checkpoint and len(s.tokens) < n_prompt
                     and tokens[:len(s.tokens)] == s.tokens]:
             # this prompt extends `old`'s boundary: keep its ladder, demote its boundary to
             # a rung (its non-trimmable states are already in its snapshot), free the rest
+            if old.spilled and not self._load_checkpoint_spill(old):
+                self._slots.remove(old)
+                self._evict(old)
+                continue
             for r, cap in old.rungs.items():
                 rungs.setdefault(r, cap)
             b = len(old.tokens)
@@ -409,6 +448,7 @@ class PrefixCache:
                 snap, _ = old.snapshot
                 rungs[b] = [(i, snap[i][0], snap[i][1]) for i in old.nontrim]
             self._slots.remove(old)
+            self._evict(old)
         slot = _Slot(tokens, None, None, self._next_sid, snapshot=_snapshot(cache, ctx),
                      rungs=rungs, nontrim=nontrim)
         self._next_sid += 1
@@ -416,6 +456,7 @@ class PrefixCache:
         self._cap_rungs(slot)
         while len(self._slots) > self.max_slots:
             self._evict(self._slots.pop())
+        self._maybe_spill()
 
     def store(self, cache, ctx, prompt_ids: list[int], token_ids: list[int]) -> None:
         # the cache holds KV for the prompt + every generated token EXCEPT the last (that one is
@@ -501,8 +542,11 @@ class PrefixCache:
             action = "emptied"
         else:
             for s in self._slots:
+                if s.spilled:
+                    continue
                 keep = sorted(s.rungs)[:self.warn_keep_rungs]
                 s.rungs = {r: s.rungs[r] for r in keep}
+                s.rung_positions = sorted(s.rungs)
             self._pending_rungs = {}
             self._anchor = 0
             action = (f"rungs dropped (deepest {self.warn_keep_rungs} kept), slots kept"
@@ -518,8 +562,8 @@ class PrefixCache:
                 "mode": "checkpoint" if self.checkpoint_mode else "trim",
                 "cached_tokens": len(newest.tokens) if newest else 0,
                 "slots": [{"tokens": len(s.tokens), "spilled": s.spilled,
-                           "kind": "checkpoint" if s.snapshot is not None else "trim",
-                           **({"rungs": sorted(s.rungs)} if s.rungs else {})}
+                           "kind": "checkpoint" if s.is_checkpoint else "trim",
+                           **({"rungs": list(s.rung_positions)} if s.rung_positions else {})}
                           for s in self._slots],
                 "hits": self.hits, "partial_hits": self.partial_hits,
                 "reused_tokens": self.reused_tokens,
@@ -563,6 +607,7 @@ class PrefixCache:
             pos = sorted(slot.rungs)
             gaps = [(pos[i] - (pos[i - 1] if i else 0), pos[i]) for i in range(len(pos))]
             slot.rungs.pop(min(gaps)[1])
+        slot.rung_positions = sorted(slot.rungs)
 
     def _materialize(self, slot: _Slot):
         if slot.cache is not None:
@@ -574,37 +619,112 @@ class PrefixCache:
     def _evict(self, slot: _Slot) -> None:
         if not self.l2_dir:
             return
-        for p in self._spill_paths(slot.sid):
+        for p in (*self._spill_paths(slot.sid), self._checkpoint_spill_path(slot.sid)):
             with contextlib.suppress(OSError):
                 os.remove(p)
 
     def _maybe_spill(self) -> None:
         if self.max_ram_bytes <= 0 or not self.l2_dir:
             return
-        # spill least-recent in-RAM slots until the total fits the budget (never the newest —
-        # it's the one most likely reused next turn, unless it alone exceeds the budget).
-        # Checkpoint slots count toward the budget but are not spillable yet (their state
-        # isn't in live cache objects, which is what save_prompt_cache wants) — so they are
-        # the floor the trim slots get spilled around. Worth doing later: an SSD-persisted
-        # checkpoint would survive restarts, which for a fixed ~20k agent system prompt is
-        # the single most reusable thing this cache ever holds.
+        # Spill least-recent in-RAM slots until the total fits the budget. Keep the newest
+        # slot (index 0) hot in RAM when there are multiple slots so multi-turn follow-ups
+        # stay zero-copy in RAM while inactive threads spill to SSD.
         def total() -> int:
             return sum((_snapshot_ram_bytes(s.snapshot) + _rung_ram_bytes(s.rungs))
                        if s.snapshot is not None else _cache_ram_bytes(s.cache)
                        for s in self._slots if s.cache is not None or s.snapshot is not None)
 
-        for slot in reversed(self._slots):
+        spilled_any = False
+        for idx in range(len(self._slots) - 1, -1, -1):
             if total() <= self.max_ram_bytes:
-                return
-            if slot.snapshot is None and slot.cache is not None:
+                break
+            slot = self._slots[idx]
+            if idx == 0:
+                break
+            if slot.is_checkpoint and slot.snapshot is not None:
+                self._save_checkpoint_spill(slot)
+                spilled_any = True
+            elif not slot.is_checkpoint and slot.cache is not None:
                 self._save_spill(slot)
                 slot.cache = slot.ctx = None
                 slot.spilled = True
+                spilled_any = True
+        if spilled_any:
+            with contextlib.suppress(Exception):
+                mx.clear_cache()
 
     # -- L2 SSD spill --
     def _spill_paths(self, sid: int) -> tuple[str, str]:
         return (os.path.join(self.l2_dir, f"target_cache_{sid}.safetensors"),
                 os.path.join(self.l2_dir, f"ctx_cache_{sid}.safetensors"))
+
+    def _checkpoint_spill_path(self, sid: int) -> str:
+        return os.path.join(self.l2_dir, f"checkpoint_cache_{sid}.safetensors")
+
+    def _save_checkpoint_spill(self, slot: _Slot) -> None:
+        path = self._checkpoint_spill_path(slot.sid)
+        arrs: dict[str, mx.array] = {}
+        snap, snap_ctx = slot.snapshot
+        snap_desc = [
+            [_pack_tree(state, f"s.{i}", arrs), meta]
+            for i, (state, meta) in enumerate(snap)
+        ]
+        ctx_desc = None
+        if snap_ctx is not None:
+            ctx_desc = [
+                [_pack_tree(k, f"c.{i}.k", arrs), _pack_tree(v, f"c.{i}.v", arrs)]
+                for i, (k, v) in enumerate(snap_ctx)
+            ]
+        rungs_desc = {}
+        for pos, cap in slot.rungs.items():
+            rungs_desc[str(pos)] = [
+                [layer_idx, _pack_tree(state, f"r.{pos}.{layer_idx}", arrs), meta]
+                for layer_idx, state, meta in cap
+            ]
+        manifest = {
+            "snap": snap_desc,
+            "ctx": ctx_desc,
+            "rungs": rungs_desc,
+            "nontrim": slot.nontrim,
+        }
+        # safetensors requires at least one tensor; all real checkpoints have tensors,
+        # but keep a 1-byte sentinel fallback for degenerate unit-test caches.
+        if not arrs:
+            arrs["__empty__"] = mx.zeros((1,), dtype=mx.uint8)
+        mx.save_safetensors(path, arrs, metadata={"manifest": json.dumps(manifest)})
+        slot.rung_positions = sorted(slot.rungs)
+        slot.snapshot = None
+        slot.rungs = {}
+        slot.spilled = True
+
+    def _load_checkpoint_spill(self, slot: _Slot) -> bool:
+        path = self._checkpoint_spill_path(slot.sid)
+        if not os.path.exists(path):
+            return False
+        arrs, meta = mx.load(path, return_metadata=True)
+        manifest = json.loads((meta or {}).get("manifest", "{}"))
+        snap = [
+            (_unpack_tree(state_desc, arrs), layer_meta)
+            for state_desc, layer_meta in manifest.get("snap", [])
+        ]
+        ctx_desc = manifest.get("ctx")
+        snap_ctx = (
+            None if ctx_desc is None else [
+                (_unpack_tree(k_desc, arrs), _unpack_tree(v_desc, arrs))
+                for k_desc, v_desc in ctx_desc
+            ]
+        )
+        rungs = {}
+        for pos_s, cap_desc in manifest.get("rungs", {}).items():
+            rungs[int(pos_s)] = [
+                (int(layer_idx), _unpack_tree(state_desc, arrs), layer_meta)
+                for layer_idx, state_desc, layer_meta in cap_desc
+            ]
+        slot.snapshot = (snap, snap_ctx)
+        slot.rungs = rungs
+        slot.rung_positions = sorted(rungs)
+        slot.spilled = False
+        return True
 
     def _save_spill(self, slot: _Slot) -> None:
         from mlx_lm.models.cache import save_prompt_cache
