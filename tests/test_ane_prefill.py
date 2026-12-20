@@ -186,6 +186,150 @@ class TestANEPrefill(unittest.TestCase):
         self.assertEqual(len(eng._next_mod), 0)
         self.assertIsNone(layer_ref())
 
+    def test_critical_shed_mid_prefill_keeps_ane_suspended_with_the_real_bridge(self):
+        """The review's repro on the real bridge: a CRITICAL shed between two chunks of one
+        prefill frees the handles, and the rest of that prefill must not reload them."""
+        from types import SimpleNamespace
+
+        from mlx_dspark import generate as gen
+        from mlx_dspark.server import Engine
+
+        eng = self._require_ane()
+        eng.release_models()
+
+        class _Toy(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.l1 = _qlinear(4096, 4096, bits=4, dtype=mx.bfloat16)
+                self.l2 = _qlinear(4096, 4096, bits=4, dtype=mx.bfloat16)
+
+        toy = _Toy()
+        eng.prepare_for_model(toy)
+        saved = gen.ANE_PREFILL
+        gen.ANE_PREFILL = eng
+        x = (mx.random.normal((1, 1024, 4096)) * 0.1).astype(mx.bfloat16)
+        mx.eval(x)
+        holder = SimpleNamespace(cpu_split=None, cpu_split_suspended=None,
+                                 ane_prefill=True, ane_prefill_suspended=False)
+        try:
+            with wide_matmul(None, ane=gen.ANE_PREFILL):
+                mx.eval(toy.l1(x))
+                eng.end_chunk()
+                self.assertEqual(eng.active_handles, 1)
+                self.assertEqual(Engine._on_memory_shed(holder, "critical"),
+                                 {"ane_prefill": "suspended"})
+                self.assertEqual(eng.active_handles, 0)
+                y = toy.l2(x)                            # next chunk of the SAME prefill
+                mx.eval(y)
+                self.assertEqual(eng.active_handles, 0)
+                ref = _gpu_ref(toy.l2, x)
+                self.assertLess(float(mx.max(mx.abs(y.astype(mx.float32)
+                                                    - ref.astype(mx.float32))).item()), 0.05)
+            self.assertEqual(eng.active_handles, 0)
+            self.assertIsNone(eng.matmul(toy.l1, x.reshape(1024, 4096)))
+        finally:
+            gen.ANE_PREFILL = saved
+            eng.release_models()
+            eng.prepare_for_model(nn.Module())           # a new model resumes the engine
+            eng.detach_model()
+        self.assertFalse(eng.suspended)
+
+
+class _FakeLib:
+    """Stands in for libane_mm.dylib: counts CoreML model handles, computes nothing."""
+
+    class _Fn:
+        def __init__(self, fn):
+            self.fn, self.argtypes, self.restype = fn, None, None
+
+        def __call__(self, *a):
+            return self.fn(*a)
+
+    def __init__(self):
+        self.live, self.loads, self._next = set(), 0, 1000
+        self.ane_load_model = self._Fn(self._load)
+        self.ane_free_model = self._Fn(self.live.discard)
+        self.ane_matmul_fp16 = self._Fn(lambda *a: 0)
+
+    def _load(self, path):
+        self._next += 1
+        self.loads += 1
+        self.live.add(self._next)
+        return self._next
+
+
+class TestANESuspendWithFakeBridge(unittest.TestCase):
+    """Model- and CoreML-free: the handle accounting of a CRITICAL shed mid-prefill."""
+
+    def setUp(self):
+        import ctypes
+        import tempfile
+        from pathlib import Path
+
+        from mlx_dspark import ane_prefill as A
+
+        self.lib = _FakeLib()
+        self._tmp = tempfile.TemporaryDirectory()
+        models = Path(self._tmp.name)
+        (models / "mm_1024_4096_4096.mlmodelc").mkdir()
+        orig = ctypes.CDLL
+        ctypes.CDLL = lambda *_a, **_k: self.lib
+        try:
+            self.eng = A.ANEPrefillEngine(Path("/nonexistent/libane_mm.dylib"), models)
+        finally:
+            ctypes.CDLL = orig
+        self.assertEqual(self.eng.loaded_shapes, 1)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_critical_shed_mid_prefill_stops_reloading_handles(self):
+        from types import SimpleNamespace
+
+        from mlx_dspark import generate as gen
+        from mlx_dspark import wide_gemm
+        from mlx_dspark.server import Engine
+
+        l1, l2 = _qlinear(4096, 4096), _qlinear(4096, 4096)
+        x = (mx.random.normal((1, 1024, 4096)) * 0.1).astype(mx.bfloat16)
+        mx.eval(x)
+        saved_ane, saved_cpu = gen.ANE_PREFILL, gen.CPU_SPLIT
+        gen.ANE_PREFILL, gen.CPU_SPLIT = self.eng, {"min_rows": 512, "fracs": {512: 0.25}}
+        holder = SimpleNamespace(cpu_split=gen.CPU_SPLIT, cpu_split_suspended=None,
+                                 ane_prefill=True, ane_prefill_suspended=False)
+        try:
+            with wide_matmul(None, cpu_split=gen.CPU_SPLIT, ane=gen.ANE_PREFILL):
+                mx.eval(l1(x))                                # chunk 1 on ANE+GPU
+                self.eng.end_chunk()
+                self.assertEqual((self.eng.active_handles, len(self.lib.live)), (1, 1))
+                ev = Engine._on_memory_shed(holder, "critical")
+                self.assertEqual(ev, {"cpu_split": "suspended", "ane_prefill": "suspended"})
+                self.assertEqual((self.eng.active_handles, len(self.lib.live)), (0, 0))
+                self.assertIsNone(wide_gemm._ane)            # off this prefill's context too
+                self.assertIsNone(wide_gemm._cpu_split)
+                y = l2(x)                                     # chunk 2 of the SAME prefill
+                mx.eval(y)
+                self.assertEqual((self.eng.active_handles, len(self.lib.live)), (0, 0))
+                self.assertEqual(self.lib.loads, 1)
+                self.assertTrue(mx.array_equal(y, nn.QuantizedLinear.__call__(l2, x)))
+            self.assertEqual(len(self.lib.live), 0)           # nothing held after the prefill
+            # a later prefill that still holds the engine (or a stray caller) cannot reload
+            self.assertTrue(self.eng.suspended)
+            self.assertIsNone(self.eng.matmul(l1, x))
+            self.assertIsNone(self.eng._get_handle(1024, 4096, 4096))
+            self.assertEqual(self.lib.loads, 1)
+            self.assertIsNone(gen.ANE_PREFILL)
+            self.assertTrue(holder.ane_prefill_suspended)
+
+            # the next model load resumes ANE co-prefill
+            self.eng.prepare_for_model(nn.Module())
+            self.assertFalse(self.eng.suspended)
+            self.assertIsNotNone(self.eng.matmul(l1, x))
+            self.assertEqual((self.eng.active_handles, self.lib.loads), (1, 2))
+        finally:
+            gen.ANE_PREFILL, gen.CPU_SPLIT = saved_ane, saved_cpu
+            self.eng.release_models()
+
 
 if __name__ == "__main__":
     unittest.main()

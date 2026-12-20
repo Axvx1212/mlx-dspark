@@ -18,8 +18,10 @@ Design (edge-triggered, threaded through the generation thread, never racing it)
   single-worker executor) when the engine is idle, or — when a generation is in flight — at the
   next **round boundary** through the engine's per-round hook. WARN waits up to ``defer_s``
   (60 s) for the request to finish first (a mid-run ``mx.clear_cache()`` forfeits buffer reuse
-  for the rest of that generation); CRITICAL takes the very next round. A round is the finest
-  granularity there is — a Metal forward can't be interrupted from Python.
+  for the rest of that generation) and runs as soon as it does (``on_idle``); CRITICAL takes
+  the very next round. Between prefill chunks only CRITICAL may run (``critical_only``): a
+  WARN there would drop the rungs the prefill has staged but not yet committed. A round is
+  the finest granularity there is — a Metal forward can't be interrupted from Python.
 - **What WARN frees:** ``mx.clear_cache()`` — the allocator's *retained* buffers, often GBs
   after a long prefill, which macOS counts as ours and which cost nothing to re-acquire — plus
   the prefix cache's interior rungs (~150 MB fp32 each on a 27B hybrid). Every conversation
@@ -50,6 +52,11 @@ LEVEL_ORDER = {"normal": 0, "unknown": 0, "warn": 1, "critical": 2}
 DEFAULT_INTERVAL_S = 3.0
 DEFAULT_REARM_S = 120.0
 DEFAULT_DEFER_S = 60.0
+# What a CRITICAL shed did to the prefix cache, for /health. It drops every slot held in RAM;
+# a slot already spilled to SSD may survive it (with the per-process L2 spill), so the next
+# turn re-prefills only when its conversation was not on SSD.
+_CRITICAL_NOTE = ("emptied in RAM, so the next turn re-prefills unless its conversation was "
+                  "spilled to SSD")
 
 
 def _allocator_bytes() -> int:
@@ -168,12 +175,27 @@ class MemoryGuard:
 
     # ------------------------------------------------------------------ the shed
 
-    def on_round(self) -> None:
-        """Called by the engine's per-round hook, on the generation thread, each round."""
+    def on_round(self, *, critical_only: bool = False) -> None:
+        """Called by the engine's per-round hook, on the generation thread, each round.
+
+        ``critical_only``: the caller is inside a prefill (between two of its chunks, or a
+        batch row's decode round while another request is still reading its prompt). Only a
+        CRITICAL shed may land there. A WARN drops the prefix cache's *staged* rungs and
+        anchor, which belong to that unfinished prefill, so its slot would be stored with no
+        ladder (issue #36's cold-prefill problem). A pending WARN then waits for the next
+        decode round, or for the request to end (:meth:`on_idle`)."""
         pending = self._pending
         if pending is None:
             return
-        if pending == "critical" or self._clock() - self._pending_since >= self.defer_s:
+        if pending == "critical" or (
+                not critical_only and self._clock() - self._pending_since >= self.defer_s):
+            self._run_pending()
+
+    def on_idle(self) -> None:
+        """Called by the engine on the MLX thread right after a request (or a batch session)
+        ends. Nothing is generating, so a shed still pending runs now: a WARN that waited for
+        the request to finish lands here instead of inside the next request's prefill."""
+        if self._pending is not None:
             self._run_pending()
 
     def _run_pending(self) -> dict | None:
@@ -244,7 +266,7 @@ class MemoryGuard:
             "level": "attention",
             "message": (f"Memory guard freed {last['freed_bytes'] / gb:.1f} GB when macOS "
                         f"reported {last['level'].upper()} pressure — the prefix cache was "
-                        f"{'emptied, so the next turn re-prefills' if last['level'] == 'critical' else 'trimmed (rungs dropped; conversations kept)'}."
+                        f"{_CRITICAL_NOTE if last['level'] == 'critical' else 'trimmed (rungs dropped; conversations kept)'}."
                         + (" CPU co-prefill is off for the rest of this session."
                            if last.get("cpu_split") == "suspended" else "")
                         + (" ANE co-prefill is off for the rest of this session."

@@ -26,9 +26,11 @@ from __future__ import annotations
 import atexit
 import contextlib
 import gc
+import inspect
 import json
 import os
 import queue as _queue
+import signal
 import sys
 import threading
 import time
@@ -486,9 +488,12 @@ class Engine:
         self._last_context: int = 0                        # prompt+completion of the last request
         # Memory-pressure guard (memory_guard.py): started by load(), stopped by close().
         # None = off (library engines, serve --no-memory-guard). `_busy` tells it whether a
-        # generation is in flight so it knows to defer to a round boundary.
+        # generation is in flight so it knows to defer to a round boundary; `_prefill_staging`
+        # that a prefill has staged prefix-cache rungs it has not committed yet (only a
+        # CRITICAL shed may land then — a WARN would drop them).
         self.memory_guard = None
         self._busy = False
+        self._prefill_staging = False
         self._inflight = 0
         self._inflight_lock = threading.Lock()
         self._active_request: dict | None = None
@@ -546,9 +551,16 @@ class Engine:
                     else None)          # dflash: [DFlashCtxWindow] (DFlashDraftModel)
         if self.mode == "dflash":
             checkpoint = True
+        extra = {}
+        if "spill_ident" in inspect.signature(PrefixCache.__init__).parameters:
+            # written into every L2 spill file and checked on reload, so a spill made for
+            # another model, KV quantization or mode is never loaded into this one
+            extra["spill_ident"] = {"model": self.target_repo,
+                                    "kv_bits": getattr(self.target, "kv_bits", None),
+                                    "mode": self.mode}
         return PrefixCache(self.target.make_cache, make_ctx,
                            l2_dir=l2_dir, max_ram_bytes=max(0, max_ram_mb) * 1024 * 1024,
-                           slots=self.prefix_cache_slots, checkpoint=checkpoint)
+                           slots=self.prefix_cache_slots, checkpoint=checkpoint, **extra)
 
     def _boundary_probes(self) -> list[tuple[list[int], int]]:
         """Per-chat-template measurement of the *stable prompt boundary* for checkpoint-mode
@@ -1021,17 +1033,23 @@ class Engine:
         suspend CPU co-prefill for the rest of this session the first time macOS reports
         pressure, and release ANE prefill scratch (WARN) or CoreML handles (CRITICAL)."""
         from . import generate as _gen
+        from . import wide_gemm as _wg
 
         out: dict = {}
         if _gen.CPU_SPLIT is not None and self.cpu_split_suspended is None:
             self.cpu_split_suspended, self.cpu_split = self.cpu_split or _gen.CPU_SPLIT, None
             _gen.CPU_SPLIT = None
+            _wg.suspend_offload(cpu_split=True)   # and in a prefill already running
             out["cpu_split"] = "suspended"
         ane = _gen.ANE_PREFILL
         if ane is not None:
             if level == "critical" and not getattr(self, "ane_prefill_suspended", False):
+                # Sticky for the session: a CRITICAL shed can land between two chunks of a
+                # prefill whose wide_matmul context still holds this engine, and freeing the
+                # handles alone let its next chunk reload them (ane.suspend refuses to).
                 with contextlib.suppress(Exception):
-                    ane.release_models()
+                    ane.suspend()
+                _wg.suspend_offload(ane=True)
                 _gen.ANE_PREFILL = None
                 self.ane_prefill = False
                 self.ane_prefill_suspended = True
@@ -1101,7 +1119,9 @@ class Engine:
             if inner is not None:
                 inner(**kw)
             if self.memory_guard is not None:
-                self.memory_guard.on_round()      # a pending shed lands here, between rounds
+                # a pending shed lands here, between rounds — CRITICAL only while a prefill
+                # (a batch session's other request) still has rungs staged
+                self.memory_guard.on_round(critical_only=self._prefill_staging)
 
         return wrapped
 
@@ -1113,6 +1133,16 @@ class Engine:
             return self._generate_impl_inner(*args, **kwargs)
         finally:
             self._busy = False
+            self._after_generation()
+
+    def _after_generation(self) -> None:
+        """The MLX thread between requests: nothing staged survives a finished (or failed)
+        request, and a shed that waited for it to finish (a WARN deferred past the prefill)
+        runs now rather than inside the next request."""
+        self._prefill_staging = False
+        if self.memory_guard is not None:
+            with contextlib.suppress(Exception):  # a shed must never fail the request
+                self.memory_guard.on_idle()
 
     def _generate_impl_inner(self, prompt_ids, max_tokens, temperature, top_p, top_k, stop,
                              seed, on_text, presence_penalty=0.0, frequency_penalty=0.0,
@@ -1208,6 +1238,7 @@ class Engine:
         reuse_len = 0
         on_prefill = None
         prefill_marks = None
+        spill_before = self._spill_stats()        # acquire() may reload a spilled slot
         if self.prefix is not None:
             cache, ctx, reuse_len = self.prefix.acquire(prompt_ids)
             if self.prefix.wants_checkpoint():
@@ -1234,8 +1265,12 @@ class Engine:
                 def on_prefill(c, x, pos, _ids=prompt_ids, _stable=stable):
                     if pos == _stable:
                         self.prefix.checkpoint(c, x, pos, _ids)
+                        self._prefill_staging = False     # the staged rungs are committed
                     elif pos < _stable:
                         self.prefix.rung(c, pos)
+                # acquire() may have staged an inherited ladder already; from here until the
+                # checkpoint commits, a WARN shed would wipe it (memory_guard.on_round)
+                self._prefill_staging = bool(prefill_marks)
         # Depth-aware cap for DERIVED defaults: a long prompt shrinks the verify width,
         # because verify cost carries a measured width-x-depth KV-read term the flat
         # chat-depth curves can't see (cap 7 at 32k measured 1.05x vs cap 3's 1.48x;
@@ -1280,12 +1315,36 @@ class Engine:
             self.rounds.publish({"type": "prefill", "req": _req, "mode": self.mode,
                                  "processed": int(pos), "total": _total})
             if self.memory_guard is not None:
-                self.memory_guard.on_round()      # allow CRITICAL pressure shed between chunks
+                # only CRITICAL between chunks: a WARN would drop the rungs (and anchor) this
+                # prefill has staged but not committed yet; it waits for a decode round or
+                # the end of the request
+                self.memory_guard.on_round(critical_only=True)
         return SimpleNamespace(
             prompt_ids=prompt_ids, recorder=recorder, on_round=on_round, on_text=on_text,
             ttft=ttft, swap_before=swap_before, cold=cold, cache=cache, ctx=ctx,
             reuse_len=reuse_len, on_prefill=on_prefill, prefill_marks=prefill_marks,
-            eff_cap=eff_cap, progress_seen=progress_seen, on_prefill_chunk=on_prefill_chunk)
+            eff_cap=eff_cap, progress_seen=progress_seen, on_prefill_chunk=on_prefill_chunk,
+            spill_before=spill_before)
+
+    def _spill_stats(self) -> dict:
+        """The prefix cache's L2 spill counters (``PrefixCache.spill_stats``: spills, reloads,
+        failures), or {} when it keeps none (no prefix cache, or one without the counters)."""
+        stats = getattr(self.prefix, "spill_stats", None) if self.prefix is not None else None
+        return dict(stats) if isinstance(stats, dict) else {}
+
+    def _spill_note(self, run) -> str:
+        """`` · l2 spill=… reload=…`` for the done-line when this request moved a slot to or
+        from SSD (or failed to), else "". In a batch session another request's spill can land
+        on this line; the counters themselves are exact (/health prefix_cache.spill)."""
+        before = getattr(run, "spill_before", None) or {}
+        after = self._spill_stats()
+        delta = {k: after.get(k, 0) - before.get(k, 0)
+                 for k in ("spills", "reloads", "spill_failures", "reload_failures")}
+        if not any(delta.values()):
+            return ""
+        failed = delta["spill_failures"] + delta["reload_failures"]
+        return (f" · l2 spill={delta['spills']} reload={delta['reloads']}"
+                + (f" failed={failed}" if failed else ""))
 
     def _cap_at(self, context: int):
         """The draft cap for a prompt of ``context`` tokens: the configured one, depth-adjusted
@@ -1347,7 +1406,7 @@ class Engine:
                   f"prompt={res.prompt_tokens} (cached={res.reused_tokens}) · "
                   f"out={res.num_tokens} · prefill={res.prefill_seconds:.2f}s · "
                   f"decode={res.decode_seconds:.2f}s ({res.decode_tokens_per_sec:.1f} tok/s) · "
-                  f"finish={res.finish_reason}",
+                  f"finish={res.finish_reason}{self._spill_note(run)}",
                   file=sys.stderr, flush=True)
         return res
 
@@ -2208,8 +2267,11 @@ class BatchEngine:
                 if j is not None and not j.done.is_set():
                     j.error = e
                     j.done.set()
-        eng.stats["generation_seconds"] += time.time() - t0
-        eng.stats["decode_seconds"] += time.time() - t0   # batch wall has no separate prefill split -> decode==e2e here
+        wall = time.time() - t0
+        eng.stats["generation_seconds"] += wall
+        # the session's wall once (rows overlap), minus the prompts it read (admissions run
+        # one at a time on this thread, between rounds)
+        eng.stats["decode_seconds"] += max(0.0, wall - slots.prefill_seconds)
         self.batch_stats["batched_requests"] += admitted
         self.batch_stats["batches"] += 1
         self.batch_stats["max_batch_seen"] = max(self.batch_stats["max_batch_seen"], peak)
@@ -2310,6 +2372,7 @@ class BatchEngine:
                     j.done.set()
         finally:
             eng._busy = False
+            eng._after_generation()
         self.batch_stats["batches"] += 1
         wall = time.time() - t0               # the requests overlapped: book the wall once
         eng.stats["generation_seconds"] += wall
@@ -2796,6 +2859,24 @@ def _clamp_tokens(v, default: int = 2048, cap: int = 32768) -> int:
     except (TypeError, ValueError):
         return default
     return max(1, min(n, cap))
+
+
+def _output_budget(engine, n_prompt: int, requested, window: int | None) -> int | None:
+    """``max_tokens`` for a prompt of ``n_prompt`` tokens: the request's value (the engine
+    default when absent or invalid), clamped to ``[1, max_tokens_cap]`` and to the room the
+    context ``window`` leaves after the prompt. ``None`` when the prompt alone fills the
+    window; the caller then answers with its own dialect's 400 (Anthropic's wording is
+    load-bearing: see :func:`anthropic_api.context_overflow_error`). One rule for every
+    generation endpoint (/v1/chat/completions, /v1/completions, /v1/messages, /v1/responses),
+    so a client's choice of API cannot buy it a generation that runs past the window. The
+    caller reads ``window`` once and uses the same value in its error (a hot swap between
+    two reads would make them disagree)."""
+    cap = engine.max_tokens_cap
+    if window:
+        if n_prompt >= window:
+            return None
+        cap = min(cap, window - n_prompt)
+    return _clamp_tokens(requested, min(engine.default_max_tokens, cap), cap)
 
 
 # --------------------------------------------------------------------------- HTTP handler
@@ -3626,13 +3707,13 @@ def make_handler(engine: Engine, api_key: str | None):
             if prompt_ids is None:
                 return err
             window = getattr(engine, "context_window", None)
-            if window and len(prompt_ids) >= window:
+            max_tokens = _output_budget(engine, len(prompt_ids), req.get("max_tokens"), window)
+            if max_tokens is None:
                 # Phrased so Claude Code's automatic compact-and-retry recognises it.
                 return self._send_json(400, A.context_overflow_error(len(prompt_ids), window))
             temperature, top_p, top_k = _sampling(req, engine.sampling_defaults)
             params = {
-                "max_tokens": _clamp_tokens(req.get("max_tokens"), engine.default_max_tokens,
-                                            engine.max_tokens_cap),
+                "max_tokens": max_tokens,
                 "temperature": temperature, "top_p": top_p, "top_k": top_k,
                 "stop": A.norm_stop_sequences(req), "seed": None,
             }
@@ -3752,14 +3833,15 @@ def make_handler(engine: Engine, api_key: str | None):
             except Exception as e:  # noqa: BLE001 — any template failure is a 400, not a crash
                 return self._send_json(400, R.error_body(f"could not apply chat template: {e}"))
             window = getattr(engine, "context_window", None)
-            if window and len(prompt_ids) >= window:
+            max_tokens = _output_budget(engine, len(prompt_ids), req.get("max_output_tokens"),
+                                        window)
+            if max_tokens is None:
                 return self._send_json(400, R.error_body(
                     f"prompt is {len(prompt_ids)} tokens, this model's context window is "
                     f"{window}"))
             temperature, top_p, top_k = _sampling(req, engine.sampling_defaults)
             params = {
-                "max_tokens": _clamp_tokens(req.get("max_output_tokens"),
-                                            engine.default_max_tokens, engine.max_tokens_cap),
+                "max_tokens": max_tokens,
                 "temperature": temperature, "top_p": top_p, "top_k": top_k,
                 "stop": [], "seed": None,
             }
@@ -3846,22 +3928,21 @@ def make_handler(engine: Engine, api_key: str | None):
 
         def _run(self, req: dict, prompt_ids: list[int], *, chat: bool):
             window = getattr(engine, "context_window", None)
-            if window and len(prompt_ids) >= window:
+            max_tokens = _output_budget(
+                engine, len(prompt_ids),
+                req.get("max_tokens") or req.get("max_completion_tokens"), window)
+            if max_tokens is None:
                 return self._send_error(
                     400,
-                    f"prompt is {len(prompt_ids)} tokens, this model's context window is {window}",
+                    f"prompt is {len(prompt_ids)} tokens, this model's context window is "
+                    f"{window}",
                     "invalid_request_error",
                 )
             # request value > model's generation_config recommendation > library default —
             # explicit client settings always win; the model defaults only fill absences.
             temperature, top_p, top_k = _sampling(req, engine.sampling_defaults)
-            out_cap = engine.max_tokens_cap
-            if window:
-                out_cap = min(out_cap, max(1, window - len(prompt_ids)))
             params = {
-                "max_tokens": _clamp_tokens(
-                    req.get("max_tokens") or req.get("max_completion_tokens"),
-                    min(engine.default_max_tokens, out_cap), out_cap),
+                "max_tokens": max_tokens,
                 "temperature": temperature, "top_p": top_p, "top_k": top_k,
                 "presence_penalty": float(req.get("presence_penalty") or 0.0),
                 "frequency_penalty": float(req.get("frequency_penalty") or 0.0),
@@ -4180,9 +4261,36 @@ def run_server(engine, *, host: str = "127.0.0.1", port: int = 8080,
         print("=" * 64, flush=True)
     else:
         print(flush=True)
+    _remove_disk_state_on_sigterm(engine)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nshutting down.")
     finally:
         httpd.server_close()
+
+
+def _remove_disk_state_on_sigterm(engine) -> None:
+    """``launchctl`` stop/bootout/kickstart -k and the Mac app's quit (also parent_watch) end
+    ``serve`` with SIGTERM, whose default ends the process at once: no atexit, so the prefix
+    cache's L2 spill files outlived the process (until the next start swept them). This
+    handler releases the prefix cache (which removes them), then ends the process exactly as
+    the default would: same signal, same exit status, and it does not wait for an in-flight
+    generation (a graceful exit would join the MLX thread and can outlast launchd's stop
+    timeout). The MLX thread may be mid-request; nothing it does matters once this runs.
+    Installed only around ``serve_forever`` (the main thread wakes every 0.5 s there), and
+    only in the main thread (a library or test calling run_server elsewhere keeps its own
+    handling)."""
+    if threading.current_thread() is not threading.main_thread():
+        return
+
+    def on_sigterm(signum, _frame):
+        with contextlib.suppress(Exception):     # a holder with no model, a released cache…
+            prefix = engine.prefix
+            if prefix is not None:
+                prefix.release()
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
+    with contextlib.suppress(ValueError):        # not the main interpreter
+        signal.signal(signal.SIGTERM, on_sigterm)

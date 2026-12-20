@@ -391,7 +391,7 @@ class _RowTracker:
     def all_done(self):
         return all(self.finished)
 
-    def results(self, secs):
+    def results(self, secs, prefill_secs: float = 0.0):
         out = []
         for b in range(self.B):
             self.streamers[b].flush()
@@ -405,7 +405,7 @@ class _RowTracker:
             out.append(GenResult(
                 text=text, token_ids=ids, num_tokens=len(ids), num_rounds=len(al),
                 accept_lengths=al, target_forwards=(len(al) + 1) if spec else len(ids),
-                seconds=secs, finish_reason=reason,
+                seconds=secs, prefill_seconds=prefill_secs, finish_reason=reason,
             ))
         return out
 
@@ -453,6 +453,7 @@ def batch_generate_baseline(
     caches = _merge_row_caches([c for _, c, _ in rows])
     first = _sample_rows(mx.stack([lg[0, -1] for lg, _, _ in rows]), temperature, top_p, top_k)
     mx.eval(first)
+    t_prefill = time.time()     # every row's prompt is read before any row decodes
     trk = _RowTracker(tokenizer, [int(x) for x in first.tolist()],
                       max_new_tokens=max_new_tokens, on_texts=on_texts, stops=stops)
     cur = first.reshape(B, 1)
@@ -466,7 +467,7 @@ def batch_generate_baseline(
             trk.commit(b, [int(toks[b])])
         cur = ynext.reshape(B, 1)
 
-    return trk.results(time.time() - t0)
+    return trk.results(time.time() - t0, t_prefill - t0)
 
 
 # --------------------------------------------------------------------------- spec (M2, Stage A)
@@ -573,7 +574,9 @@ class SpecSlots:
         self.pending = [0] * C         # per-slot next token to verify
         self.trk = [None] * C          # per-slot single-row _RowTracker
         self.meta = [None] * C         # caller's job handle, returned on retirement
-        self.t0 = [0.0] * C
+        self.t0 = [0.0] * C            # per-slot request start (its prefill included)
+        self.prefill_s = [0.0] * C     # per-slot prefill wall time
+        self.prefill_seconds = 0.0     # every admission's prefill, for the session's books
 
     @property
     def has_free_slot(self) -> bool:
@@ -586,6 +589,7 @@ class SpecSlots:
             raise RuntimeError("SpecSlots.admit: no free slot")
         from .generate import _prefill_tapped
 
+        t_start = time.time()
         cache = self.target.make_cache()
         ctx = self.drafter.make_ctx_cache()
         logits, _ = _prefill_tapped(self.target, list(prompt_ids), cache, self.tap,
@@ -603,22 +607,27 @@ class SpecSlots:
         self.trk[b] = _RowTracker(self.tokenizer, [first], max_new_tokens=[max_new_tokens],
                                   on_texts=[on_text], stops=[stop])
         self.meta[b] = meta
-        self.t0[b] = time.time()
+        now = time.time()               # `first` was read back: the prompt is evaluated
+        self.t0[b], self.prefill_s[b] = t_start, now - t_start
+        self.prefill_seconds += now - t_start
         self.n_active += 1
 
     def _retire(self, b: int):
         """Deliver slot b's result and compact the last active row into its place."""
-        meta, res = self.meta[b], self.trk[b].results(time.time() - self.t0[b])[0]
+        meta, res = self.meta[b], self.trk[b].results(time.time() - self.t0[b],
+                                                      self.prefill_s[b])[0]
         last = self.n_active - 1
         if b != last:
             for c in self.caches:
                 c.move_row(last, b)
-            for state in (self.ctx, self.n_cached, self.pending, self.trk, self.meta, self.t0):
+            for state in (self.ctx, self.n_cached, self.pending, self.trk, self.meta, self.t0,
+                          self.prefill_s):
                 state[b] = state[last]
         for c in self.caches:
             c.offsets[last] = 0
         self.ctx[last], self.trk[last], self.meta[last] = None, None, None
         self.pending[last], self.n_cached[last], self.t0[last] = 0, 0, 0.0
+        self.prefill_s[last] = 0.0
         self.n_active = last
         return meta, res
 

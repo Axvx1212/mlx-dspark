@@ -128,3 +128,124 @@ def test_checkpoint_mode_generate_releases_request_cache_without_gc():
     finally:
         gc.enable()
         engine.close()
+
+
+def test_a_warn_shed_waits_out_the_prefill_so_its_staged_rungs_survive(monkeypatch):
+    """The server wiring of the guard: WARN pressure that arrives mid-prefill (after the first
+    rung is staged) must not land between prefill chunks — it would drop that staged rung, so
+    the slot is stored without its shallowest anchor. It lands once the rungs are committed
+    (a decode round, or the end of the request), and nothing is left pending."""
+    from mlx_dspark import generate as G
+    from mlx_dspark.memory_guard import MemoryGuard
+
+    monkeypatch.setattr(G, "PREFILL_CHUNK", 8)               # several chunks per prompt
+    target = Target(_tiny_hybrid(), tokenizer=_Tok())
+    engine = S.Engine(target, _Tok(), None, mode="baseline", model_id="tiny-hybrid",
+                      target_repo="tiny-hybrid", drafter_repo=None, max_draft_tokens=None,
+                      lookup_drafts=False, prefix_cache_rungs=8)
+    assert engine.prefix is not None and engine.prefix.checkpoint_mode
+    guard = MemoryGuard(prefix=engine.prefix, submit=None, is_busy=lambda: engine._busy,
+                        poll=lambda: {"label": "normal"}, clear_cache=lambda: None,
+                        log=lambda *_: None, defer_s=0.0)
+    engine.memory_guard = guard
+    chunks, staged_at_shed = [], []
+    orig_rung, orig_shed = engine.prefix.rung, engine.prefix.shed
+
+    def rung_then_pressure(c, pos):
+        orig_rung(c, pos)
+        if pos == 16:                                         # min_reuse: the first rung
+            assert guard.request("warn")                     # busy: pending, not submitted
+
+    def shed_spy(level):
+        staged_at_shed.append(engine._prefill_staging)
+        return orig_shed(level)
+
+    engine.prefix.rung, engine.prefix.shed = rung_then_pressure, shed_spy
+    q = engine.rounds.subscribe()
+    try:
+        _ask(engine, LONG, n=4)
+        chunks = [e["processed"] for e in (q.get_nowait() for _ in range(q.qsize()))
+                  if e.get("type") == "prefill" and not e.get("done")]
+        assert 24 in chunks                                   # a chunk boundary after the WARN
+        assert guard.info()["sheds"] == 1 and guard.info()["pending"] is None
+        assert staged_at_shed == [False]                      # never while rungs were staged
+        rungs = engine.prefix.info()["slots"][0]["rungs"]
+        assert rungs[0] == 16, rungs                          # the staged rung survived
+        assert engine._prefill_staging is False
+    finally:
+        engine.rounds.unsubscribe(q)
+        engine.close()
+
+
+def test_a_pending_warn_runs_when_the_request_ends():
+    """A WARN that arrives during a request and has not reached a decode round past its
+    defer window runs on the MLX thread right after the request, not inside the next one."""
+    from mlx_dspark.memory_guard import MemoryGuard
+
+    engine = _engine("baseline")
+    guard = MemoryGuard(prefix=engine.prefix, submit=None, is_busy=lambda: engine._busy,
+                        poll=lambda: {"label": "normal"}, clear_cache=lambda: None,
+                        log=lambda *_: None, defer_s=3600.0)
+    engine.memory_guard = guard
+    orig = engine.prefix.acquire
+
+    def acquire_then_pressure(ids):
+        out = orig(ids)
+        assert guard.request("warn")
+        return out
+
+    engine.prefix.acquire = acquire_then_pressure
+    try:
+        _ask(engine, LONG, n=4)
+        assert guard.info()["sheds"] == 1 and guard.info()["pending"] is None
+    finally:
+        engine.close()
+
+
+def test_the_engine_names_its_model_in_the_l2_spill_identity(monkeypatch):
+    """A PrefixCache that takes ``spill_ident`` (the per-process L2 spill) gets the model, KV
+    quantization and mode, so it never reloads a spill written for another; one that does
+    not take it is built as before."""
+    seen = []
+    real = S.PrefixCache
+
+    class _WithIdent(real):
+        def __init__(self, *a, spill_ident=None, **k):
+            seen.append(spill_ident)
+            super().__init__(*a, **k)
+
+    monkeypatch.setattr(S, "PrefixCache", _WithIdent)
+    engine = _engine("baseline")
+    try:
+        assert seen == [{"model": "tiny", "kv_bits": engine.target.kv_bits, "mode": "baseline"}]
+    finally:
+        engine.close()
+
+    class _Without(real):
+        def __init__(self, make_cache, make_ctx=None, *, min_reuse=16, l2_dir=None,
+                     max_ram_bytes=0, slots=2, checkpoint=False):
+            seen.append("plain")
+            super().__init__(make_cache, make_ctx, min_reuse=min_reuse, l2_dir=l2_dir,
+                             max_ram_bytes=max_ram_bytes, slots=slots, checkpoint=checkpoint)
+
+    monkeypatch.setattr(S, "PrefixCache", _Without)
+    _engine("baseline").close()
+    assert seen[-1] == "plain"
+
+
+def test_the_done_line_reports_l2_spills_and_reloads(capsys):
+    from types import SimpleNamespace
+
+    engine = _engine("baseline")
+    try:
+        stats = {"spills": 3, "spill_failures": 0, "reloads": 1, "reload_failures": 0,
+                 "bytes_written": 10}
+        engine.prefix.spill_stats = stats
+        run = engine._begin_request(LONG, on_text=None)
+        assert engine._spill_note(run) == ""                  # nothing moved
+        stats.update(spills=4, reloads=2, reload_failures=1)
+        assert engine._spill_note(run) == " · l2 spill=1 reload=1 failed=1"
+        engine.prefix.spill_stats = None                       # a cache without counters
+        assert engine._spill_note(SimpleNamespace()) == ""
+    finally:
+        engine.close()

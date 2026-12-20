@@ -10,18 +10,21 @@ running `mlx-dspark serve` instances (:18129, :18130, :18131, ...):
     fan out across parallel instances while multi-turn chats reuse prefix caches
   - True zero-buffering SSE streaming for OpenAI (/v1/chat/completions, /v1/responses)
     and Anthropic (/v1/messages) APIs
-  - Automatically keeps ~/.local/share/inkling-t3/agent/models.json in sync with all
-    currently deployed models so T3 Code's `Inkling Local` provider sees every model
+  - Keeps the `inkling-local` provider in ~/.local/share/inkling-t3/agent/models.json in
+    sync with the deployed models (merged in place: every other provider and key is kept),
+    and, opt-in (MLX_ROUTER_EXTRA_MODELS_JSON, install_router.sh --sync-pi-agent), in Pi's
+    own ~/.pi/agent/models.json too
 """
 
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -44,6 +47,24 @@ PI_MODELS_PATH = Path(
     os.environ.get(
         "MLX_ROUTER_PI_MODELS_JSON",
         str(Path.home() / ".local/share/inkling-t3/agent/models.json"),
+    )
+)
+# Opt-in: more models.json files to merge the `inkling-local` provider into, separated by
+# os.pathsep. T3 Code's Pi reads ~/.pi/agent/models.json, which the router leaves alone by
+# default; `install_router.sh --sync-pi-agent` sets this to that file. Same merge rules.
+EXTRA_MODELS_PATHS = [
+    Path(p).expanduser()
+    for p in os.environ.get("MLX_ROUTER_EXTRA_MODELS_JSON", "").split(os.pathsep)
+    if p.strip()
+]
+PROVIDER_ID = "inkling-local"
+# Hand-added keys (a thinkingLevelMap, say) on inkling-local models that are not deployed right
+# now, per synced file, so a model that leaves the catalog gets them back when it returns. The
+# router's own state; models.json only ever lists the models being served.
+MODEL_EXTRAS_PATH = Path(
+    os.environ.get(
+        "MLX_ROUTER_MODEL_EXTRAS_JSON",
+        str(Path.home() / ".local/share/inkling-mlx/router-model-extras.json"),
     )
 )
 DISCOVERY_INTERVAL_S = float(os.environ.get("MLX_ROUTER_POLL_S", "1.5"))
@@ -78,7 +99,6 @@ class Backend:
     context_window: int = 65536
     max_output_tokens: int = 32768
     supports_reasoning: bool = True
-    supports_reasoning_effort: bool = True
     max_batch: int = 1
     reported_active: int = 0
     reported_queued: int = 0
@@ -105,7 +125,9 @@ class PoolState:
         self.backends: dict[int, Backend] = {}
         self.sticky_affinity: dict[str, tuple[int, float]] = {}  # prefix_key -> (port, ts)
         self.known_models: dict[str, dict[str, Any]] = {}  # model_id -> metadata
-        self.last_models_json_hash: str = ""
+        # path -> (provider digest, file stat) at the last sync: skip until either changes
+        self.models_json_seen: dict[Path, tuple[str, Any]] = {}
+        self.model_extras: dict[str, dict[str, dict[str, Any]]] | None = None  # lazy, see sync
         self.lock = asyncio.Lock()
         self.probe_client: httpx.AsyncClient | None = None
         self.proxy_client: httpx.AsyncClient | None = None
@@ -179,8 +201,7 @@ class PoolState:
                 b.precision = turbo.get("precision") if isinstance(turbo, dict) else None
                 b.context_window = int(health.get("context_window") or 65536)
                 b.max_output_tokens = int(health.get("max_output_tokens") or 32768)
-                b.supports_reasoning_effort = bool(health.get("supports_reasoning_effort", True))
-                b.supports_reasoning = b.supports_reasoning_effort or (
+                b.supports_reasoning = bool(health.get("supports_reasoning_effort", True)) or (
                     health.get("thinking_default") == "on"
                 )
                 b.max_batch = max(1, int(health.get("max_batch") or 1))
@@ -220,9 +241,6 @@ class PoolState:
                         "context_window": ctx_win,
                         "max_output_tokens": effective_max_tokens(ctx_win, raw_max_out),
                         "reasoning": any(x.supports_reasoning for x in group),
-                        "supports_reasoning_effort": any(
-                            x.supports_reasoning_effort for x in group
-                        ),
                         "replicas": len(group),
                         "ports": [x.port for x in group],
                     }
@@ -232,67 +250,36 @@ class PoolState:
     def _sync_pi_models_json_locked(self) -> None:
         if not self.known_models:
             return
-        models_list: list[dict[str, Any]] = []
-        for model_id in sorted(self.known_models.keys()):
-            info = self.known_models[model_id]
-            mode_tag = (info.get("mode") or "mlx").upper()
-            display = f"{model_id} (MLX {mode_tag} · Auto Pool)"
-            ctx_win = int(info.get("context_window") or 65536)
-            max_out = effective_max_tokens(ctx_win, int(info.get("max_output_tokens") or 32768))
-            entry: dict[str, Any] = {
-                "id": model_id,
-                "name": display,
-                "reasoning": bool(info.get("reasoning", True)),
-                "input": ["text"],
-                "contextWindow": ctx_win,
-                "maxTokens": max_out,
-                "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-            }
-            models_list.append(entry)
-
-        doc = {
-            "providers": {
-                "inkling-local": {
-                    "baseUrl": f"http://{ROUTER_HOST}:{ROUTER_PORT}",
-                    "api": "anthropic-messages",
-                    "apiKey": "mlx-dspark",
-                    "models": models_list,
-                }
-            }
-        }
-        serialized = json.dumps(doc, indent=2) + "\n"
-        digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-        if digest == self.last_models_json_hash:
-            return
-
-        # Also avoid rewriting if file on disk already matches
-        try:
-            if PI_MODELS_PATH.exists() and PI_MODELS_PATH.read_text(encoding="utf-8") == serialized:
-                self.last_models_json_hash = digest
-                return
-        except Exception:
-            pass
-
-        try:
-            PI_MODELS_PATH.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_path = tempfile.mkstemp(prefix=".models.", suffix=".json", dir=str(PI_MODELS_PATH.parent))
+        provider = inkling_provider(self.known_models)
+        digest = hashlib.sha256(json.dumps(provider, sort_keys=True).encode("utf-8")).hexdigest()
+        if self.model_extras is None:
+            self.model_extras = _load_model_extras(MODEL_EXTRAS_PATH)
+        extras_before = json.dumps(self.model_extras, sort_keys=True)
+        for path in [PI_MODELS_PATH, *EXTRA_MODELS_PATHS]:
+            seen = (digest, _stat_key(path))
+            if self.models_json_seen.get(path) == seen:
+                continue                      # same catalog, file untouched since last time
+            remembered = self.model_extras.setdefault(os.path.realpath(path), {})
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(serialized)
-                os.replace(tmp_path, PI_MODELS_PATH)
-                self.last_models_json_hash = digest
-                print(
-                    f"[mlx-router] synced {PI_MODELS_PATH} with models: {[m['id'] for m in models_list]}",
-                    flush=True,
-                )
-            except Exception:
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
-                raise
-        except Exception as e:
-            print(f"[mlx-router] warn: failed syncing {PI_MODELS_PATH}: {e}", file=sys.stderr, flush=True)
+                outcome = sync_models_json(path, PROVIDER_ID, provider, remembered)
+            except Exception as e:  # noqa: BLE001 — a sync failure must never stop routing
+                outcome = f"failed: {e}"
+            # recorded whatever happened: a failure is retried when the catalog or the file
+            # changes, not every poll (the log would fill every 1.5 s)
+            self.models_json_seen[path] = (digest, _stat_key(path))
+            if outcome == "written":
+                print(f"[mlx-router] synced {PROVIDER_ID} in {path} with models: "
+                      f"{[m['id'] for m in provider['models']]}", flush=True)
+            elif outcome != "unchanged":
+                print(f"[mlx-router] warn: {PROVIDER_ID} not synced into {path}: {outcome}",
+                      file=sys.stderr, flush=True)
+        self.model_extras = {k: v for k, v in self.model_extras.items() if v}
+        if json.dumps(self.model_extras, sort_keys=True) != extras_before:
+            try:
+                _write_json_atomic(MODEL_EXTRAS_PATH, self.model_extras)
+            except Exception as e:  # noqa: BLE001
+                print(f"[mlx-router] warn: could not save {MODEL_EXTRAS_PATH}: {e}",
+                      file=sys.stderr, flush=True)
 
     async def acquire_backend(
         self,
@@ -375,6 +362,167 @@ class PoolState:
 
 pool = PoolState()
 fans = FanControl()
+
+
+def inkling_provider(known_models: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The `inkling-local` provider block for Pi's models.json: one entry per deployed model."""
+    models_list: list[dict[str, Any]] = []
+    for model_id in sorted(known_models):
+        info = known_models[model_id]
+        mode_tag = (info.get("mode") or "mlx").upper()
+        ctx_win = int(info.get("context_window") or 65536)
+        models_list.append({
+            "id": model_id,
+            "name": f"{model_id} (MLX {mode_tag} · Auto Pool)",
+            "reasoning": bool(info.get("reasoning", True)),
+            "input": ["text"],
+            "contextWindow": ctx_win,
+            "maxTokens": effective_max_tokens(ctx_win, int(info.get("max_output_tokens") or 32768)),
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        })
+    return {
+        "baseUrl": f"http://{ROUTER_HOST}:{ROUTER_PORT}",
+        "api": "anthropic-messages",
+        "apiKey": "mlx-dspark",
+        "models": models_list,
+    }
+
+
+# Provider keys a hand edit may own: written only when the file has none (the router does not
+# check credentials, so any key works; never clobber one somebody set).
+_PROVIDER_DEFAULT_ONLY = frozenset({"apiKey"})
+
+
+# The keys the router writes on each model entry; anything else on an entry is a hand edit.
+_ROUTER_MODEL_KEYS = frozenset({"id", "name", "reasoning", "input", "contextWindow",
+                                "maxTokens", "cost"})
+
+
+def _provider_models(doc: dict[str, Any] | None, provider_id: str) -> dict[str, dict]:
+    """``{model id: entry}`` of ``provider_id`` in a parsed models.json (malformed parts and
+    entries without a string id are ignored)."""
+    providers = (doc or {}).get("providers")
+    prov = providers.get(provider_id) if isinstance(providers, dict) else None
+    models = prov.get("models") if isinstance(prov, dict) else None
+    if not isinstance(models, list):
+        return {}
+    return {m["id"]: m for m in models if isinstance(m, dict) and isinstance(m.get("id"), str)}
+
+
+def model_extras(doc: dict[str, Any] | None, provider_id: str) -> dict[str, dict[str, Any]]:
+    """The hand-added keys on each of ``provider_id``'s model entries (``{}`` for none)."""
+    return {mid: {k: v for k, v in m.items() if k not in _ROUTER_MODEL_KEYS}
+            for mid, m in _provider_models(doc, provider_id).items()}
+
+
+def merge_provider(doc: dict[str, Any] | None, provider_id: str, provider: dict[str, Any],
+                   remembered: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """``doc`` (a parsed models.json, or None) with ``provider_id`` brought in line with
+    ``provider``, everything else kept: other providers, top-level keys, keys on this provider
+    the router does not write, and keys on a served model the router does not write (a
+    hand-added ``thinkingLevelMap``, say). The model list itself is the router's: it lists the
+    models being served. A served model missing from ``doc`` gets the hand-added keys
+    ``remembered`` holds for it (what it carried before it left the catalog). Pure."""
+    out = dict(doc or {})
+    providers = dict(out.get("providers") or {})
+    old = providers.get(provider_id)
+    old = old if isinstance(old, dict) else {}
+    by_id = _provider_models(doc, provider_id)
+    merged = dict(old)
+    for key, value in provider.items():
+        if key == "models" or (key in _PROVIDER_DEFAULT_ONLY and key in old):
+            continue
+        merged[key] = value
+    models = []
+    for m in provider["models"]:
+        if m["id"] in by_id:
+            models.append({**by_id[m["id"]], **m})
+        else:
+            extras = (remembered or {}).get(m["id"]) or {}
+            models.append({**m, **{k: v for k, v in extras.items()
+                                   if k not in _ROUTER_MODEL_KEYS}})
+    merged["models"] = models
+    providers[provider_id] = merged
+    out["providers"] = providers
+    return out
+
+
+def _stat_key(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def sync_models_json(path: Path, provider_id: str, provider: dict[str, Any],
+                     remembered: dict[str, dict[str, Any]] | None = None) -> str:
+    """Merge ``provider`` into the models.json at ``path`` (see :func:`merge_provider`).
+
+    ``remembered`` (``{model id: hand-added keys}``, updated in place) is how hand edits
+    survive a model switch: it takes in the keys every entry in the file carries now, and
+    hands them back to a model that returns to the catalog after being dropped.
+
+    Returns ``"written"``, ``"unchanged"`` (already in line: the file is not touched), or a
+    reason it was left alone: a file that is not a JSON object with a ``providers`` object is
+    never overwritten, since it may be a hand edit in progress. Writes go through a temp file
+    in the same directory and an atomic rename, keep the file's permissions (new files are
+    0600: they hold an apiKey), and follow a symlink rather than replacing it."""
+    target = Path(os.path.realpath(path))
+    try:
+        text: str | None = target.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = None
+    doc = None
+    if text is not None and text.strip():
+        try:
+            doc = json.loads(text)
+        except ValueError as e:
+            return f"not valid JSON ({e}); left untouched"
+        if not isinstance(doc, dict) or not isinstance(doc.get("providers", {}), dict):
+            return "not a models.json object with a 'providers' object; left untouched"
+    if remembered is not None:
+        for mid, extras in model_extras(doc, provider_id).items():
+            if extras:
+                remembered[mid] = extras
+            else:
+                remembered.pop(mid, None)      # its hand edits were removed by hand
+    merged = merge_provider(doc, provider_id, provider, remembered)
+    if doc is not None and merged == doc:
+        return "unchanged"
+    _write_json_atomic(target, merged)
+    return "written"
+
+
+def _write_json_atomic(path: Path, obj: Any) -> None:
+    """Temp file in the same directory, fsync, rename: a reader sees the old or the new file,
+    never half of one. Keeps an existing file's mode; a new file is 0600."""
+    target = Path(os.path.realpath(path))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{target.stem}.", suffix=".json", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(obj, indent=2, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        with suppress(OSError):
+            os.chmod(tmp, stat.S_IMODE(os.stat(target).st_mode))
+        os.replace(tmp, target)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _load_model_extras(path: Path) -> dict[str, dict[str, dict[str, Any]]]:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {f: {mid: ex for mid, ex in models.items() if isinstance(ex, dict)}
+            for f, models in data.items() if isinstance(models, dict)}
 
 
 def effective_max_tokens(context_window: int, max_output_tokens: int) -> int:

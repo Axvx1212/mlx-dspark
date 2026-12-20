@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
@@ -1555,7 +1556,9 @@ def test_admin_models_reports_bandwidth_scale(server):
     bw = _get(base, "/admin/models")["bandwidth"]
     assert bw["reference_gb_s"] == 273.0 and bw["source"] in ("measured", "theoretical", "unknown")
     if bw["theoretical_gb_s"]:
-        assert bw["scale"] == pytest.approx(bw["theoretical_gb_s"] / 273.0, rel=1e-3)
+        # bandwidth_scale rounds to 3 places (up to 5e-4 off): a relative bound is tighter
+        # than that below 0.5x (a 120 GB/s Mac: 0.4396 -> 0.44). Same bound as test_diagnostics.
+        assert bw["scale"] == pytest.approx(bw["theoretical_gb_s"] / 273.0, abs=1e-3)
 
 
 class TestEngineSpecInfoTiles:
@@ -1693,6 +1696,7 @@ def test_swap_makes_thinking_default_sticky(monkeypatch):
 
     class _E:
         model_id = "m"
+        mode = "baseline"             # EngineHolder records the loaded mode for /health
 
         def close(self):
             pass
@@ -1759,3 +1763,108 @@ def test_chat_completions_clamps_max_tokens_to_remaining_context_window(server):
     assert len(eng.calls) == 1
     call = eng.calls[-1]
     assert call["max_tokens"] == 100 - len(call["prompt_ids"])
+
+
+# The three generation dialects share one output budget (S._output_budget): a prompt that
+# fills the context window is a 400 in the dialect's own words, and max_tokens never runs
+# past window - prompt. Before, /v1/messages and /v1/responses only rejected the prompt and
+# still let max_tokens reach max_tokens_cap.
+_DIALECTS = {
+    "chat": ("/v1/chat/completions", "max_tokens",
+             lambda text: {"messages": [{"role": "user", "content": text}]}),
+    "messages": ("/v1/messages", "max_tokens",
+                 lambda text: {"messages": [{"role": "user", "content": text}]}),
+    "responses": ("/v1/responses", "max_output_tokens", lambda text: {"input": text}),
+}
+
+
+@pytest.mark.parametrize("dialect", sorted(_DIALECTS))
+@pytest.mark.parametrize("stream", [False, True])
+def test_every_dialect_clamps_max_tokens_to_the_room_the_window_leaves(server, dialect, stream):
+    eng, base = server
+    path, key, body = _DIALECTS[dialect]
+    eng.context_window = 100
+    eng.calls.clear()
+    _post(base, path, {**body("hello world"), key: 500, "stream": stream}, stream=stream)
+    call = eng.calls[-1]
+    assert 0 < len(call["prompt_ids"]) < 100
+    assert call["max_tokens"] == 100 - len(call["prompt_ids"])
+    # absent: the engine default, still within the room left
+    eng.calls.clear()
+    _post(base, path, {**body("hello world"), "stream": stream}, stream=stream)
+    assert eng.calls[-1]["max_tokens"] == 100 - len(eng.calls[-1]["prompt_ids"])
+    # a request that fits is left alone
+    eng.calls.clear()
+    _post(base, path, {**body("hello world"), key: 7, "stream": stream}, stream=stream)
+    assert eng.calls[-1]["max_tokens"] == 7
+
+
+@pytest.mark.parametrize("dialect", sorted(_DIALECTS))
+def test_every_dialect_rejects_a_prompt_that_fills_the_window(server, dialect):
+    eng, base = server
+    path, key, body = _DIALECTS[dialect]
+    eng.context_window = 10
+    eng.calls.clear()
+    with pytest.raises(urllib.error.HTTPError) as e:
+        _post(base, path, {**body("word " * 20), key: 32})
+    assert e.value.code == 400
+    msg = json.loads(e.value.read())["error"]["message"]
+    if dialect == "messages":
+        # Claude Code's compact-and-retry matches this prefix: never reword it
+        assert msg.startswith("prompt is too long: ") and msg.endswith(" > 10 maximum")
+    else:
+        assert "context window is 10" in msg
+    assert eng.calls == []                           # rejected before prefill starts
+
+
+def test_output_budget_without_a_window_keeps_the_configured_cap():
+    eng = SimpleNamespace(max_tokens_cap=1000, default_max_tokens=777)
+    for window in (None, 0):
+        assert S._output_budget(eng, 10**6, None, window) == 777
+        assert S._output_budget(eng, 10**6, 5000, window) == 1000
+        assert S._output_budget(eng, 10**6, "bogus", window) == 777
+        assert S._output_budget(eng, 10**6, 0, window) == 1
+    assert S._output_budget(eng, 899, 5000, 900) == 1      # one token of room
+    assert S._output_budget(eng, 900, 5000, 900) is None   # none at all
+    assert S._output_budget(eng, 100, None, 900) == 777    # default fits the room
+    assert S._output_budget(eng, 400, None, 900) == 500    # default shrunk to the room
+
+
+def test_sigterm_releases_the_prefix_cache_then_dies_by_sigterm(tmp_path):
+    """launchctl stops end `serve` with SIGTERM. The handler releases the prefix cache (the
+    L2 spill files) and then ends the process exactly as the default SIGTERM would."""
+    import signal
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    marker = tmp_path / "released"
+    script = f"""
+import sys
+from types import SimpleNamespace
+from mlx_dspark import server as S
+
+class _Prefix:
+    l2_dir = None
+    def release(self):
+        open({str(marker)!r}, "w").write("ok")
+
+eng = SimpleNamespace(mode="baseline", model_id="m", target_repo="t", drafter_repo=None,
+                      prefix=_Prefix(), cap_controller=None, sampling_defaults={{}})
+S.run_server(eng, host="127.0.0.1", port=0)
+"""
+    src = str(Path(S.__file__).resolve().parents[1])
+    proc = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True,
+                            env={**__import__("os").environ, "PYTHONPATH": src})
+    try:
+        for line in proc.stdout:                      # wait for the banner: serving now
+            if "listening on" in line:
+                break
+        time.sleep(0.3)                               # into serve_forever
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=20) == -signal.SIGTERM
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert marker.read_text() == "ok"
