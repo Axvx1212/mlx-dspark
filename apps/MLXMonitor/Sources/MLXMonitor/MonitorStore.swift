@@ -9,7 +9,11 @@ import Observation
 final class MonitorStore {
     nonisolated static let primaryPort = 18129
     nonisolated static let primaryLabel = "local.inkling-mlx"
-    nonisolated static let defaultModelRepo = "thinkingmachines/Inkling-2-Mini"
+    nonisolated static let defaultModelRepo = DefaultModel.repo
+    /// Physical unified memory (sysctl hw.memsize), used to hide presets this Mac cannot run.
+    nonisolated static let physicalMemoryBytes: UInt64 = HardwareSampler.sysctlUInt64("hw.memsize") ?? 0
+    /// Fanless Macs (e.g. MacBook Air) never show the Fans row.
+    nonisolated static let hasFans: Bool = FanProbe.detectHasFans()
     nonisolated static let mlxDsparkBinary = "\(NSHomeDirectory())/.local/share/inkling-mlx/venv/bin/mlx-dspark"
     nonisolated static let baseDataDir = "\(NSHomeDirectory())/.local/share/inkling-mlx"
 
@@ -182,14 +186,45 @@ final class MonitorStore {
     }
 
     var estimatedParallelSlotsRemaining: Int {
-        guard hardware.memoryPressure == .normal else { return 0 }
-        let bytesPerSlot: UInt64 = 24 * 1_073_741_824
-        guard freeMemoryBytes >= 26 * 1_073_741_824 else { return 0 }
-        return max(1, Int((freeMemoryBytes - 2 * 1_073_741_824) / bytesPerSlot))
+        ParallelCapacity.slotsRemaining(
+            freeBytes: freeMemoryBytes,
+            slotBytes: parallelSlotBytes(instances),
+            pressure: hardware.memoryPressure
+        )
     }
 
     var canSafelySpawnParallel: Bool {
-        freeMemoryBytes >= 26 * 1_073_741_824 && hardware.memoryPressure == .normal
+        ParallelCapacity.canSpawn(
+            freeBytes: freeMemoryBytes,
+            slotBytes: parallelSlotBytes(instances),
+            pressure: hardware.memoryPressure
+        )
+    }
+
+    /// Display name of the model "+ Parallel" would spawn (the primary's reported model, else Ornith).
+    var parallelTargetName: String {
+        parallelTarget(instances).displayName
+    }
+
+    /// "Needs at least 9 GB free RAM…" text for the current parallel target.
+    var parallelRequiredLabel: String {
+        ParallelCapacity.requiredLabel(slotBytes: parallelSlotBytes(instances))
+    }
+
+    /// Display name the "Load" button would load on an unloaded instance.
+    func loadTargetName(for inst: ModelInstanceSnapshot) -> String {
+        DefaultModel.loadTarget(reported: inst.modelName).displayName
+    }
+
+    private func parallelTarget(_ list: [ModelInstanceSnapshot]) -> (repo: String, mode: String, displayName: String) {
+        let primary = list.first { $0.isPrimary }
+        return DefaultModel.loadTarget(reported: primary?.modelName)
+    }
+
+    private func parallelSlotBytes(_ list: [ModelInstanceSnapshot]) -> UInt64 {
+        let primary = list.first { $0.isPrimary }
+        let measured = (primary?.state.isReadyLike ?? false) ? (primary?.effectiveMemoryBytes ?? 0) : 0
+        return ParallelCapacity.slotBytes(model: parallelTarget(list).repo, measuredBytes: measured)
     }
 
     // MARK: - Non-Observed AppKit Accessors
@@ -206,7 +241,11 @@ final class MonitorStore {
         let free = latestHardware.totalMemoryBytes > latestHardware.usedMemoryBytes
             ? (latestHardware.totalMemoryBytes - latestHardware.usedMemoryBytes)
             : 0
-        return free >= 26 * 1_073_741_824 && latestHardware.memoryPressure == .normal
+        return ParallelCapacity.canSpawn(
+            freeBytes: free,
+            slotBytes: parallelSlotBytes(latestInstances),
+            pressure: latestHardware.memoryPressure
+        )
     }
 
     // MARK: - Kernel Event Watchers
@@ -465,7 +504,7 @@ final class MonitorStore {
 
         if isPopoverOpen {
             let now = CFAbsoluteTimeGetCurrent()
-            if (now - lastFanCheck) >= 2.0 {
+            if Self.hasFans && (now - lastFanCheck) >= 2.0 {
                 lastFanCheck = now
                 let fan = await ServerClient.fetchRouterFanStatus()
                 latestFanStatus = fan.status
@@ -584,8 +623,12 @@ final class MonitorStore {
         }
     }
 
-    func reloadInstance(port: Int, modelRepo: String = MonitorStore.defaultModelRepo, mode: String = "dflash") {
+    /// Loads `modelRepo` (or, when nil, the model the instance reports / was launched with, else Ornith).
+    func reloadInstance(port: Int, modelRepo: String? = nil, mode: String? = nil) {
         guard let client = clients[port] else { return }
+        let fallback = DefaultModel.loadTarget(reported: latestInstances.first { $0.port == port }?.modelName)
+        let modelRepo = modelRepo ?? fallback.repo
+        let mode = mode ?? (modelRepo == fallback.repo ? fallback.mode : "dflash")
         let short = modelRepo.components(separatedBy: "/").last ?? modelRepo
         showBanner("Loading \(short) on :\(port)…")
         Task {
@@ -618,7 +661,8 @@ final class MonitorStore {
     }
 
     func refreshModelCatalog(port: Int) {
-        let totalGB = Double(latestHardware.totalMemoryBytes) / 1_073_741_824.0
+        let memBytes = Self.physicalMemoryBytes > 0 ? Self.physicalMemoryBytes : latestHardware.totalMemoryBytes
+        let totalGB = Double(memBytes) / 1_073_741_824.0
         let loadedName = latestInstances.first(where: { $0.port == port })?.modelName
         if modelCatalog.isEmpty {
             modelCatalog = ModelCatalogBuilder.build(from: nil, loadedModelName: loadedName, totalRamGB: totalGB)
@@ -669,8 +713,10 @@ final class MonitorStore {
             showBanner("mlx-dspark binary not found")
             return
         }
+        let target = parallelTarget(latestInstances)
         guard canSafelySpawnParallelLive else {
-            showBanner("Low RAM headroom — need ≥26 GB free to spawn Inkling-2-Mini")
+            let need = ParallelCapacity.requiredLabel(slotBytes: parallelSlotBytes(latestInstances))
+            showBanner("Low RAM headroom — need ≥\(need) free to spawn \(target.displayName)")
             return
         }
 
@@ -689,8 +735,8 @@ final class MonitorStore {
         proc.executableURL = URL(fileURLWithPath: Self.mlxDsparkBinary)
         proc.arguments = [
             "serve",
-            "--model", Self.defaultModelRepo,
-            "--mode", "dflash",
+            "--model", target.repo,
+            "--mode", target.mode,
             "--host", "127.0.0.1",
             "--port", String(nextPort),
             "--context-window", "65536",
@@ -712,7 +758,7 @@ final class MonitorStore {
         do {
             try proc.run()
             managedPorts.insert(nextPort)
-            showBanner("Spawning parallel Inkling-2-Mini on :\(nextPort)…")
+            showBanner("Spawning parallel \(target.displayName) on :\(nextPort)…")
             Task {
                 try? await Task.sleep(nanoseconds: 400_000_000)
                 await self.refreshNow(fullDiscovery: true)

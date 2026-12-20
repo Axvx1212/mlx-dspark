@@ -148,8 +148,8 @@ struct PopoverView: View {
                 systemName: "plus",
                 isDisabled: !store.canSafelySpawnParallel,
                 help: store.canSafelySpawnParallel
-                    ? "Spawn a parallel Inkling-2-Mini server on the next free port (:18130+)"
-                    : "Needs at least 26 GB free RAM and normal memory pressure"
+                    ? "Spawn a parallel \(store.parallelTargetName) server on the next free port (:18130+)"
+                    : "Needs at least \(store.parallelRequiredLabel) free RAM and normal memory pressure"
             ) {
                 store.spawnParallelInstance()
             }
@@ -227,8 +227,8 @@ struct PopoverView: View {
                         systemName: "plus",
                         isDisabled: !store.canSafelySpawnParallel,
                         help: store.canSafelySpawnParallel
-                            ? "Spawn a parallel Inkling-2-Mini server on the next free port (:18130+)"
-                            : "Needs at least 26 GB free RAM and normal memory pressure"
+                            ? "Spawn a parallel \(store.parallelTargetName) server on the next free port (:18130+)"
+                            : "Needs at least \(store.parallelRequiredLabel) free RAM and normal memory pressure"
                     ) {
                         store.spawnParallelInstance()
                     }
@@ -794,23 +794,9 @@ struct PopoverView: View {
                     .clipped()
                 }
 
-                VStack(alignment: .leading, spacing: 3.5) {
-                    HStack {
-                        Label("Fans", systemImage: "fanblades")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(HudInk.primary(colorScheme))
-                        Spacer()
-                        Text(store.fanStatus)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(HudInk.secondary(colorScheme))
-                    }
-                    if !store.fanDetail.isEmpty {
-                        Text(store.fanDetail)
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(HudInk.muted(colorScheme))
-                    }
+                if MonitorStore.hasFans {
+                    fansRow
                 }
-                .help("MLX Spark requests 60% fan speed when two or more model instances are ready.")
 
                 // Unified Memory Section
                 VStack(alignment: .leading, spacing: 5.5) {
@@ -915,6 +901,26 @@ struct PopoverView: View {
         }
         .hudTileSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .animation(HudMotion.tabSwitch, value: store.displayDensity)
+    }
+
+    private var fansRow: some View {
+        VStack(alignment: .leading, spacing: 3.5) {
+            HStack {
+                Label("Fans", systemImage: "fanblades")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(HudInk.primary(colorScheme))
+                Spacer()
+                Text(store.fanStatus)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(HudInk.secondary(colorScheme))
+            }
+            if !store.fanDetail.isEmpty {
+                Text(store.fanDetail)
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(HudInk.muted(colorScheme))
+            }
+        }
+        .help("MLX Spark requests 60% fan speed when two or more model instances are ready.")
     }
 
     private var footerBar: some View {
@@ -1182,7 +1188,7 @@ struct PopoverView: View {
                 }
 
                 if inst.state == .noModel {
-                    BorderlessIconButton(systemName: "arrow.down.circle", help: "Load Inkling-2-Mini") {
+                    BorderlessIconButton(systemName: "arrow.down.circle", help: "Load \(store.loadTargetName(for: inst))") {
                         store.reloadInstance(port: inst.port)
                     }
                 } else if inst.state.isReadyLike {
