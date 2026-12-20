@@ -266,8 +266,8 @@ class _Slot:
     positions where the non-trimmable layer states were captured, enabling partial reuse
     below the boundary (trimmable layers come from ``snapshot`` trimmed back)."""
 
-    __slots__ = ("cache", "ctx", "is_checkpoint", "nontrim", "rung_positions", "rungs",
-                 "sid", "snapshot", "spilled", "tokens")
+    __slots__ = ("cache", "ctx", "is_checkpoint", "last_fold", "nontrim", "rung_positions",
+                 "rungs", "sid", "snapshot", "spilled", "tokens")
 
     def __init__(self, tokens, cache, ctx, sid: int, snapshot=None, rungs=None,
                  nontrim=None):
@@ -281,6 +281,10 @@ class _Slot:
         self.rungs: dict = rungs or {}   # pos -> [(layer_idx, state, meta_state)]
         self.rung_positions: list[int] = sorted(self.rungs)
         self.nontrim: list[int] = nontrim or []   # layer idxs non-trimmable at snapshot time
+        # The longest boundary checkpoint() folded into this slot when it created it: the
+        # previous request of the same conversation, now a rung (None if nothing was folded).
+        # A WARN shed and the rung cap both keep it; see PrefixCache.shed.
+        self.last_fold: int | None = None
 
 
 def _released(*_args, **_kwargs):
@@ -303,7 +307,8 @@ class PrefixCache:
         self.max_slots = max(1, slots)
         self.max_rungs = max(1, max_rungs)    # per-slot ladder cap (recurrent state is ~MBs
         #                                       to ~100s of MB per rung on big hybrids)
-        self.warn_keep_rungs = max(0, warn_keep_rungs)   # deepest rungs a WARN shed keeps
+        self.warn_keep_rungs = max(0, warn_keep_rungs)   # lowest-position rungs a WARN
+        #                                                  shed keeps (plus see shed())
         self.min_slot_tokens = max(0, min_slot_tokens)   # see _short_prompt_would_evict_long
         self.hits = 0
         self.partial_hits = 0                 # subset of hits that restored at a rung
@@ -432,11 +437,13 @@ class PrefixCache:
         if self._short_prompt_would_evict_long(n_prompt):
             return
         nontrim = [i for i, c in enumerate(cache) if not _layer_trimmable(c)]
+        last_fold = None
         for old in [s for s in self._slots
                     if s.is_checkpoint and len(s.tokens) < n_prompt
                     and tokens[:len(s.tokens)] == s.tokens]:
             # this prompt extends `old`'s boundary: keep its ladder, demote its boundary to
-            # a rung (its non-trimmable states are already in its snapshot), free the rest
+            # a rung (its non-trimmable states are already in its snapshot), free the rest.
+            # A spilled `old` is read back first; if that fails it is just dropped.
             if old.spilled and not self._load_checkpoint_spill(old):
                 self._slots.remove(old)
                 self._evict(old)
@@ -447,10 +454,13 @@ class PrefixCache:
             if b >= self.min_reuse and b not in rungs:
                 snap, _ = old.snapshot
                 rungs[b] = [(i, snap[i][0], snap[i][1]) for i in old.nontrim]
+            if b in rungs and (last_fold is None or b > last_fold):
+                last_fold = b                    # the request this prompt directly extends
             self._slots.remove(old)
             self._evict(old)
         slot = _Slot(tokens, None, None, self._next_sid, snapshot=_snapshot(cache, ctx),
                      rungs=rungs, nontrim=nontrim)
+        slot.last_fold = last_fold               # set before _cap_rungs, which protects it
         self._next_sid += 1
         self._slots.insert(0, slot)
         self._cap_rungs(slot)
@@ -515,19 +525,42 @@ class PrefixCache:
     def shed(self, level: str = "warn") -> dict:
         """Give memory back under OS pressure (see :mod:`~mlx_dspark.memory_guard`).
 
-        ``"warn"`` drops the interior rungs above each slot's ``warn_keep_rungs`` deepest
-        ones (and anything staged) but keeps every slot's boundary checkpoint / trim cache;
-        ``"critical"`` empties the cache. Slots are kept at WARN on purpose: the A/B (NOTES
-        "Memory-pressure guard") measured dropping a 27B conversation's checkpoint as a 36 s
-        re-prefill under pressure to free 0.6 GB, while the allocator-cache clear the guard
-        does alongside freed 1.3 GB for nothing. The deepest rungs are kept for the same
-        reason (issue #36): on a long static agent prefix they are the anchors every new
-        session restores from — ~130 MB each on a 27B hybrid, 130–260 s to rebuild — while
-        the shallow per-turn rungs above them are cheap to rebuild and hold most of the
-        ladder's RAM. Returns an
-        estimate of the bytes released and what was done, for the guard's log. Callers hold
-        the generation thread; a slot an in-flight request already acquired is not in
-        ``_slots`` (acquire removes it; ``store`` re-validates), so nothing live is touched.
+        ``"warn"`` drops rungs (and anything staged) but keeps every slot's boundary
+        checkpoint / trim cache, its ``warn_keep_rungs`` lowest-position rungs and its
+        ``last_fold`` rung. ``"critical"`` empties the cache.
+
+        Slots are kept at WARN on purpose: the A/B (NOTES "Memory-pressure guard") measured
+        dropping a 27B conversation's checkpoint as a 36 s re-prefill under pressure to free
+        0.6 GB, while the allocator-cache clear the guard does alongside freed 1.3 GB for
+        nothing. The lowest rungs are kept for the same reason (issue #36): on a long static
+        agent prefix they are the anchors every new session restores from (~130 MB each on
+        a 27B hybrid, 130-260 s to rebuild), while the per-request rungs above them hold
+        most of the ladder's RAM.
+
+        ``last_fold`` is the boundary of the previous request of the slot's conversation,
+        which :meth:`checkpoint` turned into a rung: the deepest state that any request
+        branching off the slot's last step can restore from. The case that needs it is a
+        one-shot side request that extends a conversation, such as T3 Code's "Suggest next
+        prompt" (the transcript, the final answer, then its own instruction). Its
+        checkpoint folds the conversation's slot into a rung of the side request's slot.
+        The user's real next turn extends the conversation but not the side request, so it
+        branches right after the final answer and can only restore at that folded boundary
+        or below. When WARN kept only the lowest two rungs, every turn start of a Pi session
+        on Ornith-1.5-9B fell back to turn 1's boundary and re-prefilled 0.9k, 3.3k and 5.3k
+        tokens at turns 2-4; keeping this rung brings that to 0.6k, 0.45k and 0.45k (replaying
+        the session's real prompts, with its side requests rebuilt from their logged lengths).
+        The highest rung is no substitute: a chunk or anchor rung can sit inside the side
+        request's own tail, past the branch point.
+
+        On a hybrid a rung holds only the recurrent layers' state, so it costs the same at
+        any depth: ~49 MB on Ornith-1.5-9B, ~130 MB on a 27B. That is at most one rung per
+        RAM-resident slot more than the lowest-two rule kept. ``warn_keep_rungs=0`` still
+        drops every rung.
+
+        Returns an estimate of the bytes released and what was done, for the guard's log.
+        Callers hold the generation thread. A trim slot an in-flight request acquired is not
+        in ``_slots`` (acquire removes it; ``store`` re-validates) and checkpoint restores
+        are copies, so nothing live is touched.
         """
         def slot_bytes(s) -> int:
             if s.snapshot is not None:
@@ -544,13 +577,15 @@ class PrefixCache:
             for s in self._slots:
                 if s.spilled:
                     continue
-                keep = sorted(s.rungs)[:self.warn_keep_rungs]
+                keep = set(sorted(s.rungs)[:self.warn_keep_rungs])
+                if self.warn_keep_rungs and s.last_fold in s.rungs:
+                    keep.add(s.last_fold)
                 s.rungs = {r: s.rungs[r] for r in keep}
                 s.rung_positions = sorted(s.rungs)
             self._pending_rungs = {}
             self._anchor = 0
-            action = (f"rungs dropped (deepest {self.warn_keep_rungs} kept), slots kept"
-                      if self.warn_keep_rungs else "rungs dropped, slots kept")
+            action = (f"rungs dropped (lowest {self.warn_keep_rungs} + last fold kept), "
+                      "slots kept" if self.warn_keep_rungs else "rungs dropped, slots kept")
         after = sum(slot_bytes(s) for s in self._slots)
         return {"action": action, "prefix_bytes_freed": max(before - after, 0),
                 "slots_dropped": slots_before - len(self._slots),
@@ -602,10 +637,12 @@ class PrefixCache:
     def _cap_rungs(self, slot: _Slot) -> None:
         """Bound the ladder's RAM: drop the rung with the smallest gap to its lower
         neighbor until at most ``max_rungs`` remain (keeps the ladder roughly spread —
-        the deep rungs near a shared system prompt are the reusable ones)."""
+        the low rungs near a shared system prompt are the reusable ones). Never drops
+        ``slot.last_fold``, which a WARN shed relies on finding (see :meth:`shed`)."""
         while len(slot.rungs) > self.max_rungs:
             pos = sorted(slot.rungs)
-            gaps = [(pos[i] - (pos[i - 1] if i else 0), pos[i]) for i in range(len(pos))]
+            gaps = [(pos[i] - (pos[i - 1] if i else 0), pos[i])
+                    for i in range(len(pos)) if pos[i] != slot.last_fold]
             slot.rungs.pop(min(gaps)[1])
         slot.rung_positions = sorted(slot.rungs)
 

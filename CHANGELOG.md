@@ -2,6 +2,11 @@
 
 All notable changes to `mlx-dspark`. Versions follow [SemVer](https://semver.org/) (pre-1.0: minor-ish features land as patch bumps).
 
+## [Unreleased]
+
+### Changed
+- **Prefix cache: a WARN memory shed also keeps the rung where each conversation's previous request ended.** When a request extends a cached conversation, its checkpoint turns the previous request's boundary into a rung; that rung now survives WARN alongside the two lowest, and the per-slot rung cap never drops it. A side request that extends a conversation, such as T3 Code's "Suggest next prompt" (the transcript, the final answer, then its own instruction), folds the conversation into its own slot. The user's next turn branches off it right after the final answer, so this rung is the deepest one it can restore from. Replaying a Pi session on Ornith-1.5-9B with a WARN shed after each side request, the three turn starts re-prefilled 9,545 tokens with only the lowest two rungs kept and 1,495 with this rung kept too. Cost: at most one more rung per conversation held in RAM, about 49 MB on Ornith-1.5-9B.
+
 ## [0.21.4] — 2026-11-26 — Speculative decoding up to 16% faster with mlx 0.32.5
 
 ### Faster
@@ -167,7 +172,7 @@ All notable changes to `mlx-dspark`. Versions follow [SemVer](https://semver.org
 ### Changed
 - **CPU co-prefill runs its CPU share in fp32 through Accelerate BLAS instead of bf16 through BNNS (issue #31, proposed and measured by @felix-ab).** Every SIGSEGV reported for the split (four crashes on two machines, all inside `matmul_bnns` → `BNNSFilterApplyTwoInputBatch` reading an unmapped address) was in BNNS, which mlx uses only for bf16/fp16 CPU GEMMs; fp32 goes to `cblas_sgemm`. The products are identical (a bf16×bf16 product is exact in fp32) and both routes accumulate in fp32, so outputs stay in the same fp-tie band. Cost: some of the prefill win — Qwen3.8-27B-4bit on an M4 Pro, 3-trial medians: split off 136 tok/s, bf16/BNNS 170 / 166 (2k / 4k), fp32/BLAS 157 / 158, i.e. 1.15–1.16× instead of 1.22–1.25× (@felix-ab measured +15–20% on the 6-bit). The fp32 route is calibrated under its own cache key (its balance point differs). `MLX_DSPARK_CPU_SPLIT_FP32=0` restores the bf16/BNNS route for an A/B. The 0.18.1 behaviour of suspending the split for the session on the first memory-pressure shed is kept: under pressure the split's win is not realized and the fp32 operands are larger.
 - **Prefix cache (checkpoint mode): a partial hit now inherits the rung ladder below its restore point (issue #36, @felix-ab).** A request restored from a rung checkpoints a slot that carries every rung at or below that rung (shared captures; restores copy). Before, such a slot held no rung below its own boundary, so once the LRU evicted the slot that first planted a static-prefix anchor, every later divergence below it — a new day's date line, a memory edit — was a full cold prefill (130–260 s on a 27B hybrid with a 15–30k-token agent prefix; 2–12 s with the ladder inherited, per the report).
-- **Prefix cache: a WARN memory shed keeps each slot's two deepest rungs (issue #36).** They are the static-prefix anchors new sessions restore from and cost minutes to rebuild on a long agent prefix; the shallow per-turn rungs above them hold most of the ladder's RAM and are still dropped. CRITICAL still empties the cache.
+- **Prefix cache: a WARN memory shed keeps each slot's two lowest-position rungs (issue #36).** They are the static-prefix anchors new sessions restore from and cost minutes to rebuild on a long agent prefix; the per-turn rungs above them hold most of the ladder's RAM and are still dropped. CRITICAL still empties the cache.
 - **Prefix cache: a short prompt (under 1024 tokens) no longer evicts slots at least 4× longer when the cache is full (issue #36).** Two unrelated short requests (a title call, a warm-up ping) used to push two 30k-token conversations out of the 2-slot LRU. Short-only workloads are unaffected: the guard only fires when every resident slot is that much longer.
 
 ### Fixed

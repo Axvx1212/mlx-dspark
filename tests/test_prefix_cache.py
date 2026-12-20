@@ -549,10 +549,10 @@ def _fill(pc, n_convs=2):
     return convs
 
 
-def test_shed_warn_drops_shallow_rungs_but_keeps_every_slot_and_the_deepest_rungs():
-    """The memory guard's WARN action: the shallow interior rungs go, every conversation
-    keeps its boundary checkpoint (dropping one measured as a 36 s re-prefill on a 27B under
-    pressure, for 0.6 GB) AND its deepest rungs — on a long static agent prefix those are the
+def test_shed_warn_drops_rungs_but_keeps_every_slot_and_the_lowest_rungs():
+    """The memory guard's WARN action: the rungs go, every conversation keeps its boundary
+    checkpoint (dropping one measured as a 36 s re-prefill on a 27B under pressure, for
+    0.6 GB) AND its lowest-position rungs: on a long static agent prefix those are the
     anchors every new session restores from, minutes to rebuild (issue #36)."""
     pc = PrefixCache(_mk_cache, _mk_ctx, min_reuse=4, slots=2)
     convs = _fill(pc)
@@ -560,7 +560,7 @@ def test_shed_warn_drops_shallow_rungs_but_keeps_every_slot_and_the_deepest_rung
     out = pc.shed("warn")
     assert out["action"].startswith("rungs dropped") and out["slots_dropped"] == 0
     assert out["rungs_dropped"] == 2
-    assert sorted(pc._slots[0].rungs) == [8, 16]          # the deepest two survive
+    assert sorted(pc._slots[0].rungs) == [8, 16]          # the lowest two survive
     assert len(pc.info()["slots"]) == 2
     assert pc.acquire(convs[1] + [9])[2] > 0      # both conversations still hit
     assert pc.acquire(convs[0] + [9])[2] > 0
@@ -568,6 +568,114 @@ def test_shed_warn_drops_shallow_rungs_but_keeps_every_slot_and_the_deepest_rung
     _fill(pc2)
     pc2._slots[0].rungs = {8: [], 16: []}
     assert pc2.shed("warn")["rungs_dropped"] == 2 and not pc2._slots[0].rungs
+
+
+def _serve_turn(pc, prompt, marks=(16,)):
+    """One request as the server drives a checkpoint-mode PrefixCache: acquire, prefill from
+    the reuse point with rungs at ``marks`` (+ the anchor acquire suggested), checkpoint at
+    the stable boundary (prompt - 1). Returns the reused length."""
+    cache, _, reuse = pc.acquire(prompt)
+    for c in cache:                       # LinearStateCache: resync `fed` after a restore
+        if isinstance(c, LinearStateCache) and c.cache[0]:
+            c.fed = int(str(c.cache[0]).split("@")[1])
+    stable = len(prompt) - 1
+    todo = set(marks)
+    anchor = pc.take_anchor()
+    if anchor:
+        todo.add(anchor)
+    pos = reuse
+    for m in sorted(m for m in todo if reuse < m < stable):
+        _feed(cache, m - pos)
+        pc.rung(cache, m)
+        pos = m
+    _feed(cache, stable - pos)
+    pc.checkpoint(cache, None, stable, prompt)
+    return reuse
+
+
+_GEN = [1, 2]          # the generation-prompt tail the stable boundary leaves out
+_USER = [900]          # stands in for "<|im_start|>user\n"
+
+
+def _agent_turn(pc, first, rounds=2):
+    """One agent turn: ``first``, then ``rounds`` tool rounds, each extending the previous
+    prompt exactly (as Pi's requests do). Returns the turn's last prompt."""
+    p = first
+    _serve_turn(pc, p)
+    for k in range(rounds):
+        p = p[:-1] + list(range(200 + 20 * k, 215 + 20 * k)) + _GEN
+        _serve_turn(pc, p)
+    return p
+
+
+def _turn_then_side_request(pc, side_marks=(16,)):
+    """A turn, then a one-shot side request that extends it (T3 Code's "Suggest next
+    prompt": the transcript + the final answer + its own instruction). Returns the turn's
+    last prompt, the final answer and the turn's last boundary."""
+    p = _agent_turn(pc, list(range(20)) + list(range(100, 110)) + _GEN)
+    last = len(p) - 1
+    answer = list(range(300, 308))
+    side = p[:-1] + answer + _USER + list(range(950, 970)) + _GEN
+    assert _serve_turn(pc, side, marks=side_marks) == last   # folds the turn's slot
+    return p, answer, last
+
+
+def test_warn_after_a_side_request_keeps_the_rung_the_next_turn_restores_from():
+    """Live regression (Ornith-1.5-9B, Pi through T3 Code, 16 GB Mac). The side request's
+    checkpoint folds the conversation's slot into a rung of its own slot. The real next turn
+    extends the conversation, not the side request: it branches right after the final answer
+    and can only restore at that folded boundary. A WARN shed that kept only the two lowest
+    rungs dropped it, so every turn start fell back to turn 1's boundary and re-prefilled
+    every turn since (0.9k, 3.3k, 5.3k tokens at turns 2-4)."""
+    pc = PrefixCache(_mk_mixed, None, min_reuse=4, checkpoint=True, slots=6)
+    p, answer, last = _turn_then_side_request(pc)
+    assert sorted(pc._slots[0].rungs) == [16, 31, 47, last]
+    pc.shed("warn")
+    nxt = p[:-1] + answer + _USER + list(range(500, 510)) + _GEN   # the real next turn
+    assert _serve_turn(pc, nxt) == last           # was 31, turn 1's boundary
+    assert pc.partial_hits == 1
+
+
+def test_warn_keeps_the_folded_boundary_not_a_rung_past_the_branch_point():
+    """Keeping the highest rung instead is not enough: a chunk or anchor rung can land in
+    the side request's own tail, past where the next turn branches off it."""
+    pc = PrefixCache(_mk_mixed, None, min_reuse=4, checkpoint=True, slots=6)
+    tail = 63 + 8 + len(_USER) + 4               # inside the side request's instruction
+    p, answer, last = _turn_then_side_request(pc, side_marks=(16, tail))
+    assert last == 63 and sorted(pc._slots[0].rungs) == [16, 31, 47, last, tail]
+    pc.shed("warn")
+    assert sorted(pc._slots[0].rungs) == [16, 31, last]
+    nxt = p[:-1] + answer + _USER + list(range(500, 510)) + _GEN
+    assert _serve_turn(pc, nxt) == last
+
+
+def test_warn_keeps_the_lowest_rungs_and_the_last_fold_and_frees_the_rest():
+    pc = PrefixCache(_mk_mixed, None, min_reuse=4, checkpoint=True, slots=6)
+    _agent_turn(pc, list(range(20)) + list(range(100, 110)) + _GEN, rounds=4)
+    slot = pc._slots[0]
+    assert sorted(slot.rungs) == [16, 31, 47, 63, 79] and slot.last_fold == 79
+    out = pc.shed("warn")
+    assert sorted(slot.rungs) == slot.rung_positions == [16, 31, 79]
+    assert out["rungs_dropped"] == 2
+    assert out["action"] == "rungs dropped (lowest 2 + last fold kept), slots kept"
+    assert pc.shed("critical")["action"] == "emptied"     # CRITICAL unchanged without L2
+    assert pc.info()["slots"] == []
+    pc0 = PrefixCache(_mk_mixed, None, min_reuse=4, checkpoint=True, warn_keep_rungs=0)
+    _agent_turn(pc0, list(range(20)) + list(range(100, 110)) + _GEN)
+    pc0.shed("warn")
+    assert pc0._slots[0].rungs == {}             # 0 still frees the whole ladder
+
+
+def test_rung_cap_never_drops_the_last_fold():
+    """A rung just under the folded boundary (an anchor) gives the folded boundary the
+    smallest gap, so the cap used to drop it, and a later WARN had nothing to keep."""
+    pc = PrefixCache(_mk_mixed, None, min_reuse=4, checkpoint=True, max_rungs=3)
+    p1 = list(range(40))
+    _serve_turn(pc, p1, marks=(10, 20, 36))      # boundary 39, a rung 3 tokens below it
+    _serve_turn(pc, p1[:-1] + list(range(100, 120)) + _GEN)
+    slot = pc._slots[0]
+    assert slot.last_fold == 39
+    assert sorted(slot.rungs) == [20, 36, 39]
 
 
 def test_shed_critical_empties_everything():
