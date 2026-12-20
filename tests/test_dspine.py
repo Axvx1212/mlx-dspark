@@ -348,7 +348,7 @@ def _tree_fixtures():
 
 
 @pytest.mark.parametrize("kind", ["dense", "hybrid"])
-def test_dflash_generate_with_a_dspine_head_reproduces_greedy(kind):
+def test_dflash_generate_with_a_dspine_head_reproduces_greedy(kind, monkeypatch):
     from mlx_dspark.generate import dflash_generate, greedy_generate
     from mlx_dspark.target import Target
 
@@ -365,9 +365,14 @@ def test_dflash_generate_with_a_dspine_head_reproduces_greedy(kind):
     for tree in (0, 11):
         res = dflash_generate(t, tok(), drafter, prompt_ids=prompt, max_new_tokens=40, tree=tree)
         assert res.token_ids[:40] == ref[:40]
+    # sampling builds lossless sampled trees (tree_sampling); MLX_DSPARK_SAMPLED_TREE=0 keeps chains
     sampled = dflash_generate(t, tok(), drafter, prompt_ids=prompt, max_new_tokens=8,
                               temperature=0.7, seed=1)
-    assert len(sampled.token_ids) >= 1 and sampled.tree_rounds == 0
+    assert len(sampled.token_ids) == 8 and sampled.tree_rounds > 0
+    monkeypatch.setattr("mlx_dspark.tree_sampling.SAMPLED_TREE_ENABLED", False)
+    sampled_chain = dflash_generate(t, tok(), drafter, prompt_ids=prompt, max_new_tokens=8,
+                                    temperature=0.7, seed=1)
+    assert len(sampled_chain.token_ids) == 8 and sampled_chain.tree_rounds == 0
 
 
 # ---------------------------------------------------------------- block mask (is_causal)
