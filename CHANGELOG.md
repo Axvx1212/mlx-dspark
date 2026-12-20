@@ -6,11 +6,21 @@ All notable changes to `mlx-dspark`. Versions follow [SemVer](https://semver.org
 
 ### Changed
 - **Prefix cache: a WARN memory shed also keeps the rung where each conversation's previous request ended.** When a request extends a cached conversation, its checkpoint turns the previous request's boundary into a rung; that rung now survives WARN alongside the two lowest, and the per-slot rung cap never drops it. A side request that extends a conversation, such as T3 Code's "Suggest next prompt" (the transcript, the final answer, then its own instruction), folds the conversation into its own slot. The user's next turn branches off it right after the final answer, so this rung is the deepest one it can restore from. Replaying a Pi session on Ornith-1.5-9B with a WARN shed after each side request, the three turn starts re-prefilled 9,545 tokens with only the lowest two rungs kept and 1,495 with this rung kept too. Cost: at most one more rung per conversation held in RAM, about 49 MB on Ornith-1.5-9B.
+- **Upgrade policy guards the prefix-cache, memory-guard, calibrate and wide-gemm hooks.** `AGENTS.md` shows how to run the pytest suites without touching the live venv.
+
+### Added
+- **`install_router.sh` / `install.sh --sync-pi-agent`:** opt-in merge of the `inkling-local` provider into `~/.pi/agent/models.json`; `--dry-run` prints the router plist.
+- **serve:** the L2 spill identity (model, kv-bits, mode), per-request spill/reload counts in the log, and spill-file cleanup on SIGTERM.
 
 ### Fixed
 - **SSD spill: a failed write no longer fails requests.** A full disk or a deleted spill directory raised out of the cache lookup, before the server's error handling, so every request that hit the cache returned HTTP 500 until the cache was reset. A conversation that can't be written now stays in RAM, as it would without the SSD tier; its partial file is removed and spilling pauses for a minute before trying again. A deleted directory is recreated. A reload that fails, or finds a file that isn't that conversation's, is a miss on that conversation only: the request still gets the next-best cached prefix. The first failure of each kind is logged; `/metrics` counts every spill, reload and failure under `prefix_cache.spill`.
 - **SSD spill: servers that share `--prefix-cache-dir` no longer load or delete each other's files.** File names were only a slot number, which every process counts from 0, so a second server overwrote the first one's files and the first then restored the other's state for its own prompt; a reset deleted every spill file in the directory. Each cache now writes only in its own `pc-<pid>-<random>` subdirectory (mode 0700, files 0600), locked while it lives, and removes it when the engine closes or the process exits normally. Subdirectories left by processes that didn't (a SIGTERM, a crash), partial writes included, are removed at the next start, as are spill files an older version wrote straight into the directory. Each file records its slot, a hash of its tokens and the mlx and mlx-lm versions, and a reload checks them.
 - **A CRITICAL memory shed keeps conversations already spilled to SSD.** They hold no RAM, so dropping them freed nothing and forced a cold prefill later.
+- **Memory guard: a WARN shed no longer runs between prefill chunks.** It wiped the prefill's staged rungs, so the next session re-prefilled cold; only CRITICAL runs there now. A pending WARN runs as soon as the request ends.
+- **ANE co-prefill: a CRITICAL shed mid-prefill now really suspends ANE for the session.** The running prefill used to reload the CoreML models it had just freed.
+- **`/v1/messages` and `/v1/responses` clamp `max_tokens` to the room the context window leaves**, like `/v1/chat/completions`. The Anthropic "prompt is too long" error is unchanged.
+- **`--mode lookup` and both batched paths report prefill time**, so the log, `/metrics` and the HUD no longer count prefill as decode.
+- **Router: merges the `inkling-local` provider into `models.json` instead of overwriting the file.** Other providers and hand edits are kept, including across model switches; writes are atomic and only happen on change.
 
 ## [0.21.4] — 2026-11-26 — Speculative decoding up to 16% faster with mlx 0.32.5
 
