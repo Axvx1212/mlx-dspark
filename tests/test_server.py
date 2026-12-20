@@ -1556,7 +1556,9 @@ def test_admin_models_reports_bandwidth_scale(server):
     bw = _get(base, "/admin/models")["bandwidth"]
     assert bw["reference_gb_s"] == 273.0 and bw["source"] in ("measured", "theoretical", "unknown")
     if bw["theoretical_gb_s"]:
-        assert bw["scale"] == pytest.approx(bw["theoretical_gb_s"] / 273.0, rel=1e-3)
+        # bandwidth_scale rounds to 3 places (up to 5e-4 off): a relative bound is tighter
+        # than that below 0.5x (a 120 GB/s Mac: 0.4396 -> 0.44). Same bound as test_diagnostics.
+        assert bw["scale"] == pytest.approx(bw["theoretical_gb_s"] / 273.0, abs=1e-3)
 
 
 class TestEngineSpecInfoTiles:
@@ -1694,6 +1696,7 @@ def test_swap_makes_thinking_default_sticky(monkeypatch):
 
     class _E:
         model_id = "m"
+        mode = "baseline"             # EngineHolder records the loaded mode for /health
 
         def close(self):
             pass
