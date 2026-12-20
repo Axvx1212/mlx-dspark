@@ -279,9 +279,8 @@ public enum RemoteProbe {
     try:
         d = json.load(open(os.path.expanduser('~/.t3-voice/userdata/server-runtime.json')))
         pid = int(d.get('pid') or 0)
-        if pid > 0:
-            os.kill(pid, 0)
-        print(int(d.get('port') or 0))
+        # Only report the port while that T3 server process is alive (Linux /proc check, no signals sent).
+        print(int(d.get('port') or 0) if pid > 0 and os.path.isdir('/proc/%d' % pid) else '')
     except Exception:
         print('')
     """

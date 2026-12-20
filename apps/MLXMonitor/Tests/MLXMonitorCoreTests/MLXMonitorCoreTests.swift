@@ -251,7 +251,8 @@ final class MLXMonitorCoreTests: XCTestCase {
         let entries16 = ModelCatalogBuilder.build(from: nil, loadedModelName: nil, totalRamGB: 16)
         let inkling16 = entries16.first(where: { $0.repo == "thinkingmachines/Inkling-2-Mini" })
         let qwen8 = entries16.first(where: { $0.repo == "mlx-community/Qwen3-8B-8bit" })
-        XCTAssertEqual(inkling16?.fits, false)
+        // Inkling-2-Mini needs a 32 GB Mac: below that it is hidden from the switcher, not just marked "won't fit".
+        XCTAssertNil(inkling16)
         XCTAssertEqual(qwen8?.fits, true)
     }
 }
