@@ -2827,6 +2827,24 @@ def _clamp_tokens(v, default: int = 2048, cap: int = 32768) -> int:
     return max(1, min(n, cap))
 
 
+def _output_budget(engine, n_prompt: int, requested, window: int | None) -> int | None:
+    """``max_tokens`` for a prompt of ``n_prompt`` tokens: the request's value (the engine
+    default when absent or invalid), clamped to ``[1, max_tokens_cap]`` and to the room the
+    context ``window`` leaves after the prompt. ``None`` when the prompt alone fills the
+    window; the caller then answers with its own dialect's 400 (Anthropic's wording is
+    load-bearing: see :func:`anthropic_api.context_overflow_error`). One rule for every
+    generation endpoint (/v1/chat/completions, /v1/completions, /v1/messages, /v1/responses),
+    so a client's choice of API cannot buy it a generation that runs past the window. The
+    caller reads ``window`` once and uses the same value in its error (a hot swap between
+    two reads would make them disagree)."""
+    cap = engine.max_tokens_cap
+    if window:
+        if n_prompt >= window:
+            return None
+        cap = min(cap, window - n_prompt)
+    return _clamp_tokens(requested, min(engine.default_max_tokens, cap), cap)
+
+
 # --------------------------------------------------------------------------- HTTP handler
 
 
@@ -3655,13 +3673,13 @@ def make_handler(engine: Engine, api_key: str | None):
             if prompt_ids is None:
                 return err
             window = getattr(engine, "context_window", None)
-            if window and len(prompt_ids) >= window:
+            max_tokens = _output_budget(engine, len(prompt_ids), req.get("max_tokens"), window)
+            if max_tokens is None:
                 # Phrased so Claude Code's automatic compact-and-retry recognises it.
                 return self._send_json(400, A.context_overflow_error(len(prompt_ids), window))
             temperature, top_p, top_k = _sampling(req, engine.sampling_defaults)
             params = {
-                "max_tokens": _clamp_tokens(req.get("max_tokens"), engine.default_max_tokens,
-                                            engine.max_tokens_cap),
+                "max_tokens": max_tokens,
                 "temperature": temperature, "top_p": top_p, "top_k": top_k,
                 "stop": A.norm_stop_sequences(req), "seed": None,
             }
@@ -3781,14 +3799,15 @@ def make_handler(engine: Engine, api_key: str | None):
             except Exception as e:  # noqa: BLE001 — any template failure is a 400, not a crash
                 return self._send_json(400, R.error_body(f"could not apply chat template: {e}"))
             window = getattr(engine, "context_window", None)
-            if window and len(prompt_ids) >= window:
+            max_tokens = _output_budget(engine, len(prompt_ids), req.get("max_output_tokens"),
+                                        window)
+            if max_tokens is None:
                 return self._send_json(400, R.error_body(
                     f"prompt is {len(prompt_ids)} tokens, this model's context window is "
                     f"{window}"))
             temperature, top_p, top_k = _sampling(req, engine.sampling_defaults)
             params = {
-                "max_tokens": _clamp_tokens(req.get("max_output_tokens"),
-                                            engine.default_max_tokens, engine.max_tokens_cap),
+                "max_tokens": max_tokens,
                 "temperature": temperature, "top_p": top_p, "top_k": top_k,
                 "stop": [], "seed": None,
             }
@@ -3875,22 +3894,21 @@ def make_handler(engine: Engine, api_key: str | None):
 
         def _run(self, req: dict, prompt_ids: list[int], *, chat: bool):
             window = getattr(engine, "context_window", None)
-            if window and len(prompt_ids) >= window:
+            max_tokens = _output_budget(
+                engine, len(prompt_ids),
+                req.get("max_tokens") or req.get("max_completion_tokens"), window)
+            if max_tokens is None:
                 return self._send_error(
                     400,
-                    f"prompt is {len(prompt_ids)} tokens, this model's context window is {window}",
+                    f"prompt is {len(prompt_ids)} tokens, this model's context window is "
+                    f"{window}",
                     "invalid_request_error",
                 )
             # request value > model's generation_config recommendation > library default —
             # explicit client settings always win; the model defaults only fill absences.
             temperature, top_p, top_k = _sampling(req, engine.sampling_defaults)
-            out_cap = engine.max_tokens_cap
-            if window:
-                out_cap = min(out_cap, max(1, window - len(prompt_ids)))
             params = {
-                "max_tokens": _clamp_tokens(
-                    req.get("max_tokens") or req.get("max_completion_tokens"),
-                    min(engine.default_max_tokens, out_cap), out_cap),
+                "max_tokens": max_tokens,
                 "temperature": temperature, "top_p": top_p, "top_k": top_k,
                 "presence_penalty": float(req.get("presence_penalty") or 0.0),
                 "frequency_penalty": float(req.get("frequency_penalty") or 0.0),

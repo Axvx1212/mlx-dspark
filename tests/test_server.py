@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
@@ -1759,3 +1760,68 @@ def test_chat_completions_clamps_max_tokens_to_remaining_context_window(server):
     assert len(eng.calls) == 1
     call = eng.calls[-1]
     assert call["max_tokens"] == 100 - len(call["prompt_ids"])
+
+
+# The three generation dialects share one output budget (S._output_budget): a prompt that
+# fills the context window is a 400 in the dialect's own words, and max_tokens never runs
+# past window - prompt. Before, /v1/messages and /v1/responses only rejected the prompt and
+# still let max_tokens reach max_tokens_cap.
+_DIALECTS = {
+    "chat": ("/v1/chat/completions", "max_tokens",
+             lambda text: {"messages": [{"role": "user", "content": text}]}),
+    "messages": ("/v1/messages", "max_tokens",
+                 lambda text: {"messages": [{"role": "user", "content": text}]}),
+    "responses": ("/v1/responses", "max_output_tokens", lambda text: {"input": text}),
+}
+
+
+@pytest.mark.parametrize("dialect", sorted(_DIALECTS))
+@pytest.mark.parametrize("stream", [False, True])
+def test_every_dialect_clamps_max_tokens_to_the_room_the_window_leaves(server, dialect, stream):
+    eng, base = server
+    path, key, body = _DIALECTS[dialect]
+    eng.context_window = 100
+    eng.calls.clear()
+    _post(base, path, {**body("hello world"), key: 500, "stream": stream}, stream=stream)
+    call = eng.calls[-1]
+    assert 0 < len(call["prompt_ids"]) < 100
+    assert call["max_tokens"] == 100 - len(call["prompt_ids"])
+    # absent: the engine default, still within the room left
+    eng.calls.clear()
+    _post(base, path, {**body("hello world"), "stream": stream}, stream=stream)
+    assert eng.calls[-1]["max_tokens"] == 100 - len(eng.calls[-1]["prompt_ids"])
+    # a request that fits is left alone
+    eng.calls.clear()
+    _post(base, path, {**body("hello world"), key: 7, "stream": stream}, stream=stream)
+    assert eng.calls[-1]["max_tokens"] == 7
+
+
+@pytest.mark.parametrize("dialect", sorted(_DIALECTS))
+def test_every_dialect_rejects_a_prompt_that_fills_the_window(server, dialect):
+    eng, base = server
+    path, key, body = _DIALECTS[dialect]
+    eng.context_window = 10
+    eng.calls.clear()
+    with pytest.raises(urllib.error.HTTPError) as e:
+        _post(base, path, {**body("word " * 20), key: 32})
+    assert e.value.code == 400
+    msg = json.loads(e.value.read())["error"]["message"]
+    if dialect == "messages":
+        # Claude Code's compact-and-retry matches this prefix: never reword it
+        assert msg.startswith("prompt is too long: ") and msg.endswith(" > 10 maximum")
+    else:
+        assert "context window is 10" in msg
+    assert eng.calls == []                           # rejected before prefill starts
+
+
+def test_output_budget_without_a_window_keeps_the_configured_cap():
+    eng = SimpleNamespace(max_tokens_cap=1000, default_max_tokens=777)
+    for window in (None, 0):
+        assert S._output_budget(eng, 10**6, None, window) == 777
+        assert S._output_budget(eng, 10**6, 5000, window) == 1000
+        assert S._output_budget(eng, 10**6, "bogus", window) == 777
+        assert S._output_budget(eng, 10**6, 0, window) == 1
+    assert S._output_budget(eng, 899, 5000, 900) == 1      # one token of room
+    assert S._output_budget(eng, 900, 5000, 900) is None   # none at all
+    assert S._output_budget(eng, 100, None, 900) == 777    # default fits the room
+    assert S._output_budget(eng, 400, None, 900) == 500    # default shrunk to the room
