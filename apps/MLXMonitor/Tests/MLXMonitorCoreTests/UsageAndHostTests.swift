@@ -357,7 +357,119 @@ final class UsageMathTests: XCTestCase {
     }
 }
 
-// MARK: - 4. Compact summary
+// MARK: - 4. Usage button indicator (lowest left per provider)
+
+final class UsageIndicatorTests: XCTestCase {
+    private func claudeA() throws -> [UsageLimit] {
+        try ClaudeUsageParser.parseEnvelope(UAH.claudeEnvelope(UAH.claudeTextA), now: UAH.now)
+    }
+
+    private func agy() throws -> [UsageLimit] {
+        try AntigravityUsageParser.parse(Data(UAH.agyJSON.utf8), now: UAH.now)
+    }
+
+    private func limit(_ id: String, _ title: String, _ left: Int) -> UsageLimit {
+        UsageLimit(id: id, label: title.uppercased(), title: title, leftPercent: left, resetsAt: nil, windowSeconds: nil)
+    }
+
+    func testThisMacLowestPerProviderAndSeverity() throws {
+        let claude = UsageIndicator.bar(provider: "Claude", limits: try claudeA(), refreshFailed: false)
+        guard case .lowest(let c) = claude.state else { return XCTFail("claude: \(claude.state)") }
+        XCTAssertEqual(c.title, "Fable", "Fable 9% is below weekly 26%")
+        XCTAssertEqual(claude.fraction, 0.09, accuracy: 1e-9)
+        XCTAssertEqual(claude.severity, .nearLimit)
+
+        let antigravity = UsageIndicator.bar(provider: "Antigravity", limits: try agy(), refreshFailed: false)
+        guard case .lowest(let a) = antigravity.state else { return XCTFail("agy: \(antigravity.state)") }
+        XCTAssertEqual(a.id, "agy.gemini-weekly", "Gemini weekly 1% is the lowest of the four")
+        XCTAssertEqual(antigravity.fraction, 0.01, accuracy: 1e-9)
+        XCTAssertEqual(antigravity.severity, .nearLimit)
+    }
+
+    func testTooltipAndAccessibilityNameEachProvidersLowestLimit() throws {
+        let bars = [
+            UsageIndicator.bar(provider: "Claude", limits: try claudeA(), refreshFailed: false),
+            UsageIndicator.bar(provider: "Antigravity", limits: try agy(), refreshFailed: false),
+        ]
+        XCTAssertEqual(UsageIndicator.tooltip(bars), "Claude Fable 9% left · Antigravity weekly 1% left")
+        XCTAssertEqual(
+            UsageIndicator.accessibilityLabel(bars),
+            "Usage limits: Claude Fable 9% left, Antigravity weekly 1% left"
+        )
+    }
+
+    func testSeverityFollowsTheLowestLimitAtTheThresholds() {
+        func sev(_ left: Int) -> LimitSeverity? {
+            UsageIndicator.bar(
+                provider: "P",
+                limits: [limit("a", "Weekly", 80), limit("b", "Session", left)],
+                refreshFailed: false
+            ).severity
+        }
+        XCTAssertEqual(sev(31), .normal, "> 30% left is neutral")
+        XCTAssertEqual(sev(30), .low, "≤ 30% left is amber")
+        XCTAssertEqual(sev(11), .low)
+        XCTAssertEqual(sev(10), .nearLimit, "≤ 10% left is red")
+        XCTAssertEqual(sev(0), .nearLimit)
+    }
+
+    func testTieKeepsTheFirstListedLimitAndNamesKeepModelCapitals() {
+        let bar = UsageIndicator.bar(
+            provider: "Antigravity",
+            limits: [limit("x", "Claude and GPT weekly", 40), limit("y", "Weekly", 40)],
+            refreshFailed: false
+        )
+        XCTAssertEqual(bar.phrase, "Antigravity Claude and GPT weekly 40% left")
+        XCTAssertEqual(bar.severity, .normal)
+        XCTAssertEqual(UsageIndicator.limitName(limit("s", "Session", 1)), "session")
+        XCTAssertEqual(UsageIndicator.limitName(limit("f", "Fable", 1)), "Fable")
+    }
+
+    func testHomeserverIsASingleClaudeBar() throws {
+        // homeserver: session not started (100% left), weekly 96% left.
+        let limits = try ClaudeUsageParser.parseEnvelope(UAH.claudeEnvelope(UAH.claudeTextB), now: UAH.now)
+        let bars = [UsageIndicator.bar(provider: "Claude", limits: limits, refreshFailed: false)]
+        XCTAssertEqual(bars.count, 1)
+        XCTAssertEqual(bars[0].severity, .normal)
+        XCTAssertEqual(bars[0].fraction, 0.96, accuracy: 1e-9)
+        XCTAssertEqual(UsageIndicator.tooltip(bars), "Claude weekly 96% left")
+        XCTAssertEqual(UsageIndicator.accessibilityLabel(bars), "Usage limits: Claude weekly 96% left")
+    }
+
+    func testUnavailableAndStaleShowAnEmptyGreyBar() throws {
+        // A failed refresh hides the older cached value instead of showing it as current.
+        let stale = UsageIndicator.bar(provider: "Claude", limits: try claudeA(), refreshFailed: true)
+        XCTAssertEqual(stale.state, .unavailable)
+        XCTAssertEqual(stale.fraction, 0)
+        XCTAssertNil(stale.severity)
+        XCTAssertFalse(stale.isAvailable)
+        XCTAssertEqual(stale.phrase, "Claude unavailable")
+
+        let never = UsageIndicator.bar(provider: "Antigravity", limits: nil, refreshFailed: true)
+        XCTAssertEqual(never.state, .unavailable)
+
+        let unreachable = UsageIndicator.bar(
+            provider: "Claude", limits: try claudeA(), refreshFailed: false, hostUnreachable: true
+        )
+        XCTAssertEqual(unreachable.state, .unavailable)
+
+        let empty = UsageIndicator.bar(provider: "Claude", limits: [], refreshFailed: false)
+        XCTAssertEqual(empty.state, .unavailable)
+
+        let checking = UsageIndicator.bar(provider: "Claude", limits: nil, refreshFailed: false)
+        XCTAssertEqual(checking.state, .checking)
+        XCTAssertEqual(checking.fraction, 0)
+        XCTAssertNil(checking.severity)
+        XCTAssertEqual(checking.phrase, "Claude checking…")
+
+        let mixed = [stale, UsageIndicator.bar(provider: "Antigravity", limits: try agy(), refreshFailed: false)]
+        XCTAssertEqual(UsageIndicator.tooltip(mixed), "Claude unavailable · Antigravity weekly 1% left")
+        XCTAssertEqual(UsageIndicator.accessibilityLabel(mixed), "Usage limits: Claude unavailable, Antigravity weekly 1% left")
+        XCTAssertEqual(UsageIndicator.tooltip([]), "Usage limits unavailable")
+    }
+}
+
+// MARK: - 4b. Compact summary
 
 final class UsageSummaryTests: XCTestCase {
     func testClaudeWeeklyThenLowerLimitsAndAntigravityLowestOnly() throws {
@@ -560,6 +672,56 @@ final class T3SessionMapperTests: XCTestCase {
         XCTAssertEqual(T3SessionMapper.modelDisplayName("claude-opus-5-5"), "Opus 5.5")
         XCTAssertEqual(T3SessionMapper.modelDisplayName("claude-fable-5-2[1m]"), "Fable 5.2")
         XCTAssertEqual(T3SessionMapper.modelDisplayName("gpt-5.5-codex"), "gpt-5.5-codex")
+    }
+
+    private func session(_ id: String, model: String?, effort: String?) -> T3Session {
+        T3Session(
+            id: id, title: id, status: "running", model: model, effort: effort, fastMode: false,
+            runtimeMode: nil, branch: nil, provider: nil, startedAt: nil
+        )
+    }
+
+    func testStripSummaryDedupesModelsAndEfforts() {
+        let sessions = [
+            session("a", model: "Opus 5.5", effort: "xhigh"),
+            session("b", model: "Opus 5.5", effort: "high"),
+            session("c", model: "Opus 5.5", effort: "xhigh"),
+        ]
+        let s = T3SessionMapper.stripSummary(sessions)
+        XCTAssertEqual(s.title, "3 sessions")
+        XCTAssertEqual(s.detail, "Opus 5.5 · high, xhigh", "each effort once, low → high order")
+        XCTAssertTrue(s.hasSessions)
+    }
+
+    func testStripSummarySeveralModelsMostUsedFirst() throws {
+        // Fixture: Opus 5.5 · xhigh (running) and Sonnet 4.5 · high (waiting), one each: list order.
+        let fixture = T3SessionMapper.stripSummary(try mapped())
+        XCTAssertEqual(fixture.title, "2 sessions")
+        XCTAssertEqual(fixture.detail, "Opus 5.5 · xhigh / Sonnet 4.5 · high")
+
+        let sessions = [
+            session("a", model: "Sonnet 5.5", effort: "medium"),
+            session("b", model: "Opus 5.5", effort: "max"),
+            session("c", model: "Opus 5.5", effort: "low"),
+            session("d", model: nil, effort: "high"),
+            session("e", model: "  ", effort: nil),
+        ]
+        XCTAssertEqual(
+            T3SessionMapper.stripSummary(sessions).detail,
+            "Opus 5.5 · low, max / Sonnet 5.5 · medium / high",
+            "Opus has two sessions so leads; model-less sessions add only their effort"
+        )
+    }
+
+    func testStripSummarySingularAndEmpty() {
+        let one = T3SessionMapper.stripSummary([session("a", model: "Opus 5.5", effort: nil)])
+        XCTAssertEqual(one.title, "1 session")
+        XCTAssertEqual(one.detail, "Opus 5.5")
+
+        let none = T3SessionMapper.stripSummary([])
+        XCTAssertEqual(none.title, "No running sessions")
+        XCTAssertEqual(none.detail, "")
+        XCTAssertFalse(none.hasSessions)
     }
 
     func testCompactLine() throws {

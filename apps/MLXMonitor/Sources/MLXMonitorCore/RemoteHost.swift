@@ -734,4 +734,85 @@ public enum T3SessionMapper {
         }
         return line
     }
+
+    /// One-line sessions strip: "2 sessions" + "Opus 5.5 · high, xhigh".
+    public static func stripSummary(_ sessions: [T3Session]) -> SessionStripSummary {
+        guard !sessions.isEmpty else {
+            return SessionStripSummary(title: "No running sessions", detail: "", hasSessions: false)
+        }
+        let title = sessions.count == 1 ? "1 session" : "\(sessions.count) sessions"
+        return SessionStripSummary(title: title, detail: modelsInUse(sessions), hasSessions: true)
+    }
+
+    /// Models in use, each with its distinct efforts: "Opus 5.5 · high, xhigh".
+    /// Several models: the most used first (ties keep list order), joined by " / ".
+    /// Efforts run low → max; unknown efforts follow in list order. Sessions without a model add only their
+    /// efforts, at the end.
+    public static func modelsInUse(_ sessions: [T3Session]) -> String {
+        struct Group {
+            let model: String?
+            var count = 0
+            var efforts: [String] = []
+        }
+        var groups: [Group] = []
+        for s in sessions {
+            let model = s.model.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+            let idx: Int
+            if let i = groups.firstIndex(where: { $0.model == model }) {
+                idx = i
+            } else {
+                groups.append(Group(model: model))
+                idx = groups.count - 1
+            }
+            groups[idx].count += 1
+            if let e = s.effort?.trimmingCharacters(in: .whitespaces), !e.isEmpty,
+               !groups[idx].efforts.contains(e) {
+                groups[idx].efforts.append(e)
+            }
+        }
+        let ordered = groups.enumerated()
+            .sorted { a, b in
+                // Named models first (most used first, ties keep list order); model-less efforts last.
+                let na = a.element.model == nil, nb = b.element.model == nil
+                if na != nb { return nb }
+                if a.element.count != b.element.count { return a.element.count > b.element.count }
+                return a.offset < b.offset
+            }
+            .map(\.element)
+        let parts: [String] = ordered.compactMap { g in
+            let efforts = sortEfforts(g.efforts).joined(separator: ", ")
+            switch (g.model, efforts.isEmpty) {
+            case (let m?, false): return "\(m) · \(efforts)"
+            case (let m?, true): return m
+            case (nil, false): return efforts
+            case (nil, true): return nil
+            }
+        }
+        return parts.joined(separator: " / ")
+    }
+
+    private static let effortOrder = ["minimal", "low", "medium", "high", "xhigh", "max"]
+
+    static func sortEfforts(_ efforts: [String]) -> [String] {
+        efforts.enumerated().sorted { a, b in
+            let ra = effortOrder.firstIndex(of: a.element.lowercased()) ?? effortOrder.count
+            let rb = effortOrder.firstIndex(of: b.element.lowercased()) ?? effortOrder.count
+            return ra != rb ? ra < rb : a.offset < b.offset
+        }.map(\.element)
+    }
+}
+
+/// Text of the collapsed sessions strip.
+public struct SessionStripSummary: Equatable, Sendable {
+    /// "2 sessions", "1 session", "No running sessions".
+    public let title: String
+    /// Models and efforts in use, e.g. "Opus 5.5 · high, xhigh"; empty when there are no sessions.
+    public let detail: String
+    public let hasSessions: Bool
+
+    public init(title: String, detail: String, hasSessions: Bool) {
+        self.title = title
+        self.detail = detail
+        self.hasSessions = hasSessions
+    }
 }

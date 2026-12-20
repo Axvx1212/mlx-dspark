@@ -509,6 +509,101 @@ public enum AntigravityUsageParser {
     }
 }
 
+// MARK: - Usage Button Indicator (lowest limit left per provider)
+
+/// What one provider's mini bar in the host-bar usage button shows.
+public enum UsageIndicatorState: Equatable, Sendable {
+    /// The provider's limit with the least left.
+    case lowest(UsageLimit)
+    /// Never fetched yet (first request still running).
+    case checking
+    /// The last refresh failed (even if an older value exists) or the host is unreachable.
+    case unavailable
+}
+
+/// One mini bar: fill = the provider's lowest share left, coloured by that limit's severity.
+public struct UsageIndicatorBar: Equatable, Sendable {
+    public let provider: String
+    public let state: UsageIndicatorState
+
+    public init(provider: String, state: UsageIndicatorState) {
+        self.provider = provider
+        self.state = state
+    }
+
+    /// Fill fraction (0 ... 1); 0 when there is no usable value (empty grey bar).
+    public var fraction: Double {
+        if case .lowest(let l) = state { return l.leftFraction }
+        return 0
+    }
+
+    /// Severity colour for the fill, nil when there is no usable value.
+    public var severity: LimitSeverity? {
+        if case .lowest(let l) = state { return l.severity }
+        return nil
+    }
+
+    public var isAvailable: Bool { severity != nil }
+
+    /// "Claude Fable 9% left", "Antigravity weekly 1% left", "Claude unavailable", "Claude checking…".
+    public var phrase: String {
+        switch state {
+        case .lowest(let l): return "\(provider) \(UsageIndicator.limitName(l)) \(l.leftPercent)% left"
+        case .checking: return "\(provider) checking…"
+        case .unavailable: return "\(provider) unavailable"
+        }
+    }
+}
+
+public enum UsageIndicator {
+    /// The limit with the least left; the first one listed wins a tie. Nil for an empty list.
+    public static func lowest(_ limits: [UsageLimit]) -> UsageLimit? {
+        var best: UsageLimit?
+        for l in limits where best == nil || l.leftPercent < best!.leftPercent {
+            best = l
+        }
+        return best
+    }
+
+    /// One provider's bar. A failed refresh (`refreshFailed`) or an unreachable host shows "unavailable"
+    /// even when an older value is cached: a stale number must not look current.
+    public static func bar(
+        provider: String,
+        limits: [UsageLimit]?,
+        refreshFailed: Bool,
+        hostUnreachable: Bool = false
+    ) -> UsageIndicatorBar {
+        if hostUnreachable || refreshFailed {
+            return UsageIndicatorBar(provider: provider, state: .unavailable)
+        }
+        guard let limits else { return UsageIndicatorBar(provider: provider, state: .checking) }
+        guard let low = lowest(limits) else { return UsageIndicatorBar(provider: provider, state: .unavailable) }
+        return UsageIndicatorBar(provider: provider, state: .lowest(low))
+    }
+
+    /// Limit name inside a sentence: window names are lower-cased ("weekly", "session"),
+    /// model and group names keep their capitals ("Fable", "Claude and GPT weekly").
+    public static func limitName(_ l: UsageLimit) -> String {
+        let t = l.title.trimmingCharacters(in: .whitespaces)
+        switch t.lowercased() {
+        case "session", "weekly": return t.lowercased()
+        default: return t
+        }
+    }
+
+    /// Hover tooltip: "Claude Fable 9% left · Antigravity weekly 1% left".
+    public static func tooltip(_ bars: [UsageIndicatorBar]) -> String {
+        guard !bars.isEmpty else { return "Usage limits unavailable" }
+        return bars.map(\.phrase).joined(separator: " · ")
+    }
+
+    /// VoiceOver label: "Usage limits: Claude Fable 9% left, Antigravity weekly 1% left".
+    public static func accessibilityLabel(_ bars: [UsageIndicatorBar]) -> String {
+        guard !bars.isEmpty else { return "Usage limits unavailable" }
+        return "Usage limits: " + bars.map(\.phrase).joined(separator: ", ")
+    }
+}
+
 // MARK: - Compact Summary
 
 public struct CompactLimitSegment: Equatable, Sendable {
