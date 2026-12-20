@@ -569,22 +569,52 @@ public enum ModelCatalogBuilder {
         public let ramLabel: String
         public let ramGB: Double
         public let mode: String
+        /// Hide this preset entirely on Macs with less unified memory than this (GB).
+        public let minUnifiedMemoryGB: Double?
+
+        public init(
+            repo: String,
+            displayName: String,
+            ramLabel: String,
+            ramGB: Double,
+            mode: String,
+            minUnifiedMemoryGB: Double? = nil
+        ) {
+            self.repo = repo
+            self.displayName = displayName
+            self.ramLabel = ramLabel
+            self.ramGB = ramGB
+            self.mode = mode
+            self.minUnifiedMemoryGB = minUnifiedMemoryGB
+        }
     }
 
+    /// Unified memory below which the Inkling-2-Mini presets are hidden (they need ~21 GB active).
+    public static let inklingMinUnifiedMemoryGB: Double = 32
+
     public static let curated: [CuratedPreset] = [
+        CuratedPreset(
+            repo: DefaultModel.repo,
+            displayName: DefaultModel.displayName,
+            ramLabel: DefaultModel.ramLabel,
+            ramGB: DefaultModel.ramGB,
+            mode: DefaultModel.mode
+        ),
         CuratedPreset(
             repo: "thinkingmachines/Inkling-2-Mini",
             displayName: "Inkling-2-Mini",
             ramLabel: "~21 GB",
             ramGB: 21.5,
-            mode: "dflash"
+            mode: "dflash",
+            minUnifiedMemoryGB: inklingMinUnifiedMemoryGB
         ),
         CuratedPreset(
             repo: "OpenUncensored/Inkling-2-Mini-Uncensored",
             displayName: "Inkling-2-Mini-Uncensored",
             ramLabel: "~21 GB",
             ramGB: 21.5,
-            mode: "dflash"
+            mode: "dflash",
+            minUnifiedMemoryGB: inklingMinUnifiedMemoryGB
         ),
         CuratedPreset(
             repo: "mlx-community/Qwen3-14B-8bit",
@@ -631,6 +661,10 @@ public enum ModelCatalogBuilder {
         for preset in curated {
             let key = preset.repo.lowercased()
             seen.insert(key)
+            if !isPresetAllowed(preset, totalRamGB: totalRamGB) {
+                // Too little unified memory: never offer it (also keeps it out of the registry pass below).
+                continue
+            }
             let reg = registryByRepo[key]
             let isCached = (reg?.target_installed == true) || installedSet.contains(key)
             let ramGB = reg?.ram_gb ?? preset.ramGB
@@ -678,5 +712,91 @@ public enum ModelCatalogBuilder {
         }
 
         return entries
+    }
+
+    /// `false` when the preset needs more unified memory than this Mac has.
+    /// Unknown RAM (`<= 0`) never hides anything.
+    public static func isPresetAllowed(_ preset: CuratedPreset, totalRamGB: Double) -> Bool {
+        guard let minGB = preset.minUnifiedMemoryGB, totalRamGB > 0 else { return true }
+        return totalRamGB >= minGB
+    }
+
+    /// Curated preset for a repo id or short model name (case-insensitive), if any.
+    public static func preset(matching nameOrRepo: String) -> CuratedPreset? {
+        let key = nameOrRepo.lowercased()
+        return curated.first { p in
+            p.repo.lowercased() == key
+                || (p.repo.components(separatedBy: "/").last?.lowercased() ?? "") == key
+                || p.displayName.lowercased() == key
+        }
+    }
+}
+
+// MARK: - Default Model
+
+/// The model the HUD falls back to when the server reports nothing loaded.
+public enum DefaultModel {
+    public static let repo = "ornith-ai/Ornith-1.5-9B-MLX-4bit"
+    public static let displayName = "Ornith-1.5-9B"
+    public static let ramLabel = "~7 GB"
+    public static let ramGB: Double = 7.0
+    public static let mode = "lookup"
+
+    /// Display name for an instance: what the server reports, else the default.
+    public static func displayName(reported: String?) -> String {
+        guard let reported = reported?.trimmingCharacters(in: .whitespacesAndNewlines), !reported.isEmpty else {
+            return displayName
+        }
+        if let preset = ModelCatalogBuilder.preset(matching: reported) {
+            return preset.displayName
+        }
+        return reported.components(separatedBy: "/").last ?? reported
+    }
+
+    /// Repo + mode to (re)load: the reported model when it maps to a repo, else the default.
+    public static func loadTarget(reported: String?) -> (repo: String, mode: String, displayName: String) {
+        if let reported = reported?.trimmingCharacters(in: .whitespacesAndNewlines), !reported.isEmpty {
+            if let preset = ModelCatalogBuilder.preset(matching: reported) {
+                return (preset.repo, preset.mode, preset.displayName)
+            }
+            if reported.contains("/") {
+                return (reported, "dflash", reported.components(separatedBy: "/").last ?? reported)
+            }
+        }
+        return (repo, mode, displayName)
+    }
+}
+
+// MARK: - Parallel Spawn Capacity
+
+public enum ParallelCapacity {
+    public static let headroomBytes: UInt64 = 2 * 1_073_741_824
+
+    /// Estimated resident bytes for one more instance of `model` (preset RAM estimate, else measured, else 24 GB).
+    public static func slotBytes(model: String?, measuredBytes: UInt64) -> UInt64 {
+        if let model, let preset = ModelCatalogBuilder.preset(matching: model) {
+            return UInt64(preset.ramGB * 1_073_741_824)
+        }
+        if measuredBytes > 0 { return measuredBytes }
+        return 24 * 1_073_741_824
+    }
+
+    public static func requiredFreeBytes(slotBytes: UInt64) -> UInt64 {
+        slotBytes + headroomBytes
+    }
+
+    public static func canSpawn(freeBytes: UInt64, slotBytes: UInt64, pressure: MemoryPressureLevel) -> Bool {
+        pressure == .normal && freeBytes >= requiredFreeBytes(slotBytes: slotBytes)
+    }
+
+    public static func slotsRemaining(freeBytes: UInt64, slotBytes: UInt64, pressure: MemoryPressureLevel) -> Int {
+        guard canSpawn(freeBytes: freeBytes, slotBytes: slotBytes, pressure: pressure), slotBytes > 0 else { return 0 }
+        return max(1, Int((freeBytes - headroomBytes) / slotBytes))
+    }
+
+    /// "8 GB" style label for the free RAM a spawn needs.
+    public static func requiredLabel(slotBytes: UInt64) -> String {
+        let gb = Double(requiredFreeBytes(slotBytes: slotBytes)) / 1_073_741_824
+        return String(format: "%.0f GB", gb.rounded(.up))
     }
 }
