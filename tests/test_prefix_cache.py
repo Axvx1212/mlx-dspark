@@ -3,6 +3,15 @@ bookkeeping (cache holds all-but-last generated token), reuse-eligibility detect
 
 from __future__ import annotations
 
+import errno
+import os
+import shutil
+import stat
+import subprocess
+import sys
+
+import mlx.core as mx
+
 from mlx_dspark.prefix_cache import PrefixCache, _lcp, target_cache_reusable
 
 
@@ -761,105 +770,512 @@ def test_short_prompt_does_not_evict_long_slots():
     assert [len(s.tokens) for s in pc3._slots] == [399]
 
 
+# -- L2 SSD spill ------------------------------------------------------------------------
+
+
+class _ArrKV:
+    """Trimmable layer with real arrays: a QuantizedKVCache-shaped nested-tuple state and an
+    offset riding in meta_state (the pre-0.32 mlx-lm split)."""
+
+    def __init__(self):
+        self.offset = 0
+        self.q = mx.zeros((1, 1, 1, 4), dtype=mx.uint32)
+        self.s = mx.zeros((1, 1, 1, 1), dtype=mx.float16)
+        self.b = mx.zeros((1, 1, 1, 1), dtype=mx.float16)
+
+    def is_trimmable(self):
+        return True
+
+    def trim(self, n):
+        self.offset = max(0, self.offset - n)
+
+    @property
+    def state(self):
+        return ((self.q, self.s, self.b), (self.q, self.s, self.b))
+
+    @state.setter
+    def state(self, v):
+        (self.q, self.s, self.b), _ = v
+
+    @property
+    def meta_state(self):
+        return [self.offset]
+
+    @meta_state.setter
+    def meta_state(self, m):
+        self.offset = int(m[0])
+
+
+class _ArrRecurrent:
+    """Non-trimmable layer with a real array state (mlx-lm's ArraysCache shape)."""
+
+    def __init__(self):
+        self.arr = mx.zeros((2, 4), dtype=mx.float32)
+
+    def is_trimmable(self):
+        return False
+
+    @property
+    def state(self):
+        return [self.arr, None]
+
+    @state.setter
+    def state(self, v):
+        self.arr = v[0]
+
+
+def _mk_arr():
+    return [_ArrKV(), _ArrRecurrent()]
+
+
+def _feed_arr(cache, n, conv):
+    """Advance by ``n`` tokens of conversation ``conv``. The recurrent state then reads
+    ``conv * 1000 + position``, so a restore shows exactly which state came back."""
+    kv, rec = cache
+    kv.offset += n
+    kv.q = mx.full((1, 1, 1, 4), conv, dtype=mx.uint32)
+    rec.arr = mx.full((2, 4), float(conv * 1000 + kv.offset), dtype=mx.float32)
+    mx.eval(kv.q, rec.arr)
+
+
+def _state_of(cache) -> int:
+    return int(cache[1].arr[0, 0].item())
+
+
+def _serve_arr(pc, prompt, conv, marks=()):
+    """:func:`_serve_turn` for ``_mk_arr`` caches. Returns ``(reuse, restored state)``."""
+    cache, _, reuse = pc.acquire(prompt)
+    got = _state_of(cache) if reuse else None
+    stable = len(prompt) - 1
+    for m in sorted(m for m in marks if reuse < m < stable):
+        _feed_arr(cache, m - cache[0].offset, conv)
+        pc.rung(cache, m)
+    _feed_arr(cache, stable - cache[0].offset, conv)
+    pc.checkpoint(cache, None, stable, prompt)
+    return reuse, got
+
+
+def _spilling(tmp_path, make_cache=_mk_arr, make_ctx=None, **kw):
+    """A cache with a 1-byte RAM budget: every slot but the newest is spilled to SSD."""
+    kw = {"min_reuse": 4, "checkpoint": True, "slots": 3, "l2_dir": str(tmp_path / "spill"),
+          "max_ram_bytes": 1, "min_slot_tokens": 0, **kw}
+    return PrefixCache(make_cache, make_ctx, **kw)
+
+
+def _spill_files(tmp_path):
+    return sorted(p.name for p in (tmp_path / "spill").rglob("*")
+                  if p.is_file() and p.name != ".lock")
+
+
+def _mode(path) -> int:
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
 def test_checkpoint_slot_spills_to_ssd_and_restores_boundary_and_rung(tmp_path):
     """Inactive hybrid checkpoint slots spill to l2_dir when RAM exceeds max_ram_bytes,
     freeing RAM while keeping boundary + rung restores exact (including QuantizedKVCache
     nested-tuple states and recurrent array states)."""
-    import mlx.core as mx
-
-    class _FakeQKV:
-        def __init__(self):
-            self.offset = 0
-            self.q = mx.zeros((1, 1, 1, 4), dtype=mx.uint32)
-            self.s = mx.zeros((1, 1, 1, 1), dtype=mx.float16)
-            self.b = mx.zeros((1, 1, 1, 1), dtype=mx.float16)
-
-        def is_trimmable(self):
-            return True
-
-        def trim(self, n):
-            self.offset = max(0, self.offset - n)
-
-        @property
-        def state(self):
-            return ((self.q, self.s, self.b), (self.q, self.s, self.b))
-
-        @state.setter
-        def state(self, v):
-            (self.q, self.s, self.b), _ = v
-
-        @property
-        def meta_state(self):
-            return [self.offset]
-
-        @meta_state.setter
-        def meta_state(self, m):
-            self.offset = int(m[0])
-
-    class _FakeRecurrent:
-        def __init__(self):
-            self.arr = mx.zeros((2, 4), dtype=mx.float32)
-
-        def is_trimmable(self):
-            return False
-
-        @property
-        def state(self):
-            return [self.arr, None]
-
-        @state.setter
-        def state(self, v):
-            self.arr = v[0]
-
-    def _mk_real_hybrid():
-        return [_FakeQKV(), _FakeRecurrent()]
-
-    def _feed_real(cache, n, val):
-        cache[0].offset += n
-        cache[0].q = mx.full((1, 1, 1, 4), val, dtype=mx.uint32)
-        cache[1].arr = mx.full((2, 4), float(val), dtype=mx.float32)
-        mx.eval(cache[0].q, cache[1].arr)
-
-    l2 = str(tmp_path / "spill")
-    # Tiny 1-byte RAM cap forces every inactive slot (index >= 1) to spill while slot 0 stays hot.
-    pc = PrefixCache(_mk_real_hybrid, None, min_reuse=4, checkpoint=True, slots=3,
-                     l2_dir=l2, max_ram_bytes=1, min_slot_tokens=0)
-
-    p1 = list(range(100, 140))
-    c1, _, _ = pc.acquire(p1)
-    _feed_real(c1, 16, 11)
-    pc.rung(c1, 16)
-    _feed_real(c1, 20, 22)                  # total 36
-    pc.checkpoint(c1, None, 36, p1)
-    assert pc._slots[0].spilled is False    # active slot stays hot in RAM
-
-    p2 = list(range(200, 240))
-    c2, _, _ = pc.acquire(p2)
-    _feed_real(c2, 36, 33)
-    pc.checkpoint(c2, None, 36, p2)
-    assert pc._slots[0].spilled is False    # p2 hot in RAM
-    assert pc._slots[1].spilled is True     # p1 spilled to SSD
+    pc = _spilling(tmp_path)
+    p1, p2 = list(range(100, 140)), list(range(200, 240))
+    _serve_arr(pc, p1, 1, marks=(16,))           # boundary 39, rung 16
+    assert pc._slots[0].spilled is False         # the active slot stays in RAM
+    _serve_arr(pc, p2, 2)
+    assert pc._slots[0].spilled is False and pc._slots[1].spilled is True
     assert pc._slots[1].snapshot is None and pc._slots[1].rungs == {}
     assert pc._slots[1].rung_positions == [16]
+    d = pc.info()["spill"]["dir"]
+    assert _mode(d) == 0o700
+    assert [_mode(os.path.join(d, f)) for f in os.listdir(d) if f != ".lock"] == [0o600]
 
-    # Exact boundary hit reloads p1 from SSD and spills p2 instead.
+    # an exact boundary hit reloads p1 from SSD (and deletes its file) and spills p2 instead
     restored, _, reuse = pc.acquire(p1 + [999])
-    assert reuse == 36
-    assert pc._slots[0].tokens == p1[:36] and pc._slots[0].spilled is False
-    assert pc._slots[1].tokens == p2[:36] and pc._slots[1].spilled is True
-    assert restored[0].offset == 36
-    assert mx.array_equal(restored[0].q, c1[0].q).item()
-    assert mx.array_equal(restored[1].arr, c1[1].arr).item()
+    assert reuse == 39 and restored[0].offset == 39 and _state_of(restored) == 1039
+    assert pc._slots[0].tokens == p1[:39] and pc._slots[0].spilled is False
+    assert pc._slots[1].tokens == p2[:39] and pc._slots[1].spilled is True
+    assert _spill_files(tmp_path) == [f"checkpoint_cache_{pc._slots[1].sid}.safetensors"]
 
-    # Partial rung hit on a spilled slot also reloads cleanly.
-    c3, _, _ = pc.acquire(list(range(300, 340)))
-    _feed_real(c3, 36, 44)
-    pc.checkpoint(c3, None, 36, list(range(300, 340)))
-    assert pc._slots[1].tokens == p1[:36] and pc._slots[1].spilled is True
-    restored_r, _, reuse_r = pc.acquire(p1[:20] + [888] * 10)
-    assert reuse_r == 16
-    assert restored_r[0].offset == 16
-    assert float(restored_r[1].arr[0, 0].item()) == 11.0
+    # a partial (rung) hit on a spilled slot reloads cleanly too
+    _serve_arr(pc, list(range(300, 340)), 3)     # pushes p1 back out to SSD
+    assert pc._slots[1].tokens == p1[:39] and pc._slots[1].spilled is True
+    restored, _, reuse = pc.acquire(p1[:20] + [888] * 10)
+    assert reuse == 16 and restored[0].offset == 16 and _state_of(restored) == 1016
+    st = pc.info()["spill"]
+    assert (st["spills"], st["reloads"], st["spill_failures"], st["reload_failures"]) == (4, 2,
+                                                                                          0, 0)
+    assert st["spilled_slots"] == 2 and st["bytes_written"] > 0 and st["last_error"] is None
 
-    pc.reset()
-    assert list((tmp_path / "spill").glob("*.safetensors")) == []
+    (tmp_path / "spill" / os.path.basename(d) / "x.safetensors.tmp1").write_bytes(b"partial")
+    pc.reset()                                   # every file it wrote, partial ones included
+    assert _spill_files(tmp_path) == []
+    pc.release()                                 # and its directory
+    assert list((tmp_path / "spill").iterdir()) == []
+
+
+def test_a_failed_spill_write_keeps_the_slot_in_ram_and_never_raises(tmp_path, monkeypatch):
+    """Bug: a failed write (disk full, unwritable directory) raised out of acquire(), which
+    runs before the server's error handling, so every cached request failed with a 500 until
+    the cache was reset. Now the slot stays in RAM, as it would without L2, the partial write
+    is removed, and spilling pauses for a minute instead of retrying on every request."""
+    import mlx_dspark.prefix_cache as P
+
+    logs, now = [], [0.0]
+    pc = _spilling(tmp_path, max_ram_bytes=0, log=logs.append)   # both in RAM to start
+    pc._clock = lambda: now[0]
+    a, b, c, d = (list(range(k * 100, k * 100 + 40)) for k in (1, 2, 3, 4))
+    _serve_arr(pc, a, 1)
+    _serve_arr(pc, b, 2)
+    real_save = P.mx.save_safetensors
+    writes = []
+
+    def enospc(path, *args, **kwargs):
+        writes.append(path)
+        with open(f"{path}.tmp4242", "wb") as f:     # what an interrupted write leaves
+            f.write(b"partial")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(P.mx, "save_safetensors", enospc)
+    pc.max_ram_bytes = 1
+    for _ in range(3):                  # the acquire() path: a hit on `a` must spill `b`
+        cache, _, reuse = pc.acquire(a + [7])
+        assert reuse == 39 and _state_of(cache) == 1039
+    assert [(s.tokens, s.spilled) for s in pc._slots] == [(a[:39], False), (b[:39], False)]
+    st = pc.info()["spill"]
+    assert len(writes) == 1 and st["spill_failures"] == 1 and st["spills"] == 0
+    assert "No space left on device" in st["last_error"]
+    assert len(logs) == 1 and "SSD spill failed" in logs[0] and "in RAM" in logs[0]
+    assert _spill_files(tmp_path) == []                       # the partial write is gone
+    assert pc.acquire(b + [7])[2] == 39                       # `b` still serves its prompt
+
+    _serve_arr(pc, c, 3)                # paused: no write attempted, nothing dropped
+    assert len(writes) == 1 and [len(s.tokens) for s in pc._slots] == [39, 39, 39]
+    now[0] += 61                        # the pause is over, the disk is still full:
+    _serve_arr(pc, d, 4)                # the checkpoint() path tries once more, no raise
+    assert len(writes) == 2 and pc.info()["spill"]["spill_failures"] == 2 and len(logs) == 1
+    assert not any(s.spilled for s in pc._slots) and len(pc._slots) == 3
+
+    monkeypatch.setattr(P.mx, "save_safetensors", real_save)   # the disk has room again
+    now[0] += 61
+    assert pc.acquire(c + [7])[2] == 39
+    assert [s.spilled for s in pc._slots] == [False, True, True]
+    assert pc.info()["spill"]["spills"] == 2 and _spill_files(tmp_path) != []
+
+def test_spill_recreates_its_directory_if_something_deleted_it(tmp_path):
+    pc = _spilling(tmp_path)
+    p1 = list(range(100, 140))
+    _serve_arr(pc, p1, 1)
+    _serve_arr(pc, list(range(200, 240)), 2)     # spills p1
+    d = pc.info()["spill"]["dir"]
+    shutil.rmtree(d)                             # a cache cleaner, say
+    assert _serve_arr(pc, p1 + [5], 1)[0] == 0   # p1's file went with it: a miss, no raise
+    assert pc.info()["spill"]["reload_failures"] == 1
+    assert os.path.isdir(d) and _mode(d) == 0o700 and os.path.exists(os.path.join(d, ".lock"))
+    assert pc._slots[1].spilled and pc.info()["spill"]["spill_failures"] == 0
+
+
+def test_a_failed_or_mismatched_reload_is_a_miss(tmp_path):
+    logs = []
+    pc = _spilling(tmp_path, slots=5, log=logs.append)
+    convs = [list(range(k * 100, k * 100 + 40)) for k in (1, 2, 3, 4, 5)]
+    for k, conv in enumerate(convs, 1):
+        _serve_arr(pc, conv, k)                  # the newest in RAM, the other four spilled
+
+    def path(conv):
+        sid = next(s.sid for s in pc._slots if s.tokens == conv[:39])
+        return pc._checkpoint_spill_path(sid)
+
+    os.remove(path(convs[0]))                                    # missing
+    with open(path(convs[1]), "r+b") as f:                       # corrupt
+        f.write(b"\xff" * 64)
+    shutil.copyfile(path(convs[3]), path(convs[2]))              # another slot's file
+    for conv in convs[:3]:
+        assert pc.acquire(conv + [5])[2] == 0
+    pc.spill_ident = {**pc.spill_ident, "model": "another/model"}   # not this model's state
+    assert pc.acquire(convs[3] + [5])[2] == 0
+    assert [s.tokens for s in pc._slots] == [convs[4][:39]]
+    assert pc.info()["spill"]["reload_failures"] == 4 and pc.info()["spill"]["reloads"] == 0
+    assert _spill_files(tmp_path) == []          # unusable files are removed
+    assert logs and all("SSD reload failed" in m for m in logs)
+    assert any("ident differs" in m for m in logs) or any("sid differs" in m for m in logs)
+
+
+def test_two_caches_sharing_a_spill_dir_keep_to_their_own_files(tmp_path):
+    """Bug: file names were only the slot id, which restarts at 0 in every process, so a
+    second server with the same --prefix-cache-dir overwrote the first one's files and the
+    first then reloaded the other's state for its own prompt; and reset() deleted every spill
+    file in the directory."""
+    A, B = _spilling(tmp_path), _spilling(tmp_path)
+    pa, pa2 = list(range(10, 50)), list(range(500, 540))
+    pb, pb2 = list(range(900, 940)), list(range(1500, 1540))
+    _serve_arr(A, pa, 1)
+    _serve_arr(A, pa2, 2)                        # A spills pa as its slot 0
+    _serve_arr(B, pb, 3)
+    _serve_arr(B, pb2, 4)                        # B spills pb as its slot 0 too
+    da, db = A.info()["spill"]["dir"], B.info()["spill"]["dir"]
+    assert da != db and os.path.dirname(da) == os.path.dirname(db) == str(tmp_path / "spill")
+    assert sorted(os.listdir(da)) == sorted(os.listdir(db)) == [".lock",
+                                                                "checkpoint_cache_0.safetensors"]
+    B.reset()
+    assert os.listdir(db) == [".lock"] and len(os.listdir(da)) == 2
+    cache, _, reuse = A.acquire(pa + [7])
+    assert reuse == 39 and _state_of(cache) == 1039          # A's own state, not B's
+    B.release()
+    assert not os.path.exists(db) and os.path.isdir(da)
+
+
+def test_stale_spill_dirs_of_exited_processes_are_removed_at_startup(tmp_path):
+    root = tmp_path / "spill"
+    live = _spilling(tmp_path)                   # holds its directory's lock
+    d_live = live.info()["spill"]["dir"]
+    assert sorted(os.listdir(d_live)) == [".lock"]           # created already locked
+    dead_pid = int(subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"],
+                                  capture_output=True, text=True, check=True).stdout)
+    unlocked = root / f"pc-{os.getpid()}-aaaa"   # a lock nobody holds (e.g. a reused pid)
+    unlocked.mkdir()
+    (unlocked / ".lock").touch()
+    (unlocked / "checkpoint_cache_0.safetensors").write_bytes(b"x")
+    (unlocked / "checkpoint_cache_1.safetensors.tmp99").write_bytes(b"x")   # crashed write
+    no_lock_dead = root / f"pc-{dead_pid}-bbbb"  # died before taking its lock
+    no_lock_dead.mkdir()
+    half_made = root / f".pc-{dead_pid}-cccc.new"
+    (half_made).mkdir()
+    (half_made / ".lock.new").touch()
+    overflow = root / "pc-9999999999-ef"         # no such pid can exist
+    overflow.mkdir()
+    legacy = [root / "checkpoint_cache_0.safetensors",          # an older version's files
+              root / "target_cache_3.safetensors.tmp12"]
+    for p in legacy:
+        p.write_bytes(b"x")
+    keep = [root / f"pc-{os.getpid()}-dddd",     # a live process mid-creation (no lock yet)
+            root / f"pc-{dead_pid}-eeee",        # a user's folder that matches the pattern
+            root / "pc-99999999999999999999-ab", root / "pc-other",
+            root / "notes.txt", root / "checkpoint_cache_x.safetensors"]
+    keep[0].mkdir()
+    keep[1].mkdir()
+    (keep[1] / "notes.txt").write_text("mine")
+    keep[2].mkdir()
+    keep[3].mkdir()
+    keep[4].write_text("x")
+    keep[5].write_text("x")
+    logs = []
+    fresh = _spilling(tmp_path, log=logs.append)
+    left = {p.name for p in root.iterdir()}
+    assert left == {*(p.name for p in keep), os.path.basename(d_live),
+                    os.path.basename(fresh.info()["spill"]["dir"])}
+    assert (keep[1] / "notes.txt").read_text() == "mine"
+    assert any("removed 6 spill dir(s)/file(s)" in m for m in logs)
+
+
+def test_a_live_process_keeps_its_spill_dir_and_a_killed_one_loses_it(tmp_path):
+    """The lock that marks a directory live is held by another process, not just another
+    object in this one, and the kernel drops it when that process is killed."""
+    import mlx_dspark.prefix_cache as P
+
+    src = os.path.dirname(os.path.dirname(P.__file__))
+    code = ("import sys\nfrom mlx_dspark.prefix_cache import PrefixCache\n"
+            "pc = PrefixCache(list, None, checkpoint=True, l2_dir=sys.argv[1], max_ram_bytes=1)\n"
+            "print(pc.info()['spill']['dir'], flush=True)\nsys.stdin.read()\n")
+    child = subprocess.Popen([sys.executable, "-c", code, str(tmp_path / "spill")],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                             env={**os.environ, "PYTHONPATH": src})
+    try:
+        d_child = child.stdout.readline().strip()
+        assert os.path.isdir(d_child)
+        _spilling(tmp_path)                      # sweeps: the child's directory is in use
+        assert os.path.isdir(d_child)
+        child.kill()
+        child.wait(timeout=30)
+        _spilling(tmp_path)                      # its lock died with it
+        assert not os.path.exists(d_child)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=30)
+        child.stdin.close()
+        child.stdout.close()
+
+
+def test_a_failed_reload_falls_back_to_another_slot(tmp_path):
+    pc = _spilling(tmp_path)
+    p = list(range(100, 140))
+    _serve_arr(pc, p, 1)                                  # Y: boundary 39
+    _serve_arr(pc, p[:20] + list(range(500, 520)), 2, marks=(16,))   # X: rung 16; Y spills
+    assert [s.spilled for s in pc._slots] == [False, True]
+    os.remove(pc._checkpoint_spill_path(pc._slots[1].sid))
+    cache, _, reuse = pc.acquire(p + [5])                 # Y's reload fails: X's rung serves
+    assert reuse == 16 and _state_of(cache) == 2016
+    assert pc.info()["spill"]["reload_failures"] == 1 and len(pc._slots) == 1
+
+
+def test_a_log_that_raises_cannot_fail_a_request(tmp_path):
+    def broken_log(msg):
+        raise BrokenPipeError("stderr closed")
+
+    pc = _spilling(tmp_path, log=broken_log)
+    p = list(range(100, 140))
+    _serve_arr(pc, p, 1)
+    _serve_arr(pc, list(range(200, 240)), 2)
+    os.remove(pc._checkpoint_spill_path(pc._slots[1].sid))
+    assert pc.acquire(p + [5])[2] == 0 and pc.info()["spill"]["reload_failures"] == 1
+
+def test_a_bad_spill_dir_disables_l2_instead_of_failing(tmp_path):
+    (tmp_path / "file").write_text("x")
+    logs = []
+    pc = PrefixCache(_mk_arr, None, checkpoint=True, l2_dir=str(tmp_path / "file" / "spill"),
+                     max_ram_bytes=1, log=logs.append)
+    assert pc.l2_dir is None and pc.info()["l2"] is False and "spill" not in pc.info()
+    assert logs and "SSD spill disabled" in logs[0]
+    _serve_arr(pc, list(range(100, 140)), 1)
+    _serve_arr(pc, list(range(200, 240)), 2)
+    assert [s.spilled for s in pc._slots] == [False, False]
+
+
+def test_a_spilled_slot_folded_by_checkpoint_keeps_its_state(tmp_path):
+    """A prompt that extends a spilled slot's boundary folds that slot into a rung like any
+    other: read back, its state carried over exactly, its file removed."""
+    pc = _spilling(tmp_path)
+    p = list(range(100, 160))
+    _serve_arr(pc, p[:41], 2)                    # B: boundary 40
+    _serve_arr(pc, p[:21], 1)                    # A: boundary 20; B is longer, so not folded
+    assert [len(s.tokens) for s in pc._slots] == [20, 40] and pc._slots[1].spilled
+    reuse, got = _serve_arr(pc, p[:51], 3)       # hits B (reloaded; A spills), folds both
+    assert reuse == 40 and got == 2040
+    slot = pc._slots[0]
+    assert len(pc._slots) == 1 and sorted(slot.rungs) == [20, 40] and slot.last_fold == 40
+    assert pc.info()["spill"]["reloads"] == 2 and _spill_files(tmp_path) == []
+    cache, _, reuse = pc.acquire(p[:30] + [999] * 10)
+    assert reuse == 20 and cache[0].offset == 20 and _state_of(cache) == 1020   # A's state
+
+
+def test_sheds_while_slots_are_spilled(tmp_path):
+    """WARN leaves spilled slots alone (their rungs are on SSD, not in RAM). CRITICAL drops
+    the slots in RAM and keeps the spilled ones: they hold no RAM, and a later request
+    reloads one instead of re-prefilling. The last fold survives the round trip."""
+    pc = _spilling(tmp_path)
+    a = list(range(100, 140))
+    _serve_arr(pc, a, 1, marks=(8, 16, 24))
+    a2 = a[:-1] + list(range(600, 620)) + _GEN
+    assert _serve_arr(pc, a2, 1, marks=(48,))[0] == 39          # folds a: last_fold 39
+    _serve_arr(pc, list(range(300, 340)), 3)
+    _serve_arr(pc, list(range(500, 540)), 5)
+    assert [s.spilled for s in pc._slots] == [False, True, True]
+    assert pc._slots[2].rung_positions == [8, 16, 24, 39, 48]
+    out = pc.shed("warn")
+    assert out["rungs_dropped"] == 0 and pc._slots[2].rung_positions == [8, 16, 24, 39, 48]
+    out = pc.shed("critical")
+    assert out["slots_dropped"] == 1 and out["action"].startswith("emptied")
+    assert "2 SSD-spilled slot(s) kept" in out["action"]
+    assert [s.spilled for s in pc._slots] == [True, True] and len(_spill_files(tmp_path)) == 2
+    cache, _, reuse = pc.acquire(a2[:50] + [999] * 5)           # reloads a2, restores rung 48
+    assert reuse == 48 and _state_of(cache) == 1048
+    slot = pc._slots[0]
+    assert slot.tokens == a2[:60] and slot.last_fold == 39
+    pc.shed("warn")
+    assert slot.rung_positions == [8, 16, 39]
+
+
+def _arrays(tree, out=None):
+    out = [] if out is None else out
+    if isinstance(tree, mx.array):
+        out.append(tree)
+    elif isinstance(tree, (list, tuple)):
+        for x in tree:
+            _arrays(x, out)
+    return out
+
+
+def _same_tree(a, b) -> bool:
+    """Bit-exact equality of nested state trees: structure, dtypes, shapes, bytes, scalars."""
+    if isinstance(a, mx.array):
+        return (isinstance(b, mx.array) and a.dtype == b.dtype and a.shape == b.shape
+                and (a.size == 0 or mx.array_equal(a.view(mx.uint8), b.view(mx.uint8)).item()))
+    if isinstance(a, (list, tuple)):
+        return (type(a) is type(b) and len(a) == len(b)
+                and all(_same_tree(x, y) for x, y in zip(a, b)))
+    return a == b
+
+
+def test_spill_round_trips_real_mlx_lm_caches_bit_exact(tmp_path):
+    """Ornith's cache stack: 8-bit QuantizedKVCache attention, ArraysCache recurrent layers,
+    and a plain KVCache. Snapshot and rungs come back bit for bit, Python values and
+    tuple/list structure included, and restores from them land at the right offsets."""
+    from mlx_lm.models.cache import ArraysCache, KVCache, QuantizedKVCache
+
+    def mk():
+        return [QuantizedKVCache(group_size=64, bits=8), ArraysCache(size=2), KVCache()]
+
+    def feed(cache, n):
+        q, a, kv = cache
+        k = mx.random.normal((1, 2, n, 64)).astype(mx.bfloat16)
+        q.update_and_fetch(k, k)
+        kv.update_and_fetch(k, k)
+        a[0] = mx.random.normal((1, 3, 32)).astype(mx.bfloat16)
+        a[1] = mx.random.normal((1, 2, 16, 16)).astype(mx.float32)
+        mx.eval(_arrays([c.state for c in cache]))
+
+    mx.random.seed(0)
+    pc = _spilling(tmp_path, make_cache=mk)
+    p1 = list(range(100, 200))
+    c1, _, _ = pc.acquire(p1)
+    feed(c1, 40)
+    pc.rung(c1, 40)
+    feed(c1, 30)
+    pc.checkpoint(c1, None, 70, p1)
+    s1 = pc._slots[0]
+    ref_snap, ref_rungs = s1.snapshot[0], dict(s1.rungs)
+    keys = c1[2].keys[..., :70, :]          # KVCache.state is the whole step buffer + offset
+    p2 = list(range(300, 400))
+    c2, _, _ = pc.acquire(p2)
+    feed(c2, 70)
+    pc.checkpoint(c2, None, 70, p2)
+    assert s1.spilled and s1.snapshot is None
+    assert pc._load_checkpoint_spill(s1)
+    assert _same_tree(ref_snap, s1.snapshot[0])
+    assert set(ref_rungs) == set(s1.rungs) == {40} and _same_tree(ref_rungs[40], s1.rungs[40])
+    restored, _, reuse = pc.acquire(p1)                        # the boundary
+    assert reuse == 70 and [restored[0].offset, restored[2].offset] == [70, 70]
+    assert _same_tree(restored[0].state, ref_snap[0][0])
+    assert mx.array_equal(restored[2].keys[..., :70, :], keys).item()
+    restored, _, reuse = pc.acquire(p1[:50] + [7] * 30)        # the rung
+    assert reuse == 40 and [restored[0].offset, restored[2].offset] == [40, 40]
+    assert _same_tree(restored[1].state, ref_rungs[40][0][1])
+    assert mx.array_equal(restored[2].keys[..., :40, :], keys[..., :40, :]).item()
+
+
+def test_trim_slot_spill_round_trip_and_failed_reload(tmp_path):
+    """Trim mode (dense targets) spills through mlx-lm's save_prompt_cache: same manifest
+    check, same miss on a missing file."""
+    from mlx_lm.models.cache import KVCache
+
+    def mk():
+        return [KVCache(), KVCache()]
+
+    pc = _spilling(tmp_path, make_cache=mk, make_ctx=_mk_ctx, checkpoint=False)
+    keys = {}
+
+    def run(conv):
+        cache, ctx, reuse = pc.acquire(conv)
+        k = mx.random.normal((1, 2, len(conv) + 1 - reuse, 64))   # prompt + 1 generated
+        for c in cache:
+            c.update_and_fetch(k, k)
+        ctx[0].k, ctx[0].v = mx.full((3,), conv[0]), mx.full((3,), 1)
+        pc.store(cache, ctx, conv, [7, 8])
+        keys[conv[0]] = cache[0].keys[..., :41, :]
+
+    convs = [list(range(k * 100, k * 100 + 40)) for k in (1, 2, 3)]
+    for conv in convs:
+        run(conv)
+    assert [s.spilled for s in pc._slots] == [False, True, True]
+    d = pc.info()["spill"]["dir"]
+    names = sorted(f for f in os.listdir(d) if f != ".lock")
+    assert names == ["ctx_cache_0.safetensors", "ctx_cache_1.safetensors",
+                     "target_cache_0.safetensors", "target_cache_1.safetensors"]
+    assert {_mode(os.path.join(d, f)) for f in names} == {0o600}
+    cache, ctx, reuse = pc.acquire(convs[0] + [7, 50, 51])
+    assert reuse == 41 and cache[0].offset == 41
+    assert mx.array_equal(cache[0].keys[..., :41, :], keys[100]).item()
+    assert ctx[0].k.tolist() == [100] * 3 and ctx[0].trimmed_to == 41
+    os.remove(os.path.join(d, "target_cache_1.safetensors"))
+    assert pc.acquire(convs[1] + [7, 50])[2] == 0
+    st = pc.info()["spill"]
+    assert st["reloads"] == 1 and st["reload_failures"] == 1
+    assert sorted(f for f in os.listdir(d) if f != ".lock") == []

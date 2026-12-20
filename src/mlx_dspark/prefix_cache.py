@@ -60,15 +60,33 @@ claims to represent.
 
 Optional **L2 SSD spill**: when the slots' total RAM exceeds a byte budget, least-recent slots
 are serialized to a directory (target KV via mlx-lm's ``save_prompt_cache``, drafter ctx as
-safetensors) and dropped from RAM, reloaded on their next reuse.
+safetensors) and dropped from RAM, reloaded on their next reuse. Each ``PrefixCache`` writes
+only inside its own subdirectory of ``l2_dir`` (``pc-<pid>-<random>``, mode 0700, files 0600,
+held under an ``flock`` for the cache's lifetime), so two servers sharing ``--prefix-cache-dir``
+can neither load nor delete each other's files; subdirectories whose owner is gone are removed
+at startup. Every file carries a manifest (owner, slot id, token hash, mlx / mlx-lm versions,
+plus an optional ``spill_ident`` for the model's identity, which the server doesn't pass yet)
+that a reload checks. The SSD tier is best-effort: when a write fails (a full disk, an
+unwritable directory) the slot stays in RAM, as it would without L2, and spilling pauses for a
+minute; a failed or mismatched reload is a miss. Neither ever raises out of
+:meth:`PrefixCache.acquire` / :meth:`PrefixCache.checkpoint`.
 """
 
 from __future__ import annotations
 
+import array
 import contextlib
+import fcntl
 import glob
+import hashlib
 import json
 import os
+import re
+import secrets
+import shutil
+import sys
+import time
+import weakref
 
 import mlx.core as mx
 
@@ -257,6 +275,177 @@ def _snapshot_ram_bytes(snapshot) -> int:
     return total
 
 
+def _tokens_digest(tokens: list[int]) -> str:
+    return hashlib.sha256(array.array("q", tokens).tobytes()).hexdigest()
+
+
+def _pkg_version(name: str) -> str | None:
+    try:
+        from importlib.metadata import version
+        return version(name)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _default_log(msg: str) -> None:
+    print(f"[serve] {msg}", file=sys.stderr, flush=True)
+
+
+class _SpillMismatch(Exception):
+    """A spill file that is readable but is not this slot's (see PrefixCache._spill_header)."""
+
+
+# -- L2 spill directory -----------------------------------------------------------------
+#
+# Each PrefixCache gets its own subdirectory, ``pc-<pid>-<hex>``, and holds an exclusive flock
+# on the ``.lock`` file inside it for as long as it lives. The kernel drops that lock when the
+# process dies (crash, SIGKILL, a SIGTERM that skips close), so a later process can tell a
+# stale directory from a live one; a pid alone can't, because pids are reused after a reboot.
+# ``.lock`` only ever appears already locked: it is created and locked as ``.lock.new``, then
+# renamed. A directory without one (being created, or just recreated by ``ensure``) is judged
+# by its pid instead. A sweep removes only directories holding nothing but files this module
+# writes, so a user's own folder that happens to match the name pattern is left alone.
+
+_SPILL_DIR_RE = re.compile(r"^\.?pc-(\d{1,10})-[0-9a-f]+(\.new)?$")
+_SPILL_FILE_RE = re.compile(r"^(checkpoint|target|ctx)_cache_\d+\.safetensors(\.tmp\d*)?$")
+_SPILL_LOCK = ".lock"
+_SPILL_FORMAT = 2
+_SPILL_RETRY_S = 60.0               # pause after a failed write (see PrefixCache._maybe_spill)
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, OverflowError, ValueError):
+        return False
+    except OSError:                  # EPERM: alive, owned by someone else
+        return True
+    return True
+
+
+def _spill_dir_in_use(path: str, pid: int) -> bool:
+    """Is a live PrefixCache, in any process, still using this spill subdirectory?"""
+    try:
+        fd = os.open(os.path.join(path, _SPILL_LOCK), os.O_RDONLY)
+    except FileNotFoundError:
+        return _pid_alive(pid)       # not locked yet (being created, or died doing so)
+    except OSError:
+        return True                  # can't tell: leave it alone
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True                  # held: its owner is alive
+    finally:
+        os.close(fd)                 # also releases the probe's lock if it got one
+    return False
+
+
+def _only_spill_files(path: str) -> bool:
+    """True if ``path`` holds nothing but files a PrefixCache writes there (and the ``._*``
+    metadata files macOS adds on exFAT)."""
+    for name in os.listdir(path):
+        if not (name in (_SPILL_LOCK, _SPILL_LOCK + ".new") or name.startswith("._")
+                or _SPILL_FILE_RE.match(name)):
+            return False
+        if not os.path.isfile(os.path.join(path, name)):
+            return False
+    return True
+
+
+def _sweep_stale_spill(root: str) -> int:
+    """Remove what exited processes left under ``root``: their spill subdirectories, and the
+    spill files an older mlx-dspark wrote straight into ``root`` (exact names only; it never
+    removed them on exit). Returns how many entries went. Never raises."""
+    removed = 0
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return 0
+    for name in names:
+        path = os.path.join(root, name)
+        try:
+            if os.path.islink(path):
+                continue
+            if _SPILL_FILE_RE.match(name) and os.path.isfile(path):
+                os.remove(path)
+                removed += 1
+                continue
+            m = _SPILL_DIR_RE.match(name)
+            if (m is None or not os.path.isdir(path) or not _only_spill_files(path)
+                    or _spill_dir_in_use(path, int(m.group(1)))):
+                continue
+            shutil.rmtree(path)
+            removed += 1
+        except Exception:  # noqa: BLE001 — one odd entry must not cost the SSD tier
+            continue
+    return removed
+
+
+class _SpillDir:
+    """One PrefixCache's private spill subdirectory and the lock that marks it live. It holds
+    no reference to the cache, so the finalizer that closes it can't keep the cache (and,
+    through its factories, the model) alive."""
+
+    def __init__(self, root: str):
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        self.swept = _sweep_stale_spill(root)
+        name = f"pc-{os.getpid()}-{secrets.token_hex(6)}"
+        self.path = os.path.join(root, name)
+        self.fd = -1
+        tmp = os.path.join(root, f".{name}.new")
+        os.mkdir(tmp, 0o700)
+        try:
+            self._lock(tmp)
+            os.rename(tmp, self.path)
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)     # never self.path: not ours yet
+            if self.fd >= 0:
+                os.close(self.fd)
+                self.fd = -1
+            raise
+
+    def _lock(self, d: str) -> None:
+        """Create ``d/.lock`` already locked: lock a ``.lock.new`` first, then rename it, so a
+        sweep can never open ``.lock`` in the moment between creating and locking it."""
+        new = os.path.join(d, _SPILL_LOCK + ".new")
+        fd = os.open(new, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.rename(new, os.path.join(d, _SPILL_LOCK))
+        except BaseException:
+            os.close(fd)
+            raise
+        if self.fd >= 0:
+            os.close(self.fd)
+        self.fd = fd
+
+    def ensure(self) -> None:
+        """Recreate the directory, and take its lock again, if something deleted it (a cache
+        cleaner sweeping ``~/.cache``). Raises OSError if it can't."""
+        if os.path.isdir(self.path):
+            return
+        os.makedirs(self.path, mode=0o700, exist_ok=True)
+        self._lock(self.path)
+
+    def clear(self) -> None:
+        """Delete every file this cache wrote, partial ``.tmp`` writes included."""
+        with contextlib.suppress(OSError):
+            for name in os.listdir(self.path):
+                if name != _SPILL_LOCK:
+                    with contextlib.suppress(OSError):
+                        os.remove(os.path.join(self.path, name))
+
+    def close(self) -> None:
+        """Remove the directory and drop the lock. Idempotent."""
+        shutil.rmtree(self.path, ignore_errors=True)
+        if self.fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(self.fd)
+            self.fd = -1
+
+
 class _Slot:
     """One cached conversation: its token record + the caches holding that prefix's KV.
 
@@ -297,12 +486,12 @@ class PrefixCache:
     def __init__(self, make_cache, make_ctx=None, *, min_reuse: int = 16,
                  l2_dir: str | None = None, max_ram_bytes: int = 0, slots: int = 2,
                  checkpoint: bool = False, max_rungs: int = 8, warn_keep_rungs: int = 2,
-                 min_slot_tokens: int = 1024):
+                 min_slot_tokens: int = 1024, spill_ident: dict | None = None, log=None):
         self.make_cache = make_cache          # () -> list[target layer cache]
         self.make_ctx = make_ctx              # () -> list[CtxCache] | None (None for baseline)
         self.min_reuse = max(1, min_reuse)
         self.checkpoint_mode = bool(checkpoint)   # see the module docstring; can latch on
-        self.l2_dir = l2_dir
+        self.l2_dir = l2_dir                  # the user's dir; None if spill is unavailable
         self.max_ram_bytes = max_ram_bytes    # 0 = never spill (pure in-memory)
         self.max_slots = max(1, slots)
         self.max_rungs = max(1, max_rungs)    # per-slot ladder cap (recurrent state is ~MBs
@@ -317,8 +506,35 @@ class PrefixCache:
         self._next_sid = 0
         self._pending_rungs: dict = {}        # pos -> capture, staged during this prefill
         self._anchor = 0                      # LCP the server should snapshot at (see acquire)
+        self._log = log or _default_log
+        # L2 spill: written into the manifest of every spill file and checked on reload.
+        # `spill_ident` is the caller's (the server's model id / kv-bits / mode).
+        self.spill_ident = json.loads(json.dumps(
+            {"mlx": getattr(mx, "__version__", None), "mlx_lm": _pkg_version("mlx-lm"),
+             **(spill_ident or {})}, sort_keys=True, default=str))
+        self._spill_owner = secrets.token_hex(8)
+        self.spill_stats = {"spills": 0, "spill_failures": 0, "reloads": 0,
+                            "reload_failures": 0, "bytes_written": 0}
+        self.spill_last_error: str | None = None
+        self._spill_logged: set = set()
+        self._clock = time.monotonic
+        self._spill_paused_until = 0.0        # see _maybe_spill
+        self._spill: _SpillDir | None = None
+        self._spill_finalizer = None
         if l2_dir:
-            os.makedirs(l2_dir, exist_ok=True)
+            try:
+                self._spill = _SpillDir(l2_dir)
+            except Exception as e:  # noqa: BLE001 — a bad --prefix-cache-dir: run without L2
+                self._say(f"prefix cache: SSD spill disabled, can't use {l2_dir!r} "
+                          f"({type(e).__name__}: {e})")
+                self.l2_dir = None
+            else:
+                # removes the directory when this cache is released, collected or the
+                # interpreter exits; a killed process leaves it to the next startup's sweep
+                self._spill_finalizer = weakref.finalize(self, self._spill.close)
+                if self._spill.swept:
+                    self._say(f"prefix cache: removed {self._spill.swept} spill dir(s)/file(s) "
+                              f"left by exited processes from {l2_dir}")
 
     # -- public API (engine calls these under its generation lock) --
     def acquire(self, prompt_ids: list[int]):
@@ -328,44 +544,26 @@ class PrefixCache:
         (every restore is a copy). Also stages the anchor suggestion (:meth:`take_anchor`)
         and drops any rungs a failed previous generation left pending."""
         self._pending_rungs = {}
-        self._anchor = 0
-        best, best_len, best_rung, best_lcp = None, 0, None, 0
-        for slot in self._slots:
-            lcp = _lcp(slot.tokens, prompt_ids)
-            best_lcp = max(best_lcp, lcp)
-            rung = None
-            if slot.is_checkpoint:
-                if lcp >= len(slot.tokens) and len(prompt_ids) > len(slot.tokens):
-                    reuse = len(slot.tokens)     # the boundary itself
-                else:
-                    # partial: deepest rung under the divergence point
-                    rung = max((r for r in slot.rung_positions
-                                if self.min_reuse <= r <= lcp and r < len(prompt_ids)),
-                               default=0) or None
-                    reuse = rung or 0
-            else:
-                reuse = max(0, min(lcp, len(slot.tokens), len(prompt_ids) - 1))
-            if reuse > best_len:
-                best, best_len, best_rung = slot, reuse, rung
-        if (self.checkpoint_mode and best_lcp >= self.min_reuse
-                and best_lcp - best_len >= self.min_reuse and best_lcp < len(prompt_ids)):
-            # a future request from the same fan-out will diverge here too — worth a rung
-            self._anchor = best_lcp
-        if best is not None and best_len >= self.min_reuse:
+        while True:                    # again only after dropping a slot whose reload failed
+            best, best_len, best_rung, best_lcp = self._best_match(prompt_ids)
+            self._anchor = 0
+            if (self.checkpoint_mode and best_lcp >= self.min_reuse
+                    and best_lcp - best_len >= self.min_reuse and best_lcp < len(prompt_ids)):
+                # a future request from the same fan-out will diverge here too — worth a rung
+                self._anchor = best_lcp
+            if best is None or best_len < self.min_reuse:
+                break
             if best.is_checkpoint:
-                if best.spilled:
-                    if not self._load_checkpoint_spill(best):
-                        self._slots.remove(best)
-                        self._evict(best)
-                        return (self.make_cache(),
-                                (self.make_ctx() if self.make_ctx else None), 0)
+                if best.spilled and not self._load_checkpoint_spill(best):
+                    self._slots.remove(best)     # its file is unusable: a miss on this slot,
+                    self._evict(best)            # but another may still hold a usable prefix
+                    continue
                 if best_rung is None:
                     cache, ctx = _restore(self.make_cache, self.make_ctx, best.snapshot)
                 else:
                     cache, ctx = self._restore_rung(best, best_rung)
                     if cache is None:            # a non-captured layer can't roll back
-                        return (self.make_cache(),
-                                (self.make_ctx() if self.make_ctx else None), 0)
+                        break
                     self.partial_hits += 1
                     # Inherit the ladder at and below the restore point: every rung there is
                     # a valid prefix state of THIS request too, so the slot it checkpoints
@@ -387,15 +585,38 @@ class PrefixCache:
                 return cache, ctx, best_len
             self._slots.remove(best)          # in flight; store() re-validates
             cache, ctx = self._materialize(best)
-            if cache is not None:
-                _trim_target(cache, best_len)
-                if ctx is not None:
-                    for c in ctx:
-                        c.trim_to(best_len)
-                self.hits += 1
-                self.reused_tokens += best_len
-                return cache, ctx, best_len
+            if cache is None:                 # spill file unusable: the slot is gone
+                continue
+            _trim_target(cache, best_len)
+            if ctx is not None:
+                for c in ctx:
+                    c.trim_to(best_len)
+            self.hits += 1
+            self.reused_tokens += best_len
+            return cache, ctx, best_len
         return self.make_cache(), (self.make_ctx() if self.make_ctx else None), 0
+
+    def _best_match(self, prompt_ids: list[int]):
+        """``(slot, reuse_len, rung or None, longest LCP over all slots)`` for this prompt."""
+        best, best_len, best_rung, best_lcp = None, 0, None, 0
+        for slot in self._slots:
+            lcp = _lcp(slot.tokens, prompt_ids)
+            best_lcp = max(best_lcp, lcp)
+            rung = None
+            if slot.is_checkpoint:
+                if lcp >= len(slot.tokens) and len(prompt_ids) > len(slot.tokens):
+                    reuse = len(slot.tokens)     # the boundary itself
+                else:
+                    # partial: deepest rung under the divergence point
+                    rung = max((r for r in slot.rung_positions
+                                if self.min_reuse <= r <= lcp and r < len(prompt_ids)),
+                               default=0) or None
+                    reuse = rung or 0
+            else:
+                reuse = max(0, min(lcp, len(slot.tokens), len(prompt_ids) - 1))
+            if reuse > best_len:
+                best, best_len, best_rung = slot, reuse, rung
+        return best, best_len, best_rung, best_lcp
 
     def wants_checkpoint(self) -> bool:
         """True when the generate loops should call :meth:`checkpoint` after prefill."""
@@ -444,7 +665,7 @@ class PrefixCache:
             # this prompt extends `old`'s boundary: keep its ladder, demote its boundary to
             # a rung (its non-trimmable states are already in its snapshot), free the rest.
             # A spilled `old` is read back first; if that fails it is just dropped.
-            if old.spilled and not self._load_checkpoint_spill(old):
+            if old.spilled and not self._load_checkpoint_spill(old, fold=True):
                 self._slots.remove(old)
                 self._evict(old)
                 continue
@@ -516,8 +737,11 @@ class PrefixCache:
         target's weights reachable after the engine that owned it was closed — one stale 27B
         copy per process after the first ``/admin/load`` (PR #42, @azimnb-afk). After this,
         the factories raise instead of silently rebuilding caches for a model that is gone.
-        Idempotent; ``Engine.close()`` calls it."""
+        Idempotent; ``Engine.close()`` calls it. Also removes this cache's spill directory."""
         self.reset()
+        if self._spill_finalizer is not None:
+            self._spill_finalizer()          # _SpillDir.close, at most once
+        self._spill = None
         self.make_cache = _released
         self.make_ctx = _released
         self.released = True
@@ -527,7 +751,9 @@ class PrefixCache:
 
         ``"warn"`` drops rungs (and anything staged) but keeps every slot's boundary
         checkpoint / trim cache, its ``warn_keep_rungs`` lowest-position rungs and its
-        ``last_fold`` rung. ``"critical"`` empties the cache.
+        ``last_fold`` rung. ``"critical"`` drops every slot held in RAM. Slots spilled to SSD
+        stay: they hold no RAM until a request reloads one, and that request would
+        otherwise rebuild the same KV with a cold prefill.
 
         Slots are kept at WARN on purpose: the A/B (NOTES "Memory-pressure guard") measured
         dropping a 27B conversation's checkpoint as a 36 s re-prefill under pressure to free
@@ -562,17 +788,21 @@ class PrefixCache:
         in ``_slots`` (acquire removes it; ``store`` re-validates) and checkpoint restores
         are copies, so nothing live is touched.
         """
-        def slot_bytes(s) -> int:
-            if s.snapshot is not None:
-                return _snapshot_ram_bytes(s.snapshot) + _rung_ram_bytes(s.rungs)
-            return _cache_ram_bytes(s.cache) if s.cache is not None else 0
-
-        before = sum(slot_bytes(s) for s in self._slots) + _rung_ram_bytes(self._pending_rungs)
+        before = (sum(self._slot_ram_bytes(s) for s in self._slots)
+                  + _rung_ram_bytes(self._pending_rungs))
         slots_before = len(self._slots)
         rungs_before = sum(len(s.rungs) for s in self._slots)
         if level == "critical":
-            self.reset()
+            kept = [s for s in self._slots if s.spilled]
+            for s in self._slots:
+                if not s.spilled:
+                    self._evict(s)
+            self._slots = kept
+            self._pending_rungs = {}
+            self._anchor = 0
             action = "emptied"
+            if kept:
+                action += f" (RAM only: {len(kept)} SSD-spilled slot(s) kept)"
         else:
             for s in self._slots:
                 if s.spilled:
@@ -586,23 +816,29 @@ class PrefixCache:
             self._anchor = 0
             action = (f"rungs dropped (lowest {self.warn_keep_rungs} + last fold kept), "
                       "slots kept" if self.warn_keep_rungs else "rungs dropped, slots kept")
-        after = sum(slot_bytes(s) for s in self._slots)
+        after = sum(self._slot_ram_bytes(s) for s in self._slots)
         return {"action": action, "prefix_bytes_freed": max(before - after, 0),
                 "slots_dropped": slots_before - len(self._slots),
                 "rungs_dropped": rungs_before - sum(len(s.rungs) for s in self._slots)}
 
     def info(self) -> dict:
         newest = self._slots[0] if self._slots else None
-        return {"enabled": True,
-                "mode": "checkpoint" if self.checkpoint_mode else "trim",
-                "cached_tokens": len(newest.tokens) if newest else 0,
-                "slots": [{"tokens": len(s.tokens), "spilled": s.spilled,
-                           "kind": "checkpoint" if s.is_checkpoint else "trim",
-                           **({"rungs": list(s.rung_positions)} if s.rung_positions else {})}
-                          for s in self._slots],
-                "hits": self.hits, "partial_hits": self.partial_hits,
-                "reused_tokens": self.reused_tokens,
-                "l2": bool(self.l2_dir)}
+        out = {"enabled": True,
+               "mode": "checkpoint" if self.checkpoint_mode else "trim",
+               "cached_tokens": len(newest.tokens) if newest else 0,
+               "slots": [{"tokens": len(s.tokens), "spilled": s.spilled,
+                          "kind": "checkpoint" if s.is_checkpoint else "trim",
+                          **({"rungs": list(s.rung_positions)} if s.rung_positions else {})}
+                         for s in self._slots],
+               "hits": self.hits, "partial_hits": self.partial_hits,
+               "reused_tokens": self.reused_tokens,
+               "l2": bool(self.l2_dir)}
+        spill = self._spill                   # read once: /metrics runs off the MLX thread
+        if spill is not None:
+            out["spill"] = {"dir": spill.path,
+                            "spilled_slots": sum(1 for s in self._slots if s.spilled),
+                            **self.spill_stats, "last_error": self.spill_last_error}
+        return out
 
     # -- internals --
     def _restore_rung(self, slot: _Slot, r: int):
@@ -646,155 +882,242 @@ class PrefixCache:
             slot.rungs.pop(min(gaps)[1])
         slot.rung_positions = sorted(slot.rungs)
 
+    @staticmethod
+    def _slot_ram_bytes(s: _Slot) -> int:
+        if s.snapshot is not None:
+            return _snapshot_ram_bytes(s.snapshot) + _rung_ram_bytes(s.rungs)
+        return _cache_ram_bytes(s.cache) if s.cache is not None else 0
+
     def _materialize(self, slot: _Slot):
         if slot.cache is not None:
             return slot.cache, slot.ctx
-        if slot.spilled and self.l2_dir:
+        if slot.spilled and self._spill is not None:
             return self._load_spill(slot)
         return None, None
 
     def _evict(self, slot: _Slot) -> None:
-        if not self.l2_dir:
+        if self._spill is None:
             return
-        for p in (*self._spill_paths(slot.sid), self._checkpoint_spill_path(slot.sid)):
-            with contextlib.suppress(OSError):
-                os.remove(p)
+        self._remove_spill_files(*self._spill_paths(slot.sid),
+                                 self._checkpoint_spill_path(slot.sid))
 
     def _maybe_spill(self) -> None:
-        if self.max_ram_bytes <= 0 or not self.l2_dir:
+        """Spill least-recent in-RAM slots to SSD until the RAM total fits the budget. The
+        newest slot (index 0) always stays in RAM, so a multi-turn follow-up reuses it
+        without a copy while inactive conversations wait on SSD. When a write fails the slot
+        stays in RAM, as it would without L2, and spilling pauses for ``_SPILL_RETRY_S``: a
+        full disk would otherwise cost a failed multi-hundred-MB write on every request.
+        The memory guard still sheds under pressure. Nothing here raises."""
+        if (self.max_ram_bytes <= 0 or self._spill is None
+                or self._clock() < self._spill_paused_until):
             return
-        # Spill least-recent in-RAM slots until the total fits the budget. Keep the newest
-        # slot (index 0) hot in RAM when there are multiple slots so multi-turn follow-ups
-        # stay zero-copy in RAM while inactive threads spill to SSD.
-        def total() -> int:
-            return sum((_snapshot_ram_bytes(s.snapshot) + _rung_ram_bytes(s.rungs))
-                       if s.snapshot is not None else _cache_ram_bytes(s.cache)
-                       for s in self._slots if s.cache is not None or s.snapshot is not None)
-
-        spilled_any = False
-        for idx in range(len(self._slots) - 1, -1, -1):
-            if total() <= self.max_ram_bytes:
+        sizes = {id(s): self._slot_ram_bytes(s) for s in self._slots}
+        total = sum(sizes.values())
+        freed = False
+        for slot in self._slots[:0:-1]:          # least-recent first; a copy, never index 0
+            if total <= self.max_ram_bytes:
                 break
-            slot = self._slots[idx]
-            if idx == 0:
+            nbytes = sizes[id(slot)]
+            if slot.spilled or not nbytes:
+                continue
+            if slot.is_checkpoint:
+                ok = self._save_checkpoint_spill(slot)
+            else:
+                ok = self._save_spill(slot)
+            if not ok:
+                self._spill_paused_until = self._clock() + _SPILL_RETRY_S
                 break
-            if slot.is_checkpoint and slot.snapshot is not None:
-                self._save_checkpoint_spill(slot)
-                spilled_any = True
-            elif not slot.is_checkpoint and slot.cache is not None:
-                self._save_spill(slot)
-                slot.cache = slot.ctx = None
-                slot.spilled = True
-                spilled_any = True
-        if spilled_any:
+            total -= nbytes
+            freed = True
+        if freed:
             with contextlib.suppress(Exception):
                 mx.clear_cache()
 
     # -- L2 SSD spill --
+    #
+    # Every write and read below catches its own failures: a full disk or a deleted directory
+    # must cost one cached conversation, never a request (acquire() runs before the server's
+    # error handling). A reload reads into RAM everything it will use and then deletes the
+    # file, so nothing still in use depends on a file a later spill, reset or cleaner removes.
     def _spill_paths(self, sid: int) -> tuple[str, str]:
-        return (os.path.join(self.l2_dir, f"target_cache_{sid}.safetensors"),
-                os.path.join(self.l2_dir, f"ctx_cache_{sid}.safetensors"))
+        return (os.path.join(self._spill.path, f"target_cache_{sid}.safetensors"),
+                os.path.join(self._spill.path, f"ctx_cache_{sid}.safetensors"))
 
     def _checkpoint_spill_path(self, sid: int) -> str:
-        return os.path.join(self.l2_dir, f"checkpoint_cache_{sid}.safetensors")
+        return os.path.join(self._spill.path, f"checkpoint_cache_{sid}.safetensors")
 
-    def _save_checkpoint_spill(self, slot: _Slot) -> None:
+    def _spill_header(self, slot: _Slot, kind: str) -> dict:
+        """What a spill file must say about itself to be reloaded into ``slot``."""
+        return {"format": _SPILL_FORMAT, "kind": kind, "owner": self._spill_owner,
+                "sid": slot.sid, "n_tokens": len(slot.tokens),
+                "tokens_sha256": _tokens_digest(slot.tokens), "ident": self.spill_ident}
+
+    def _check_header(self, manifest: dict, slot: _Slot, kind: str) -> None:
+        for key, want in self._spill_header(slot, kind).items():
+            if manifest.get(key) != want:
+                raise _SpillMismatch(f"spill file is not this slot's ({key} differs)")
+
+    def _remove_spill_files(self, *paths: str, partial: bool = False) -> None:
+        for p in paths:
+            for q in (p, *(glob.glob(glob.escape(p) + ".tmp*") if partial else ())):
+                with contextlib.suppress(OSError):
+                    os.remove(q)
+
+    def _spill_failed(self, kind: str, err: BaseException, consequence: str) -> None:
+        """Count a failed spill write or reload, and log the first of each kind and type."""
+        self.spill_stats[f"{kind}_failures"] += 1
+        self.spill_last_error = f"{kind}: {type(err).__name__}: {err}"
+        key = (kind, type(err).__name__)
+        if key in self._spill_logged:
+            return
+        self._spill_logged.add(key)
+        self._say(f"prefix cache: SSD {kind} failed ({type(err).__name__}: {err}); "
+                  f"{consequence}. Repeats are counted in /metrics prefix_cache.spill.")
+
+    def _say(self, msg: str) -> None:
+        with contextlib.suppress(Exception):     # a closed stderr must not fail a request
+            self._log(msg)
+
+    def _save_checkpoint_spill(self, slot: _Slot) -> bool:
+        """Write a checkpoint slot (boundary snapshot + rungs) to its spill file and drop its
+        arrays from RAM. On any failure the slot is left as it was (still in RAM), partial
+        files are removed, and this returns False. Never raises."""
         path = self._checkpoint_spill_path(slot.sid)
-        arrs: dict[str, mx.array] = {}
-        snap, snap_ctx = slot.snapshot
-        snap_desc = [
-            [_pack_tree(state, f"s.{i}", arrs), meta]
-            for i, (state, meta) in enumerate(snap)
-        ]
-        ctx_desc = None
-        if snap_ctx is not None:
-            ctx_desc = [
-                [_pack_tree(k, f"c.{i}.k", arrs), _pack_tree(v, f"c.{i}.v", arrs)]
-                for i, (k, v) in enumerate(snap_ctx)
-            ]
-        rungs_desc = {}
-        for pos, cap in slot.rungs.items():
-            rungs_desc[str(pos)] = [
-                [layer_idx, _pack_tree(state, f"r.{pos}.{layer_idx}", arrs), meta]
-                for layer_idx, state, meta in cap
-            ]
-        manifest = {
-            "snap": snap_desc,
-            "ctx": ctx_desc,
-            "rungs": rungs_desc,
-            "nontrim": slot.nontrim,
-        }
-        # safetensors requires at least one tensor; all real checkpoints have tensors,
-        # but keep a 1-byte sentinel fallback for degenerate unit-test caches.
-        if not arrs:
-            arrs["__empty__"] = mx.zeros((1,), dtype=mx.uint8)
-        mx.save_safetensors(path, arrs, metadata={"manifest": json.dumps(manifest)})
+        try:
+            arrs: dict[str, mx.array] = {}
+            snap, snap_ctx = slot.snapshot
+            snap_desc = [[_pack_tree(state, f"s.{i}", arrs), meta]
+                         for i, (state, meta) in enumerate(snap)]
+            ctx_desc = None
+            if snap_ctx is not None:
+                ctx_desc = [[_pack_tree(k, f"c.{i}.k", arrs), _pack_tree(v, f"c.{i}.v", arrs)]
+                            for i, (k, v) in enumerate(snap_ctx)]
+            rungs_desc = {str(pos): [[layer_idx, _pack_tree(state, f"r.{pos}.{layer_idx}", arrs),
+                                      meta] for layer_idx, state, meta in cap]
+                          for pos, cap in slot.rungs.items()}
+            manifest = {**self._spill_header(slot, "checkpoint"), "snap": snap_desc,
+                        "ctx": ctx_desc, "rungs": rungs_desc, "nontrim": slot.nontrim}
+            # safetensors requires at least one tensor; all real checkpoints have tensors,
+            # but keep a 1-byte sentinel fallback for degenerate unit-test caches.
+            if not arrs:
+                arrs["__empty__"] = mx.zeros((1,), dtype=mx.uint8)
+            meta = {"manifest": json.dumps(manifest)}
+            self._spill.ensure()
+            mx.save_safetensors(path, arrs, metadata=meta)
+            os.chmod(path, 0o600)
+            nbytes = os.path.getsize(path)
+        except Exception as e:  # noqa: BLE001
+            self._remove_spill_files(path, partial=True)
+            self._spill_failed("spill", e, f"keeping that conversation in RAM and pausing "
+                               f"spills for {_SPILL_RETRY_S:.0f} s")
+            return False
         slot.rung_positions = sorted(slot.rungs)
         slot.snapshot = None
         slot.rungs = {}
         slot.spilled = True
+        self.spill_stats["spills"] += 1
+        self.spill_stats["bytes_written"] += nbytes
+        return True
 
-    def _load_checkpoint_spill(self, slot: _Slot) -> bool:
+    def _load_checkpoint_spill(self, slot: _Slot, fold: bool = False) -> bool:
+        """Read a spilled checkpoint slot back into RAM and delete its file. False if the
+        file is missing, unreadable or not this slot's: the caller treats that as a miss
+        and drops the slot. Never raises. ``fold``: the slot is about to become rungs of
+        another (see :meth:`checkpoint`), so only its rungs and non-trimmable layer states
+        are read; the rest of its snapshot is never used."""
         path = self._checkpoint_spill_path(slot.sid)
-        if not os.path.exists(path):
+        try:
+            arrs, meta = mx.load(path, return_metadata=True)
+            manifest = json.loads((meta or {})["manifest"])
+            self._check_header(manifest, slot, "checkpoint")
+            if sorted(int(p) for p in manifest["rungs"]) != slot.rung_positions:
+                raise _SpillMismatch("spill file is not this slot's (rung positions differ)")
+            snap = [(_unpack_tree(state_desc, arrs), layer_meta)
+                    for state_desc, layer_meta in manifest["snap"]]
+            ctx_desc = manifest["ctx"]
+            snap_ctx = (None if ctx_desc is None else
+                        [(_unpack_tree(k_desc, arrs), _unpack_tree(v_desc, arrs))
+                         for k_desc, v_desc in ctx_desc])
+            rungs = {int(pos_s): [(int(layer_idx), _unpack_tree(state_desc, arrs), layer_meta)
+                                  for layer_idx, state_desc, layer_meta in cap_desc]
+                     for pos_s, cap_desc in manifest["rungs"].items()}
+            # read what will be used now (mx.load is lazy): the file is deleted below
+            used = ([snap[i][0] for i in slot.nontrim] if fold
+                    else [[s for s, _ in snap], snap_ctx])
+            _eval_tree([used, [[s for _, s, _ in cap] for cap in rungs.values()]])
+        except Exception as e:  # noqa: BLE001
+            self._remove_spill_files(path)
+            self._spill_failed("reload", e, "treating it as a miss")
             return False
-        arrs, meta = mx.load(path, return_metadata=True)
-        manifest = json.loads((meta or {}).get("manifest", "{}"))
-        snap = [
-            (_unpack_tree(state_desc, arrs), layer_meta)
-            for state_desc, layer_meta in manifest.get("snap", [])
-        ]
-        ctx_desc = manifest.get("ctx")
-        snap_ctx = (
-            None if ctx_desc is None else [
-                (_unpack_tree(k_desc, arrs), _unpack_tree(v_desc, arrs))
-                for k_desc, v_desc in ctx_desc
-            ]
-        )
-        rungs = {}
-        for pos_s, cap_desc in manifest.get("rungs", {}).items():
-            rungs[int(pos_s)] = [
-                (int(layer_idx), _unpack_tree(state_desc, arrs), layer_meta)
-                for layer_idx, state_desc, layer_meta in cap_desc
-            ]
+        self._remove_spill_files(path)       # in RAM again; a later spill rewrites it
         slot.snapshot = (snap, snap_ctx)
         slot.rungs = rungs
         slot.rung_positions = sorted(rungs)
         slot.spilled = False
+        self.spill_stats["reloads"] += 1
         return True
 
-    def _save_spill(self, slot: _Slot) -> None:
-        from mlx_lm.models.cache import save_prompt_cache
-
+    def _save_spill(self, slot: _Slot) -> bool:
+        """Trim-mode counterpart of :meth:`_save_checkpoint_spill`, same contract: target KV
+        via mlx-lm's ``save_prompt_cache``, drafter ctx as safetensors."""
         tpath, cpath = self._spill_paths(slot.sid)
-        save_prompt_cache(tpath, slot.cache, metadata={"tokens": json.dumps(slot.tokens)})
-        if slot.ctx is not None:
+        try:
+            from mlx_lm.models.cache import save_prompt_cache
+
+            meta = {"manifest": json.dumps(self._spill_header(slot, "trim"))}
             arrs = {}
-            for i, c in enumerate(slot.ctx):
+            for i, c in enumerate(slot.ctx or ()):
                 if c.k is not None:
-                    arrs[f"{i}.k"] = c.k
-                    arrs[f"{i}.v"] = c.v
-            mx.save_safetensors(cpath, arrs)
+                    arrs[f"{i}.k"], arrs[f"{i}.v"] = c.k, c.v
+            self._spill.ensure()
+            save_prompt_cache(tpath, slot.cache, metadata=meta)
+            os.chmod(tpath, 0o600)
+            nbytes = os.path.getsize(tpath)
+            if arrs:
+                mx.save_safetensors(cpath, arrs, metadata=meta)
+                os.chmod(cpath, 0o600)
+                nbytes += os.path.getsize(cpath)
+        except Exception as e:  # noqa: BLE001
+            self._remove_spill_files(tpath, cpath, partial=True)
+            self._spill_failed("spill", e, f"keeping that conversation in RAM and pausing "
+                               f"spills for {_SPILL_RETRY_S:.0f} s")
+            return False
+        slot.cache = slot.ctx = None
+        slot.spilled = True
+        self.spill_stats["spills"] += 1
+        self.spill_stats["bytes_written"] += nbytes
+        return True
 
     def _load_spill(self, slot: _Slot):
-        from mlx_lm.models.cache import load_prompt_cache
-
+        """Trim-mode counterpart of :meth:`_load_checkpoint_spill`: ``(cache, ctx)`` back in
+        RAM, or ``(None, None)`` (a miss) on any failure. Never raises."""
         tpath, cpath = self._spill_paths(slot.sid)
-        cache, _meta = load_prompt_cache(tpath, return_metadata=True)
-        ctx = None
-        if self.make_ctx is not None and os.path.exists(cpath):
-            ctx = self.make_ctx()
-            arrs = mx.load(cpath)
-            for i, c in enumerate(ctx):
-                if f"{i}.k" in arrs:
-                    c.k, c.v = arrs[f"{i}.k"], arrs[f"{i}.v"]
+        try:
+            from mlx_lm.models.cache import load_prompt_cache
+
+            cache, meta = load_prompt_cache(tpath, return_metadata=True)
+            self._check_header(json.loads(meta["manifest"]), slot, "trim")
+            ctx = None
+            if self.make_ctx is not None:
+                ctx = self.make_ctx()
+                if os.path.exists(cpath):
+                    arrs, cmeta = mx.load(cpath, return_metadata=True)
+                    self._check_header(json.loads(cmeta["manifest"]), slot, "trim")
+                    for i, c in enumerate(ctx):
+                        if f"{i}.k" in arrs:
+                            c.k, c.v = arrs[f"{i}.k"], arrs[f"{i}.v"]
+            _eval_tree([[getattr(c, "state", None) for c in cache],
+                        [(c.k, c.v) for c in ctx or ()]])
+        except Exception as e:  # noqa: BLE001
+            self._remove_spill_files(tpath, cpath)
+            self._spill_failed("reload", e, "treating it as a miss")
+            return None, None
+        self._remove_spill_files(tpath, cpath)
         slot.cache, slot.ctx = cache, ctx     # back in RAM
         slot.spilled = False
+        self.spill_stats["reloads"] += 1
         return cache, ctx
 
     def _clear_spill_files(self) -> None:
-        if not self.l2_dir:
-            return
-        for p in glob.glob(os.path.join(self.l2_dir, "*_cache_*.safetensors")):
-            with contextlib.suppress(OSError):
-                os.remove(p)
+        if self._spill is not None:
+            self._spill.clear()

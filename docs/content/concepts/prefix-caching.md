@@ -39,11 +39,11 @@ The standard `usage.prompt_tokens_details.cached_tokens` field (and `cached_toke
 : Rung spacing for checkpoint mode, in tokens (default 8192; 0 disables).
 
 `--prefix-cache-dir DIR` with `--prefix-cache-max-ram-mb N`
-: An optional SSD tier: once the cache exceeds N MB of RAM, older entries spill to disk instead of being dropped.
+: An optional SSD tier: once the cache exceeds N MB of RAM, older entries spill to disk instead of being dropped. Each server writes only in its own subdirectory of DIR, so several can share one, and the subdirectories of servers that have exited are removed at the next start. The tier is best-effort: if a write fails (a full disk, say) the entry stays in RAM and spilling pauses for a minute, and a file that can't be read back, or isn't that entry's, counts as a miss. `/metrics` reports spills, reloads and failures under `prefix_cache.spill`.
 
 ## Good to know
 
 - **Changing `reasoning_effort` mid-conversation is a full miss**, because the template renders the prompt differently from the start.
 - **A client disconnect keeps the cache.** Generation stops at the next round, and the conversation stays cached for the retry.
-- **Under memory pressure** the guard first drops rungs but keeps each conversation's two lowest (the static-prefix anchors new sessions restore from) and the one at the end of its previous request. That last one is where the next turn picks up after a side request that extends the conversation, like a client's suggested-next-prompt call. Only critical pressure empties the cache. A partial hit inherits the rungs below its restore point, so a daily change like a date line in a system prompt doesn't force a cold read.
+- **Under memory pressure** the guard first drops rungs but keeps each conversation's two lowest (the static-prefix anchors new sessions restore from) and the one at the end of its previous request. That last one is where the next turn picks up after a side request that extends the conversation, like a client's suggested-next-prompt call. Only critical pressure empties the cache, and even then entries already spilled to SSD stay. A partial hit inherits the rungs below its restore point, so a daily change like a date line in a system prompt doesn't force a cold read.
 - **The Claude Code comparison** in [Claude Code](/use/claude-code/#which-model) was measured before checkpoint mode could hit on hybrid models. It's the reason Qwen3-8B won there.
