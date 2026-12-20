@@ -546,7 +546,40 @@ public struct UsageIndicatorBar: Equatable, Sendable {
     }
 }
 
+/// One provider's last fetch, as the usage button sees it.
+public struct UsageSource: Equatable, Sendable {
+    public let limits: [UsageLimit]?
+    /// The latest refresh failed (an older `limits` value may still be cached).
+    public let refreshFailed: Bool
+
+    public init(limits: [UsageLimit]?, refreshFailed: Bool) {
+        self.limits = limits
+        self.refreshFailed = refreshFailed
+    }
+}
+
 public enum UsageIndicator {
+    /// The usage button's bars for a host: This Mac = Claude (top) then Antigravity; a remote host = its
+    /// Claude account only, "unavailable" while the host is unreachable.
+    public static func bars(
+        for host: MonitorHost,
+        claude: UsageSource,
+        antigravity: UsageSource,
+        hostUnreachable: Bool
+    ) -> [UsageIndicatorBar] {
+        switch host {
+        case .local:
+            return [
+                bar(provider: "Claude", limits: claude.limits, refreshFailed: claude.refreshFailed),
+                bar(provider: "Antigravity", limits: antigravity.limits, refreshFailed: antigravity.refreshFailed),
+            ]
+        case .remote:
+            return [
+                bar(provider: "Claude", limits: claude.limits, refreshFailed: claude.refreshFailed, hostUnreachable: hostUnreachable),
+            ]
+        }
+    }
+
     /// The limit with the least left; the first one listed wins a tie. Nil for an empty list.
     public static func lowest(_ limits: [UsageLimit]) -> UsageLimit? {
         var best: UsageLimit?

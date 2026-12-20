@@ -166,7 +166,15 @@ public struct RemoteHostStats: Equatable, Sendable {
     public var cores: Int?
     public var load1: Double?
     public var memTotalMB: Int?
+    /// total − available (what applications hold).
     public var memUsedMB: Int?
+    /// `free -m` "free" column (untouched memory).
+    public var memFreeMB: Int?
+    public var memAvailableMB: Int?
+    public var swapTotalMB: Int?
+    public var swapUsedMB: Int?
+    /// Cumulative jiffies from the `cpu` line of /proc/stat (CPU % comes from two polls).
+    public var cpuTimes: CPUTimes?
     public var diskUsedGB: Int?
     public var diskTotalGB: Int?
     public var uptime: String?
@@ -184,6 +192,11 @@ public struct RemoteHostStats: Equatable, Sendable {
         load1: Double? = nil,
         memTotalMB: Int? = nil,
         memUsedMB: Int? = nil,
+        memFreeMB: Int? = nil,
+        memAvailableMB: Int? = nil,
+        swapTotalMB: Int? = nil,
+        swapUsedMB: Int? = nil,
+        cpuTimes: CPUTimes? = nil,
         diskUsedGB: Int? = nil,
         diskTotalGB: Int? = nil,
         uptime: String? = nil,
@@ -199,6 +212,11 @@ public struct RemoteHostStats: Equatable, Sendable {
         self.load1 = load1
         self.memTotalMB = memTotalMB
         self.memUsedMB = memUsedMB
+        self.memFreeMB = memFreeMB
+        self.memAvailableMB = memAvailableMB
+        self.swapTotalMB = swapTotalMB
+        self.swapUsedMB = swapUsedMB
+        self.cpuTimes = cpuTimes
         self.diskUsedGB = diskUsedGB
         self.diskTotalGB = diskTotalGB
         self.uptime = uptime
@@ -244,6 +262,18 @@ public struct RemoteHostStats: Equatable, Sendable {
         return min(1, max(0, Double(u) / Double(t)))
     }
 
+    /// Page cache and buffers as drawn on the bar: what is neither used (total − available) nor free, so
+    /// used + cache + free = total. (`free`'s own buff/cache overlaps "available" and can exceed it.)
+    public var memCacheMB: Int? {
+        guard let t = memTotalMB, let u = memUsedMB, let f = memFreeMB else { return nil }
+        return max(0, t - u - f)
+    }
+
+    public var memCacheFraction: Double? {
+        guard let t = memTotalMB, t > 0, let c = memCacheMB else { return nil }
+        return min(1, max(0, Double(c) / Double(t)))
+    }
+
     public var diskUsedFraction: Double? {
         guard let t = diskTotalGB, t > 0, let u = diskUsedGB else { return nil }
         return min(1, max(0, Double(u) / Double(t)))
@@ -254,6 +284,123 @@ public struct RemoteHostStats: Equatable, Sendable {
         guard let jf = jellyfin else { return nil }
         let busy = gpu?.busyPercent ?? 0
         return (jf.cpuPercent >= 5 || busy >= 5) ? "active" : "idle"
+    }
+}
+
+// MARK: - Remote CPU Usage and Traces (/proc/stat deltas between polls)
+
+/// Cumulative CPU jiffies from the aggregate `cpu` line of /proc/stat.
+public struct CPUTimes: Equatable, Sendable {
+    public var user: UInt64
+    public var nice: UInt64
+    public var system: UInt64
+    public var idle: UInt64
+    public var iowait: UInt64
+    public var irq: UInt64
+    public var softirq: UInt64
+    public var steal: UInt64
+
+    public init(user: UInt64, nice: UInt64, system: UInt64, idle: UInt64,
+                iowait: UInt64 = 0, irq: UInt64 = 0, softirq: UInt64 = 0, steal: UInt64 = 0) {
+        self.user = user
+        self.nice = nice
+        self.system = system
+        self.idle = idle
+        self.iowait = iowait
+        self.irq = irq
+        self.softirq = softirq
+        self.steal = steal
+    }
+
+    /// "cpu  2255 34 2290 22625563 6290 127 456 0 0 0" → times (guest columns are already inside user/nice).
+    public static func parse(_ line: String) -> CPUTimes? {
+        let parts = line.split(separator: " ")
+        guard parts.first == "cpu", parts.count >= 5 else { return nil }
+        let n = parts.dropFirst().map { UInt64($0) }
+        guard n.prefix(4).allSatisfy({ $0 != nil }) else { return nil }
+        func v(_ i: Int) -> UInt64 { i < n.count ? (n[i] ?? 0) : 0 }
+        return CPUTimes(user: v(0), nice: v(1), system: v(2), idle: v(3),
+                        iowait: v(4), irq: v(5), softirq: v(6), steal: v(7))
+    }
+
+    var total: UInt64 { user + nice + system + idle + iowait + irq + softirq + steal }
+}
+
+/// CPU use between two /proc/stat samples, in percent of all cores.
+public struct CPUUsage: Equatable, Sendable {
+    /// Everything but idle and I/O wait.
+    public let busy: Double
+    /// user + nice.
+    public let user: Double
+    /// system + irq + softirq.
+    public let system: Double
+    public let iowait: Double
+
+    public init(busy: Double, user: Double, system: Double, iowait: Double) {
+        self.busy = busy
+        self.user = user
+        self.system = system
+        self.iowait = iowait
+    }
+
+    /// Nil when no time passed or a counter went backwards (reboot).
+    public static func between(_ a: CPUTimes, _ b: CPUTimes) -> CPUUsage? {
+        let fields: [(UInt64, UInt64)] = [
+            (a.user, b.user), (a.nice, b.nice), (a.system, b.system), (a.idle, b.idle),
+            (a.iowait, b.iowait), (a.irq, b.irq), (a.softirq, b.softirq), (a.steal, b.steal),
+        ]
+        guard fields.allSatisfy({ $0.1 >= $0.0 }), b.total > a.total else { return nil }
+        let dt = Double(b.total - a.total)
+        func pct(_ d: UInt64) -> Double { min(100, max(0, Double(d) / dt * 100)) }
+        let idle = (b.idle - a.idle) + (b.iowait - a.iowait)
+        return CPUUsage(
+            busy: pct(b.total - a.total - idle),
+            user: pct((b.user - a.user) + (b.nice - a.nice)),
+            system: pct((b.system - a.system) + (b.irq - a.irq) + (b.softirq - a.softirq)),
+            iowait: pct(b.iowait - a.iowait)
+        )
+    }
+}
+
+/// A remote host's traces while the HUD shows it, one point per stats poll: host CPU % (from /proc/stat
+/// deltas), load, iGPU busy % and Jellyfin's CPU %. CPU % needs two polls no more than `maxGap` apart;
+/// after a longer gap (HUD closed, host away) it starts a new baseline instead of plotting one long average.
+public struct RemoteHostHistory: Equatable, Sendable {
+    public static let capacity = 40
+    public static let maxGap: TimeInterval = 60
+
+    public private(set) var cpu: [Double] = []
+    public private(set) var load: [Double] = []
+    public private(set) var igpu: [Double] = []
+    /// `docker stats` CPU % of the Jellyfin container (100 = one core).
+    public private(set) var jellyfinCPU: [Double] = []
+    /// Host CPU use between the last two close-enough polls.
+    public private(set) var latestCPU: CPUUsage?
+    private var lastTimes: CPUTimes?
+    private var lastAt: Date?
+
+    public init() {}
+
+    public mutating func record(_ stats: RemoteHostStats, at now: Date) {
+        let close = lastAt.map { now > $0 && now.timeIntervalSince($0) <= Self.maxGap } ?? false
+        if close, let prev = lastTimes, let cur = stats.cpuTimes, let usage = CPUUsage.between(prev, cur) {
+            latestCPU = usage
+            Self.append(usage.busy, to: &cpu)
+        } else if !close {
+            latestCPU = nil
+        }
+        if let l = stats.load1 { Self.append(l, to: &load) }
+        if let busy = stats.gpu?.busyPercent { Self.append(Double(busy), to: &igpu) }
+        if let jf = stats.jellyfin { Self.append(jf.cpuPercent, to: &jellyfinCPU) }
+        if let times = stats.cpuTimes {
+            lastTimes = times
+            lastAt = now
+        }
+    }
+
+    private static func append(_ v: Double, to a: inout [Double]) {
+        a.append(v)
+        if a.count > capacity { a.removeFirst(a.count - capacity) }
     }
 }
 
@@ -268,6 +415,10 @@ public enum RemoteProbe {
         con = sqlite3.connect('file:' + p + '?mode=ro', uri=True, timeout=2)
         con.row_factory = sqlite3.Row
         rows = [dict(r) for r in con.execute(\(pythonStringLiteral(T3SessionsQuery.sql)))]
+        try:
+            rows += [dict(r) for r in con.execute(\(pythonStringLiteral(T3SessionsQuery.subagentSQL)))]
+        except Exception:
+            pass
         con.close()
         print(json.dumps(rows))
     except Exception as e:
@@ -292,6 +443,7 @@ public enum RemoteProbe {
     echo '@@cpu'; grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2-
     echo '@@free'; free -m 2>/dev/null
     echo '@@load'; cat /proc/loadavg 2>/dev/null
+    echo '@@stat'; head -n 1 /proc/stat 2>/dev/null
     echo '@@df'; df -BG / 2>/dev/null | tail -n 1
     echo '@@uptime'; uptime -p 2>/dev/null
     echo '@@jellyfin'; timeout 5 docker stats --no-stream --format '{{json .}}' jellyfin 2>/dev/null
@@ -359,11 +511,22 @@ public enum RemoteProbe {
                 stats.memTotalMB = total
                 if cols.count >= 6 {
                     stats.memUsedMB = max(0, total - cols[5])
+                    stats.memAvailableMB = cols[5]
                 } else if cols.count >= 2 {
                     stats.memUsedMB = cols[1]
                 }
+                if cols.count >= 3 { stats.memFreeMB = cols[2] }
             }
         }
+        for line in lines("free") where line.hasPrefix("Swap:") {
+            let cols = line.split(separator: " ").compactMap { Int($0) }
+            // total used free
+            if cols.count >= 2 {
+                stats.swapTotalMB = cols[0]
+                stats.swapUsedMB = cols[1]
+            }
+        }
+        stats.cpuTimes = lines("stat").first.flatMap(CPUTimes.parse)
 
         stats.load1 = lines("load").first?.split(separator: " ").first.flatMap { Double($0) }
 
@@ -498,9 +661,42 @@ public enum T3SessionsQuery {
     LIMIT 50
     """
 
+    /// Status given to threads that `subagentSQL` finds: the thread's own run has ended, but subagents it
+    /// started are still working (T3 shows the thread as "Waiting · N active agents").
+    public static let subagentsStatus = "subagents"
+
+    /// Threads with live subagents (`pending` / `running` / `waiting`; a parked `idle` child holds nothing
+    /// open). One row per thread, with the spawning run's model and the earliest live subagent's start.
+    /// Read-only. Run after `sql` and ignore its failure: older T3 versions have no subagents table.
+    public static let subagentSQL = """
+    SELECT r.run_id AS run_id,
+           a.thread_id AS thread_id,
+           '\(subagentsStatus)' AS status,
+           r.provider AS provider,
+           r.provider_instance_id AS provider_instance_id,
+           r.requested_at AS requested_at,
+           CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.modelSelection') END AS model_selection,
+           MIN(a.started_at) AS started_at,
+           t.title AS title,
+           t.runtime_mode AS runtime_mode,
+           CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.branch') END AS branch,
+           CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.worktreePath') END AS worktree_path,
+           CAST(COUNT(*) AS TEXT) AS active_subagents
+    FROM orchestration_v2_projection_subagents a
+    JOIN orchestration_v2_projection_threads t ON t.thread_id = a.thread_id
+    LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = a.run_id
+    WHERE a.status IN ('pending', 'running', 'waiting')
+      AND a.completed_at IS NULL
+      AND t.deleted_at IS NULL
+    GROUP BY a.thread_id
+    ORDER BY MIN(a.started_at) DESC
+    LIMIT 50
+    """
+
     public static let columns = [
         "run_id", "thread_id", "status", "provider", "provider_instance_id", "requested_at",
         "model_selection", "started_at", "title", "runtime_mode", "branch", "worktree_path",
+        "active_subagents",
     ]
 }
 
@@ -519,6 +715,8 @@ public struct T3SessionRow: Codable, Equatable, Sendable {
     public var runtime_mode: String?
     public var branch: String?
     public var worktree_path: String?
+    /// Live subagent count (text), only on `subagentSQL` rows.
+    public var active_subagents: String?
 
     public init(
         run_id: String? = nil,
@@ -532,7 +730,8 @@ public struct T3SessionRow: Codable, Equatable, Sendable {
         title: String? = nil,
         runtime_mode: String? = nil,
         branch: String? = nil,
-        worktree_path: String? = nil
+        worktree_path: String? = nil,
+        active_subagents: String? = nil
     ) {
         self.run_id = run_id
         self.thread_id = thread_id
@@ -546,6 +745,7 @@ public struct T3SessionRow: Codable, Equatable, Sendable {
         self.runtime_mode = runtime_mode
         self.branch = branch
         self.worktree_path = worktree_path
+        self.active_subagents = active_subagents
     }
 
     /// Build from a column-name → text dictionary (local SQLite reader).
@@ -562,7 +762,8 @@ public struct T3SessionRow: Codable, Equatable, Sendable {
             title: columns["title"],
             runtime_mode: columns["runtime_mode"],
             branch: columns["branch"],
-            worktree_path: columns["worktree_path"]
+            worktree_path: columns["worktree_path"],
+            active_subagents: columns["active_subagents"]
         )
     }
 }
@@ -578,6 +779,8 @@ public struct T3Session: Identifiable, Equatable, Sendable {
     public let branch: String?
     public let provider: String?
     public let startedAt: Date?
+    /// Live subagents, when the thread is listed only because of them (status `subagents`).
+    public let activeSubagents: Int
 
     public init(
         id: String,
@@ -589,7 +792,8 @@ public struct T3Session: Identifiable, Equatable, Sendable {
         runtimeMode: String?,
         branch: String?,
         provider: String?,
-        startedAt: Date?
+        startedAt: Date?,
+        activeSubagents: Int = 0
     ) {
         self.id = id
         self.title = title
@@ -601,9 +805,30 @@ public struct T3Session: Identifiable, Equatable, Sendable {
         self.branch = branch
         self.provider = provider
         self.startedAt = startedAt
+        self.activeSubagents = activeSubagents
     }
 
     public var isRunning: Bool { status == "running" }
+
+    /// Its own run ended, but subagents it started are still working.
+    public var isWaitingOnSubagents: Bool { status == T3SessionsQuery.subagentsStatus }
+
+    /// Doing work right now (green dot): running, or waiting on its subagents.
+    public var isWorking: Bool { isRunning || isWaitingOnSubagents }
+
+    /// Right-hand text of a session row: "6m"; "1 agent · 6m"; "waiting · 2h 19m".
+    public func elapsedLabel(now: Date) -> String {
+        let el = elapsed(now: now) ?? ""
+        let lead: String
+        if isRunning {
+            return el
+        } else if isWaitingOnSubagents {
+            lead = activeSubagents == 1 ? "1 agent" : "\(max(1, activeSubagents)) agents"
+        } else {
+            lead = status
+        }
+        return el.isEmpty ? lead : "\(lead) · \(el)"
+    }
 
     /// Non-model spec parts: effort, "fast", runtime mode, branch.
     public var specTail: [String] {
@@ -650,13 +875,15 @@ public enum T3SessionMapper {
                 runtimeMode: row.runtime_mode,
                 branch: row.branch,
                 provider: row.provider_instance_id ?? row.provider,
-                startedAt: startDate(row)
+                startedAt: startDate(row),
+                activeSubagents: row.active_subagents.flatMap { Int($0) } ?? 0
             ))
         }
         // Display order: newest first.
         return out.sorted { ($0.startedAt ?? .distantPast) > ($1.startedAt ?? .distantPast) }
     }
 
+    /// Per thread, any in-flight run of its own beats "waiting on subagents".
     static func statusRank(_ status: String?) -> Int {
         switch status {
         case "running": return 0
@@ -664,7 +891,8 @@ public enum T3SessionMapper {
         case "starting": return 2
         case "preparing": return 3
         case "queued": return 4
-        default: return 5
+        case T3SessionsQuery.subagentsStatus?: return 5
+        default: return 6
         }
     }
 
@@ -734,7 +962,7 @@ public enum T3SessionMapper {
 
     /// Models in use, each with its distinct efforts: "Opus 5.5 · high, xhigh".
     /// Several models: the most used first (ties keep list order), joined by " / ".
-    /// Efforts run low → max; unknown efforts follow in list order. Sessions without a model add only their
+    /// Efforts (case-insensitively distinct, first spelling kept) run low → max; unknown efforts follow in list order. Sessions without a model add only their
     /// efforts, at the end.
     public static func modelsInUse(_ sessions: [T3Session]) -> String {
         struct Group {
@@ -754,7 +982,7 @@ public enum T3SessionMapper {
             }
             groups[idx].count += 1
             if let e = s.effort?.trimmingCharacters(in: .whitespaces), !e.isEmpty,
-               !groups[idx].efforts.contains(e) {
+               !groups[idx].efforts.contains(where: { $0.caseInsensitiveCompare(e) == .orderedSame }) {
                 groups[idx].efforts.append(e)
             }
         }
@@ -802,5 +1030,107 @@ public struct SessionStripSummary: Equatable, Sendable {
         self.title = title
         self.detail = detail
         self.hasSessions = hasSessions
+    }
+}
+
+/// What the sessions strip shows for one host, from that host's last sessions fetch.
+public struct SessionsStripState: Equatable, Sendable {
+    /// Nil until the first good fetch (or when the remote T3 query failed).
+    public let sessions: [T3Session]?
+    /// Other services seen on a remote host ("opencode", "antigravity server").
+    public let services: [String]
+    public let isRemote: Bool
+    public let t3Port: Int?
+    public let updatedAt: Date?
+    /// The latest refresh failed; `sessions` (if any) is the last good list.
+    public let failed: Bool
+    /// Host unreachable: `.some(lastSeen)` (lastSeen nil = never seen). Nil when reachable or local.
+    public let unreachableSince: Date??
+
+    public init(
+        sessions: [T3Session]?,
+        services: [String] = [],
+        isRemote: Bool,
+        t3Port: Int? = nil,
+        updatedAt: Date?,
+        failed: Bool,
+        unreachableSince: Date?? = nil
+    ) {
+        self.sessions = sessions
+        self.services = services
+        self.isRemote = isRemote
+        self.t3Port = t3Port
+        self.updatedAt = updatedAt
+        self.failed = failed
+        self.unreachableSince = unreachableSince
+    }
+
+    public var summary: SessionStripSummary? { sessions.map(T3SessionMapper.stripSummary) }
+
+    /// Last good list after a failed refresh, or the host is unreachable.
+    public var isStale: Bool { failed || unreachableSince != nil }
+
+    public var title: String { summary?.title ?? "Sessions" }
+
+    /// Green dot only for current data with sessions; grey (outlined) otherwise.
+    public var showsWorkingDot: Bool { summary?.hasSessions == true && !isStale }
+
+    /// Rows or an "also up" line to unfold.
+    public var canExpand: Bool {
+        guard let sessions else { return false }
+        return !sessions.isEmpty || !services.isEmpty
+    }
+
+    /// "T3" on this Mac; "T3 :3783" or "T3 not running" on a remote host.
+    public var sourceText: String {
+        isRemote ? (t3Port.map { "T3 :\($0)" } ?? "T3 not running") : "T3"
+    }
+
+    /// Without a list: "checking…", "unavailable", "unreachable · last seen 5m ago".
+    public func statusText(now: Date) -> String {
+        if let since = unreachableSince {
+            return "unreachable · last seen " + (since.map { UsageMath.ago($0, now: now) } ?? "never")
+        }
+        return failed ? "unavailable" : "checking…"
+    }
+
+    /// Collapsed: the models and efforts in use. Expanded: where the rows come from ("T3", "T3 :3783").
+    /// Stale data adds "last seen …" (or "unreachable · last seen …").
+    public func detail(now: Date, expanded: Bool) -> String {
+        guard let summary else { return statusText(now: now) }
+        var parts: [String] = []
+        if expanded {
+            parts.append(sourceText)
+        } else if !summary.detail.isEmpty {
+            parts.append(summary.detail)
+        }
+        if unreachableSince != nil {
+            parts.append(statusText(now: now))
+        } else if failed {
+            parts.append("last seen " + (updatedAt.map { UsageMath.ago($0, now: now) } ?? "never"))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// VoiceOver: "2 sessions, Opus 5.5, high, xhigh" (separators read as pauses, not "middle dot").
+    public func accessibilityLabel(now: Date, expanded: Bool) -> String {
+        let detail = detail(now: now, expanded: expanded)
+            .replacingOccurrences(of: " / ", with: "; ")
+            .replacingOccurrences(of: " · ", with: ", ")
+        return detail.isEmpty ? title : "\(title), \(detail)"
+    }
+
+    /// Hover text: "2 sessions · T3" plus the models line.
+    public func helpText(now: Date) -> String {
+        guard let summary else { return "Sessions: " + statusText(now: now) }
+        var first = [summary.title, sourceText]
+        if unreachableSince != nil {
+            first.append(statusText(now: now))
+        } else if failed {
+            first.append("last seen " + (updatedAt.map { UsageMath.ago($0, now: now) } ?? "never"))
+        }
+        var lines = [first.joined(separator: " · ")]
+        if !summary.detail.isEmpty { lines.append(summary.detail) }
+        return lines.joined(separator: "\n")
     }
 }

@@ -425,15 +425,41 @@ final class UsageIndicatorTests: XCTestCase {
         XCTAssertEqual(UsageIndicator.limitName(limit("f", "Fable", 1)), "Fable")
     }
 
+    func testThisMacHasClaudeThenAntigravity() throws {
+        let bars = UsageIndicator.bars(
+            for: .local,
+            claude: UsageSource(limits: try claudeA(), refreshFailed: false),
+            antigravity: UsageSource(limits: try agy(), refreshFailed: false),
+            hostUnreachable: true  // ignored for This Mac
+        )
+        XCTAssertEqual(bars.map(\.provider), ["Claude", "Antigravity"], "top = Claude, bottom = Antigravity")
+        XCTAssertEqual(bars.map(\.severity), [.nearLimit, .nearLimit])
+        XCTAssertEqual(UsageIndicator.tooltip(bars), "Claude Fable 9% left · Antigravity weekly 1% left")
+    }
+
     func testHomeserverIsASingleClaudeBar() throws {
-        // homeserver: session not started (100% left), weekly 96% left.
+        // homeserver: session not started (100% left), weekly 96% left. Antigravity data is never shown for it.
         let limits = try ClaudeUsageParser.parseEnvelope(UAH.claudeEnvelope(UAH.claudeTextB), now: UAH.now)
-        let bars = [UsageIndicator.bar(provider: "Claude", limits: limits, refreshFailed: false)]
-        XCTAssertEqual(bars.count, 1)
+        let bars = UsageIndicator.bars(
+            for: .remote("homeserver"),
+            claude: UsageSource(limits: limits, refreshFailed: false),
+            antigravity: UsageSource(limits: try agy(), refreshFailed: false),
+            hostUnreachable: false
+        )
+        XCTAssertEqual(bars.map(\.provider), ["Claude"])
         XCTAssertEqual(bars[0].severity, .normal)
         XCTAssertEqual(bars[0].fraction, 0.96, accuracy: 1e-9)
         XCTAssertEqual(UsageIndicator.tooltip(bars), "Claude weekly 96% left")
         XCTAssertEqual(UsageIndicator.accessibilityLabel(bars), "Usage limits: Claude weekly 96% left")
+
+        let unreachable = UsageIndicator.bars(
+            for: .remote("homeserver"),
+            claude: UsageSource(limits: limits, refreshFailed: false),
+            antigravity: UsageSource(limits: nil, refreshFailed: false),
+            hostUnreachable: true
+        )
+        XCTAssertEqual(unreachable.map(\.state), [.unavailable], "unreachable host: empty grey bar")
+        XCTAssertEqual(UsageIndicator.tooltip(unreachable), "Claude unavailable")
     }
 
     func testUnavailableAndStaleShowAnEmptyGreyBar() throws {
@@ -566,6 +592,28 @@ final class RemoteProbeTests: XCTestCase {
         XCTAssertNil(s.sessionRows)
     }
 
+    func testParsesMemorySwapAndProcStat() {
+        let probe = UAH.homeserverProbe.replacingOccurrences(
+            of: "@@df\n",
+            with: "@@stat\ncpu  2255 34 2290 22625563 6290 127 456 0 0 0\n@@df\n"
+        )
+        let s = RemoteProbe.parse(probe)
+        XCTAssertEqual(s.memTotalMB, 9817)
+        XCTAssertEqual(s.memUsedMB, 2700, "used = total - available")
+        XCTAssertEqual(s.memAvailableMB, 7117)
+        XCTAssertEqual(s.memFreeMB, 448)
+        XCTAssertEqual(s.memCacheMB, 9817 - 2700 - 448, "cache = what is neither used nor free, so the bar sums to total")
+        XCTAssertEqual(s.swapTotalMB, 4095)
+        XCTAssertEqual(s.swapUsedMB, 575)
+        XCTAssertEqual(s.cpuTimes, CPUTimes(user: 2255, nice: 34, system: 2290, idle: 22_625_563,
+                                            iowait: 6290, irq: 127, softirq: 456, steal: 0))
+        XCTAssertNil(RemoteProbe.parse(UAH.homeserverProbe).cpuTimes, "no @@stat section: no CPU times")
+    }
+
+    func testProbeReadsProcStatReadOnly() {
+        XCTAssertTrue(RemoteProbe.script.contains("head -n 1 /proc/stat"))
+    }
+
     func testCompactUptimeAndDockerBytes() {
         XCTAssertEqual(RemoteProbe.compactUptime("up 3 hours, 2 minutes"), "up 3h 2m")
         XCTAssertEqual(RemoteProbe.compactUptime("up 1 week, 2 days, 3 hours"), "up 9d 3h")
@@ -594,6 +642,72 @@ final class RemoteProbeTests: XCTestCase {
             XCTAssertTrue(line.contains("mode=ro"), "connect without mode=ro: \(line)")
             XCTAssertTrue(line.contains("uri=True"), "mode=ro needs uri=True: \(line)")
         }
+    }
+}
+
+// MARK: - 5b. Remote CPU use and traces
+
+final class RemoteHistoryTests: XCTestCase {
+    private func times(busy: UInt64, idle: UInt64, iowait: UInt64 = 0) -> CPUTimes {
+        CPUTimes(user: busy, nice: 0, system: 0, idle: idle, iowait: iowait)
+    }
+
+    func testCPUTimesParse() {
+        XCTAssertEqual(CPUTimes.parse("cpu  10 1 5 100"), CPUTimes(user: 10, nice: 1, system: 5, idle: 100))
+        XCTAssertNil(CPUTimes.parse("cpu0 10 1 5 100"), "per-core lines are not the aggregate")
+        XCTAssertNil(CPUTimes.parse("cpu  10 x 5 100"))
+        XCTAssertNil(CPUTimes.parse("intr 1 2 3"))
+    }
+
+    func testCPUUsageBetweenSamples() throws {
+        let a = CPUTimes(user: 100, nice: 0, system: 50, idle: 800, iowait: 50)
+        let b = CPUTimes(user: 130, nice: 10, system: 60, idle: 880, iowait: 60, irq: 5, softirq: 5)
+        // Δ: user 30, nice 10, system 10, idle 80, iowait 10, irq 5, softirq 5 → total 150.
+        let u = try XCTUnwrap(CPUUsage.between(a, b))
+        XCTAssertEqual(u.busy, 60.0 / 150 * 100, accuracy: 1e-9, "busy excludes idle and iowait")
+        XCTAssertEqual(u.user, 40.0 / 150 * 100, accuracy: 1e-9)
+        XCTAssertEqual(u.system, 20.0 / 150 * 100, accuracy: 1e-9)
+        XCTAssertEqual(u.iowait, 10.0 / 150 * 100, accuracy: 1e-9)
+        XCTAssertNil(CPUUsage.between(b, a), "counters went backwards (reboot)")
+        XCTAssertNil(CPUUsage.between(a, a), "no time passed")
+    }
+
+    func testHistoryNeedsTwoClosePollsForCPU() {
+        var h = RemoteHostHistory()
+        let t0 = UAH.now
+        var s = RemoteHostStats(load1: 0.3, cpuTimes: times(busy: 0, idle: 0), gpu: IGPUStats(busyPercent: 12))
+        s.jellyfin = JellyfinStats(memBytes: 1, memPercent: 1, cpuPercent: 4.5)
+        h.record(s, at: t0)
+        XCTAssertNil(h.latestCPU, "one sample has no CPU %")
+        XCTAssertEqual(h.cpu, [])
+        XCTAssertEqual(h.igpu, [12], "point samples plot from the first poll")
+        XCTAssertEqual(h.jellyfinCPU, [4.5])
+        XCTAssertEqual(h.load, [0.3])
+
+        s.cpuTimes = times(busy: 25, idle: 75)
+        h.record(s, at: t0.addingTimeInterval(10))
+        XCTAssertEqual(h.latestCPU?.busy ?? -1, 25, accuracy: 1e-9)
+        XCTAssertEqual(h.cpu, [25])
+
+        // After a long gap (HUD closed) the next poll is a new baseline, not one long average.
+        s.cpuTimes = times(busy: 1025, idle: 1075)
+        h.record(s, at: t0.addingTimeInterval(10 + 3600))
+        XCTAssertNil(h.latestCPU)
+        XCTAssertEqual(h.cpu, [25])
+        s.cpuTimes = times(busy: 1035, idle: 1165)
+        h.record(s, at: t0.addingTimeInterval(10 + 3600 + 10))
+        XCTAssertEqual(h.latestCPU?.busy ?? -1, 10, accuracy: 1e-9)
+        XCTAssertEqual(h.cpu, [25, 10])
+    }
+
+    func testHistoryKeepsTheLast40Points() {
+        var h = RemoteHostHistory()
+        for i in 0..<50 {
+            h.record(RemoteHostStats(gpu: IGPUStats(busyPercent: i)), at: UAH.now.addingTimeInterval(Double(i) * 10))
+        }
+        XCTAssertEqual(h.igpu.count, RemoteHostHistory.capacity)
+        XCTAssertEqual(h.igpu.first, 10)
+        XCTAssertEqual(h.igpu.last, 49)
     }
 }
 
@@ -694,31 +808,188 @@ final class T3SessionMapperTests: XCTestCase {
         XCTAssertFalse(none.hasSessions)
     }
 
+    func testStripSummaryEffortsAreCaseInsensitive() {
+        let sessions = [
+            session("a", model: "Opus 5.5", effort: "High"),
+            session("b", model: "Opus 5.5", effort: "high"),
+            session("c", model: "Opus 5.5", effort: "XHIGH"),
+        ]
+        XCTAssertEqual(T3SessionMapper.stripSummary(sessions).detail, "Opus 5.5 · High, XHIGH")
+    }
+
+    // A thread whose own run ended while its subagents still work (T3: "Waiting · 1 active agent").
+
+    func testThreadWaitingOnSubagentsIsAWorkingSession() throws {
+        let rows = [
+            T3SessionRow(
+                run_id: "run:c:1", thread_id: "thread-c", status: T3SessionsQuery.subagentsStatus,
+                model_selection: #"{"model":"claude-opus-5-5","options":[{"id":"effort","value":"xhigh"}]}"#,
+                started_at: "2026-12-20T10:06:00Z", title: "MLXMonitor: usage button", active_subagents: "1"
+            ),
+            T3SessionRow(
+                run_id: "run:d:1", thread_id: "thread-d", status: T3SessionsQuery.subagentsStatus,
+                started_at: "2026-12-20T09:12:00Z", title: "Fan out", active_subagents: "3"
+            ),
+        ]
+        let sessions = T3SessionMapper.map(rows)
+        XCTAssertEqual(sessions.count, 2)
+        guard sessions.count == 2 else { return }
+        let c = sessions[0]
+        XCTAssertTrue(c.isWaitingOnSubagents)
+        XCTAssertTrue(c.isWorking, "green dot")
+        XCTAssertFalse(c.isRunning)
+        XCTAssertEqual(c.activeSubagents, 1)
+        XCTAssertEqual(c.elapsedLabel(now: UAH.now), "1 agent · 6m")
+        XCTAssertEqual(sessions[1].elapsedLabel(now: UAH.now), "3 agents · 1h 0m")
+        XCTAssertEqual(T3SessionMapper.stripSummary(sessions).title, "2 sessions")
+        XCTAssertEqual(T3SessionMapper.stripSummary(sessions).detail, "Opus 5.5 · xhigh")
+    }
+
+    func testOwnInFlightRunWinsOverSubagentsRow() {
+        let rows = [
+            T3SessionRow(run_id: "run:c:1", thread_id: "thread-c", status: T3SessionsQuery.subagentsStatus,
+                         started_at: "2026-12-20T09:00:00Z", title: "T", active_subagents: "1"),
+            T3SessionRow(run_id: "run:c:2", thread_id: "thread-c", status: "running",
+                         started_at: "2026-12-20T10:00:00Z", title: "T"),
+        ]
+        let sessions = T3SessionMapper.map(rows)
+        XCTAssertEqual(sessions.count, 1, "one entry per thread")
+        XCTAssertEqual(sessions.first?.status, "running")
+        XCTAssertEqual(T3SessionMapper.statusRank("queued") < T3SessionMapper.statusRank(T3SessionsQuery.subagentsStatus), true)
+    }
+
     func testSessionsQueryIsReadOnlyAndFiltersInFlightStatuses() throws {
-        let sql = T3SessionsQuery.sql
-        XCTAssertTrue(
-            sql.trimmingCharacters(in: .whitespacesAndNewlines).uppercased().hasPrefix("SELECT"),
-            "query must be a SELECT"
-        )
-        for keyword in ["INSERT", "UPDATE", "DELETE", "CREATE", "PRAGMA", "DROP", "ALTER", "REPLACE", "ATTACH"] {
-            let re = try NSRegularExpression(pattern: "\\b\(keyword)\\b", options: [.caseInsensitive])
-            XCTAssertNil(
-                re.firstMatch(in: sql, range: NSRange(sql.startIndex..., in: sql)),
-                "query contains write keyword \(keyword)"
+        for sql in [T3SessionsQuery.sql, T3SessionsQuery.subagentSQL] {
+            XCTAssertTrue(
+                sql.trimmingCharacters(in: .whitespacesAndNewlines).uppercased().hasPrefix("SELECT"),
+                "query must be a SELECT"
             )
+            for keyword in ["INSERT", "UPDATE", "DELETE", "CREATE", "PRAGMA", "DROP", "ALTER", "REPLACE", "ATTACH"] {
+                let re = try NSRegularExpression(pattern: "\\b\(keyword)\\b", options: [.caseInsensitive])
+                XCTAssertNil(
+                    re.firstMatch(in: sql, range: NSRange(sql.startIndex..., in: sql)),
+                    "query contains write keyword \(keyword)"
+                )
+            }
         }
 
-        let inClause = try NSRegularExpression(pattern: #"status\s+IN\s*\(([^)]*)\)"#, options: [.caseInsensitive])
-        guard let m = inClause.firstMatch(in: sql, range: NSRange(sql.startIndex..., in: sql)) else {
-            return XCTFail("no status IN (...) filter")
-        }
-        let list = (sql as NSString).substring(with: m.range(at: 1))
-        let statuses = Set(
-            list.split(separator: ",").map {
-                $0.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
+        func statuses(_ sql: String) throws -> Set<String> {
+            let inClause = try NSRegularExpression(pattern: #"status\s+IN\s*\(([^)]*)\)"#, options: [.caseInsensitive])
+            guard let m = inClause.firstMatch(in: sql, range: NSRange(sql.startIndex..., in: sql)) else {
+                XCTFail("no status IN (...) filter")
+                return []
             }
+            let list = (sql as NSString).substring(with: m.range(at: 1))
+            return Set(
+                list.split(separator: ",").map {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
+                }
+            )
+        }
+        XCTAssertEqual(try statuses(T3SessionsQuery.sql), ["queued", "preparing", "starting", "running", "waiting"])
+        XCTAssertEqual(
+            try statuses(T3SessionsQuery.subagentSQL), ["pending", "running", "waiting"],
+            "live subagents only: a parked idle child holds nothing open"
         )
-        XCTAssertEqual(statuses, ["queued", "preparing", "starting", "running", "waiting"])
+    }
+
+    func testRemoteProbeRunsTheSubagentQueryBestEffort() {
+        let py = RemoteProbe.sessionsPython
+        XCTAssertTrue(py.contains("orchestration_v2_projection_subagents"))
+        guard let base = py.range(of: "orchestration_v2_projection_runs r"),
+              let extra = py.range(of: "orchestration_v2_projection_subagents a") else {
+            return XCTFail("both queries expected")
+        }
+        XCTAssertLessThan(base.lowerBound, extra.lowerBound, "base query first")
+        let between = py[base.upperBound..<extra.lowerBound]
+        XCTAssertTrue(between.contains("try:"), "the subagent query has its own try, so an older T3 keeps the base rows")
+    }
+}
+
+// MARK: - 6b. Sessions strip state
+
+final class SessionsStripStateTests: XCTestCase {
+    private let mapped = T3SessionMapper.map([
+        T3SessionRow(run_id: "r1", thread_id: "a", status: "running",
+                     model_selection: #"{"model":"claude-opus-5-5","options":{"effort":"high"}}"#,
+                     started_at: "2026-12-20T10:00:00Z", title: "A"),
+        T3SessionRow(run_id: "r2", thread_id: "b", status: "running",
+                     model_selection: #"{"model":"claude-opus-5-5","options":{"effort":"xhigh"}}"#,
+                     started_at: "2026-12-20T09:00:00Z", title: "B"),
+    ])
+
+    func testLocalCurrent() {
+        let s = SessionsStripState(sessions: mapped, isRemote: false, updatedAt: UAH.now, failed: false)
+        XCTAssertEqual(s.title, "2 sessions")
+        XCTAssertTrue(s.showsWorkingDot)
+        XCTAssertTrue(s.canExpand)
+        XCTAssertEqual(s.detail(now: UAH.now, expanded: false), "Opus 5.5 · high, xhigh")
+        XCTAssertEqual(s.detail(now: UAH.now, expanded: true), "T3")
+        XCTAssertEqual(s.accessibilityLabel(now: UAH.now, expanded: false), "2 sessions, Opus 5.5, high, xhigh")
+        XCTAssertEqual(s.helpText(now: UAH.now), "2 sessions · T3\nOpus 5.5 · high, xhigh")
+    }
+
+    func testEmptyLocalCannotExpand() {
+        let s = SessionsStripState(sessions: [], isRemote: false, updatedAt: UAH.now, failed: false)
+        XCTAssertEqual(s.title, "No running sessions")
+        XCTAssertFalse(s.showsWorkingDot, "grey dot when none")
+        XCTAssertFalse(s.canExpand)
+        XCTAssertEqual(s.detail(now: UAH.now, expanded: false), "")
+        XCTAssertEqual(s.accessibilityLabel(now: UAH.now, expanded: false), "No running sessions")
+    }
+
+    func testRemoteEmptyExpandsToServicesAndNamesItsT3() {
+        let s = SessionsStripState(
+            sessions: [], services: ["opencode", "antigravity server"], isRemote: true, t3Port: 3783,
+            updatedAt: UAH.now, failed: false
+        )
+        XCTAssertTrue(s.canExpand, "the 'also up' line unfolds")
+        XCTAssertEqual(s.detail(now: UAH.now, expanded: true), "T3 :3783")
+        let noT3 = SessionsStripState(sessions: [], isRemote: true, updatedAt: UAH.now, failed: false)
+        XCTAssertEqual(noT3.detail(now: UAH.now, expanded: true), "T3 not running")
+        XCTAssertFalse(noT3.canExpand)
+    }
+
+    func testCheckingAndUnavailable() {
+        let checking = SessionsStripState(sessions: nil, isRemote: false, updatedAt: nil, failed: false)
+        XCTAssertEqual(checking.title, "Sessions")
+        XCTAssertEqual(checking.detail(now: UAH.now, expanded: false), "checking…")
+        XCTAssertFalse(checking.canExpand)
+        XCTAssertFalse(checking.showsWorkingDot)
+
+        let unavailable = SessionsStripState(sessions: nil, isRemote: true, updatedAt: nil, failed: true)
+        XCTAssertEqual(unavailable.detail(now: UAH.now, expanded: false), "unavailable")
+        XCTAssertEqual(unavailable.helpText(now: UAH.now), "Sessions: unavailable")
+    }
+
+    func testStaleListKeepsCountButGreyDotAndLastSeen() {
+        let stale = SessionsStripState(
+            sessions: mapped, isRemote: false, updatedAt: UAH.now.addingTimeInterval(-300), failed: true
+        )
+        XCTAssertEqual(stale.title, "2 sessions")
+        XCTAssertFalse(stale.showsWorkingDot, "stale: grey dot")
+        XCTAssertEqual(stale.detail(now: UAH.now, expanded: false), "Opus 5.5 · high, xhigh · last seen 5m ago")
+        XCTAssertEqual(
+            stale.accessibilityLabel(now: UAH.now, expanded: false),
+            "2 sessions, Opus 5.5, high, xhigh, last seen 5m ago"
+        )
+    }
+
+    func testUnreachableHost() {
+        let lastSeen = UAH.now.addingTimeInterval(-7200)
+        let withList = SessionsStripState(
+            sessions: mapped, isRemote: true, t3Port: 3783, updatedAt: lastSeen, failed: false,
+            unreachableSince: .some(lastSeen)
+        )
+        XCTAssertEqual(withList.title, "2 sessions")
+        XCTAssertFalse(withList.showsWorkingDot)
+        XCTAssertEqual(withList.detail(now: UAH.now, expanded: false), "Opus 5.5 · high, xhigh · unreachable · last seen 2h ago")
+
+        let never = SessionsStripState(
+            sessions: nil, isRemote: true, updatedAt: nil, failed: false, unreachableSince: .some(nil)
+        )
+        XCTAssertEqual(never.detail(now: UAH.now, expanded: false), "unreachable · last seen never")
+        XCTAssertFalse(never.canExpand)
     }
 }
 
