@@ -90,6 +90,8 @@ final class HostDataModel {
     private(set) var remoteClaude: [String: Cached<[UsageLimit]>] = [:]
     private(set) var localSessions = Cached<[T3Session]>()
     private(set) var remoteStats: [String: Cached<RemoteHostStats>] = [:]
+    /// CPU, load, iGPU and Jellyfin traces per remote host, built from consecutive stats polls.
+    private(set) var remoteHistory: [String: RemoteHostHistory] = [:]
 
     @ObservationIgnored private var isOpen = false
     @ObservationIgnored private var loopTask: Task<Void, Never>?
@@ -188,6 +190,29 @@ final class HostDataModel {
         return c.lastAttemptAt.map { now.timeIntervalSince($0) >= 20 } ?? true
     }
 
+    /// The usage view's ↻: fetch the selected host's limits now instead of waiting for the 5-minute timer
+    /// (which then counts from this fetch); on a remote host also re-run its stats/sessions probe.
+    /// A source already being fetched is skipped, so repeated clicks never stack requests.
+    func refreshSelectedNow() {
+        guard isOpen else { return }
+        switch selectedHost {
+        case .local:
+            if !localClaude.inFlight { refreshLocalClaude() }
+            if !localAgy.inFlight { refreshLocalAgy() }
+        case .remote(let alias):
+            if remoteClaude[alias]?.inFlight != true { refreshRemoteClaude(alias) }
+            if remoteStats[alias]?.inFlight != true { refreshRemoteStats(alias) }
+        }
+    }
+
+    /// Any of the selected host's limits is being fetched.
+    var isRefreshingSelectedLimits: Bool {
+        switch selectedHost {
+        case .local: return localClaude.inFlight || localAgy.inFlight
+        case .remote(let alias): return remoteClaude[alias]?.inFlight == true
+        }
+    }
+
     /// Host-menu dots: probe other hosts on popover open and when the menu opens, at most once a minute.
     func checkReachabilityIfStale() {
         let now = Date()
@@ -267,6 +292,7 @@ final class HostDataModel {
                 c.value = stats
                 c.updatedAt = Date()
                 c.lastError = nil
+                self.remoteHistory[alias, default: RemoteHostHistory()].record(stats, at: Date())
                 self.markReachable(alias, true)
                 if let spec = HostSpec.remote(stats) {
                     self.updateRemote(alias) { $0.spec = spec }
@@ -472,8 +498,10 @@ enum HostFetchers {
         "\(NSHomeDirectory())/.t3-voice/userdata/statev2.sqlite"
     }
 
-    /// Running T3 runs from `statev2.sqlite`, opened `mode=ro` (never written). Nil on any error
-    /// (missing file, SQLITE_BUSY, schema change) so the caller keeps its last good list.
+    /// In-flight T3 runs from `statev2.sqlite`, opened `mode=ro` (never written), plus threads whose run has
+    /// ended while subagents they started still work. Nil on any error in the main query (missing file,
+    /// SQLITE_BUSY, schema change) so the caller keeps its last good list; the subagent query is best effort
+    /// (older T3 versions have no subagents table).
     nonisolated static func readLocalSessionRows() -> [T3SessionRow]? {
         let path = localStateDBPath
         guard FileManager.default.fileExists(atPath: path) else { return nil }
@@ -492,8 +520,13 @@ enum HostFetchers {
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 300)
 
+        guard let rows = sessionRows(db, T3SessionsQuery.sql) else { return nil }
+        return rows + (sessionRows(db, T3SessionsQuery.subagentSQL) ?? [])
+    }
+
+    private nonisolated static func sessionRows(_ db: OpaquePointer, _ sql: String) -> [T3SessionRow]? {
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, T3SessionsQuery.sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
             return nil
         }
         defer { sqlite3_finalize(stmt) }

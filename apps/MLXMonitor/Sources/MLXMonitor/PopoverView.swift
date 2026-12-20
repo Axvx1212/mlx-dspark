@@ -103,14 +103,18 @@ struct PopoverView: View {
         let limit = cardsMaxHeight
         if limit > 0 && cardsNaturalHeight > limit + 0.5 {
             // Overlay scrollers only appear while scrolling, so the at-rest look is unchanged.
+            // The viewport starts 8 pt higher (into the gap below the host bar) with 10 pt of top inset, so the
+            // first card sits where it would unscrolled and the usage view's caret is not clipped.
             ScrollView(.vertical, showsIndicators: true) {
                 cardsStack
                     .frame(width: 376)
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 2)
+                    .padding(.top, 10)
+                    .padding(.bottom, 2)
             }
             .padding(.horizontal, -16)
-            .frame(height: limit)
+            .frame(height: limit + 8)
+            .padding(.top, -8)
         } else {
             cardsStack
         }
@@ -123,7 +127,11 @@ struct PopoverView: View {
         let usageOpen = store.usageViewOpen
         return SmoothMorphLayout(activeTag: usageOpen ? "usage" : "cards") {
             if usageOpen {
-                UsageLimitsCard(hosts: store.hosts, caretX: hostMenuOpen ? nil : usageButtonMidX)
+                // The caret only points at the button when nothing (host menu, banner) sits between them.
+                UsageLimitsCard(
+                    hosts: store.hosts,
+                    caretX: (hostMenuOpen || store.statusBanner != nil) ? nil : usageButtonMidX
+                )
                     .morphBranchTag("usage")
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -8)))
             } else {
@@ -150,9 +158,11 @@ struct PopoverView: View {
                 inferenceTile
                 siliconTile
             case .remote(let alias):
+                // Mirrors This Mac: system card, then the GPU + memory tile (Jellyfin's iGPU and memory share).
                 RemoteSystemCard(hosts: hosts, alias: alias, isDetailed: isDetailed)
                 JellyfinCard(hosts: hosts, alias: alias, isDetailed: isDetailed)
             }
+            // Last on every host and density, where the mockup puts it.
             SessionsStrip(hosts: hosts, isExpanded: $sessionsExpanded)
         }
     }

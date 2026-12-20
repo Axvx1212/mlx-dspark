@@ -708,27 +708,3 @@ struct LimitBar: View {
         .accessibilityLabel("\(Int((fraction * 100).rounded()))% left")
     }
 }
-
-// MARK: - Uppercase Mono Key / Value Cell (2×2 spec grids)
-
-struct KeyValueCell: View {
-    let key: String
-    let value: String
-    var valueTint: Color? = nil
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(key)
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(HudInk.muted(colorScheme))
-                .lineLimit(1)
-            Text(value)
-                .font(.system(size: 12, design: .monospaced).monospacedDigit())
-                .foregroundStyle(valueTint ?? HudInk.primary(colorScheme))
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
