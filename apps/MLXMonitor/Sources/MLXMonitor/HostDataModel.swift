@@ -60,7 +60,8 @@ enum FetchError: Error, CustomStringConvertible {
 }
 
 /// Usage limits, T3 sessions and remote-host stats for the HUD. Polls only while the popover is open:
-/// local sessions every 3 s, remote host every 10 s (only while it is selected), limits every 5 min
+/// local sessions every 3 s, remote host every `remotePollInterval` (2–120 s, default 5 s) from the start of
+/// the last poll (only while it is selected; at least 10 s after a failure), limits every 5 min
 /// (and on open / host switch when older than 5 min). One request in flight per source.
 @MainActor
 @Observable
@@ -69,12 +70,24 @@ final class HostDataModel {
     nonisolated static let remoteHostsDefaultsKey = "mlxMonitor.remoteHosts"
     private nonisolated static let selectedHostKey = "mlxMonitor.selectedHost"
     private nonisolated static let hostSpecKeyPrefix = "mlxMonitor.hostSpec."
+    private nonisolated static let remotePollKey = "mlxMonitor.remotePollSeconds"
 
     static let sessionsInterval: TimeInterval = 3
-    static let remoteInterval: TimeInterval = 10
+    static let remotePollChoices: [TimeInterval] = [2, 5, 10, 15, 30, 60, 120]
+    static let defaultRemotePollInterval: TimeInterval = 5
+    static let remoteRetryAfterFailure: TimeInterval = 10
     static let limitsInterval: TimeInterval = 300
     static let retryAfterFailure: TimeInterval = 60
     static let reachabilityInterval: TimeInterval = 60
+
+    /// How often the selected remote host is probed (the picker on its system card); saved.
+    var remotePollInterval: TimeInterval {
+        didSet {
+            guard oldValue != remotePollInterval else { return }
+            UserDefaults.standard.set(remotePollInterval, forKey: Self.remotePollKey)
+            if isOpen { tick() }
+        }
+    }
 
     var selectedHost: MonitorHost {
         didSet {
@@ -117,6 +130,9 @@ final class HostDataModel {
         }
         self.remoteHosts = hosts
 
+        let savedPoll = UserDefaults.standard.double(forKey: Self.remotePollKey)
+        self.remotePollInterval = Self.remotePollChoices.contains(savedPoll) ? savedPoll : Self.defaultRemotePollInterval
+
         let saved = UserDefaults.standard.string(forKey: Self.selectedHostKey).flatMap(MonitorHost.init(storageKey:))
         if case .remote(let alias)? = saved, hosts.contains(where: { $0.alias == alias }) {
             self.selectedHost = .remote(alias)
@@ -144,10 +160,12 @@ final class HostDataModel {
         loopTask = nil
         guard open else { return }
         checkReachabilityIfStale()
+        // A quarter-second tick (a few comparisons, only while the HUD is open) keeps short remote intervals
+        // on time: at 2 s a 1 s tick turned a probe ending just past the mark into a 3 s gap.
         loopTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 self?.tick()
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                try? await Task.sleep(nanoseconds: 250_000_000)
             }
         }
     }
@@ -167,7 +185,7 @@ final class HostDataModel {
             }
         case .remote(let alias):
             let stats = remoteStats[alias] ?? Cached()
-            if stats.isDue(every: Self.remoteInterval, retryAfter: Self.remoteInterval, now: now) {
+            if remoteStatsDue(stats, now: now) {
                 refreshRemoteStats(alias)
             }
             let claude = remoteClaude[alias] ?? Cached()
@@ -175,6 +193,16 @@ final class HostDataModel {
                 refreshRemoteClaude(alias)
             }
         }
+    }
+
+    /// Remote stats run on a fixed cadence measured from each poll's start (a probe takes ~1–2 s, so timing
+    /// from its end would stretch a 5 s gap to ~7 s); one probe at a time, so at 2 s a slow probe just delays
+    /// the next. After a failure, at least 10 s between retries. The tick runs every 0.25 s.
+    private func remoteStatsDue(_ c: Cached<RemoteHostStats>, now: Date) -> Bool {
+        guard !c.inFlight else { return false }
+        guard let last = c.lastAttemptAt else { return true }
+        let every = c.lastError == nil ? remotePollInterval : max(Self.remoteRetryAfterFailure, remotePollInterval)
+        return now.timeIntervalSince(last) >= every - 0.05
     }
 
     /// Every 5 min (retry after 60 s on failure), and soon after any shown limit's reset time passes
@@ -292,7 +320,9 @@ final class HostDataModel {
                 c.value = stats
                 c.updatedAt = Date()
                 c.lastError = nil
-                self.remoteHistory[alias, default: RemoteHostHistory()].record(stats, at: Date())
+                self.remoteHistory[alias, default: RemoteHostHistory()].record(
+                    stats, at: Date(), maxGap: RemoteHostHistory.maxGap(forPollInterval: self.remotePollInterval)
+                )
                 self.markReachable(alias, true)
                 if let spec = HostSpec.remote(stats) {
                     self.updateRemote(alias) { $0.spec = spec }

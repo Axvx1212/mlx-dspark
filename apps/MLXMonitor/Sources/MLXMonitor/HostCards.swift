@@ -825,6 +825,7 @@ struct RemoteSystemCard: View {
     let alias: String
     let isDetailed: Bool
 
+    @State private var pollPickerOpen = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -848,17 +849,28 @@ struct RemoteSystemCard: View {
                     }
                     if let stats {
                         if isDetailed {
-                            Text(subline(stats, usage: usage))
-                                .font(.system(size: 11, design: .monospaced).monospacedDigit())
-                                .foregroundStyle(HudInk.muted(colorScheme))
-                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                Text(subline(stats, usage: usage))
+                                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                                    .foregroundStyle(HudInk.muted(colorScheme))
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                pollButton
+                            }
+                            AccordionReveal(isExpanded: pollPickerOpen) {
+                                PollIntervalPicker(selection: hosts.remotePollInterval) { value in
+                                    hosts.remotePollInterval = value
+                                    withAnimation(HudMotion.expand) { pollPickerOpen = false }
+                                }
+                                .padding(.vertical, 2)
+                            }
                         }
                         QuietProgressBar(
                             fraction: (usage?.busy ?? 0) / 100,
                             tint: (usage?.busy ?? 0) >= 92 ? HudInk.warning(colorScheme) : nil,
                             height: 5.5
                         )
-                        .help("CPU use of all cores between the last two polls (10 s)")
+                        .help("CPU use of all cores between the last two polls (every \(PollIntervalPicker.label(hosts.remotePollInterval)))")
                     }
                 }
 
@@ -876,6 +888,26 @@ struct RemoteSystemCard: View {
             .padding(.vertical, tilePaddingV)
         }
         .hudTileSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    /// "every 5s ⌄": opens the interval chips. Detailed only (the choice is saved and applies in Compact too).
+    private var pollButton: some View {
+        Button {
+            withAnimation(HudMotion.expand) { pollPickerOpen.toggle() }
+        } label: {
+            HStack(spacing: 3) {
+                Text("every \(PollIntervalPicker.label(hosts.remotePollInterval))")
+                Image(systemName: pollPickerOpen ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 7.5, weight: .bold))
+            }
+            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            .foregroundStyle(pollPickerOpen ? HudInk.primary(colorScheme) : HudInk.secondary(colorScheme))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(QuietPressButtonStyle(pressedScale: 0.94))
+        .help("How often \(alias) is polled (CPU, memory, disk, Jellyfin, sessions)")
+        .accessibilityLabel("Poll \(alias) every \(PollIntervalPicker.spoken(hosts.remotePollInterval))")
+        .accessibilityHint("Shows the interval choices")
     }
 
     /// "12% · load 0.34" (CPU % from the second poll on). Unreachable / failed states as text.
@@ -925,6 +957,53 @@ struct RemoteSystemCard: View {
             QuietProgressBar(fraction: stats.diskUsedFraction ?? 0, height: 5.5)
         }
         .help("Root filesystem (df /)")
+    }
+}
+
+/// Inline chips for the remote poll interval (2 s … 120 s), styled like the density switch.
+private struct PollIntervalPicker: View {
+    let selection: TimeInterval
+    let onSelect: (TimeInterval) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    static func label(_ s: TimeInterval) -> String { "\(Int(s))s" }
+    static func spoken(_ s: TimeInterval) -> String { Int(s) == 1 ? "1 second" : "\(Int(s)) seconds" }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(HostDataModel.remotePollChoices, id: \.self) { value in
+                chip(value)
+            }
+        }
+        .padding(2.5)
+        .background(
+            Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.09),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+    }
+
+    private func chip(_ value: TimeInterval) -> some View {
+        let selected = value == selection
+        return Button {
+            onSelect(value)
+        } label: {
+            Text(Self.label(value))
+                .font(.system(size: 11, weight: selected ? .semibold : .medium, design: .monospaced))
+                .foregroundStyle(selected ? HudInk.primary(colorScheme) : HudInk.secondary(colorScheme))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 3.5)
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.24 : 0.16))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(QuietPressButtonStyle(pressedScale: 0.95))
+        .accessibilityLabel("Every \(Self.spoken(value))")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -1014,8 +1093,8 @@ struct JellyfinCard: View {
                             .frame(height: 28)
                             .padding(.top, 1)
                             .help(traceMode == .gpu
-                                ? "iGPU busy % (Jellyfin transcoding), one point per 10 s poll while homeserver is shown"
-                                : "Jellyfin CPU % (docker stats, 100 = one core), one point per 10 s poll")
+                                ? "iGPU busy % (Jellyfin transcoding), one point per poll (every \(PollIntervalPicker.label(hosts.remotePollInterval))) while \(alias) is shown"
+                                : "Jellyfin CPU % (docker stats, 100 = one core), one point per poll (every \(PollIntervalPicker.label(hosts.remotePollInterval)))")
                         }
                         .morphBranchTag("detailed")
                         .transition(.opacity)

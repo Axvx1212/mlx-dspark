@@ -363,11 +363,17 @@ public struct CPUUsage: Equatable, Sendable {
 }
 
 /// A remote host's traces while the HUD shows it, one point per stats poll: host CPU % (from /proc/stat
-/// deltas), load, iGPU busy % and Jellyfin's CPU %. CPU % needs two polls no more than `maxGap` apart;
-/// after a longer gap (HUD closed, host away) it starts a new baseline instead of plotting one long average.
+/// deltas), load, iGPU busy % and Jellyfin's CPU %. CPU % needs two polls no more than `maxGap` apart (the
+/// caller scales it with its poll interval); after a longer gap (HUD closed, host away) it starts a new
+/// baseline instead of plotting one long average.
 public struct RemoteHostHistory: Equatable, Sendable {
-    public static let capacity = 40
+    public static let capacity = 60  // 5 minutes at one poll per 5 s
     public static let maxGap: TimeInterval = 60
+
+    /// Largest gap between two polls that still yields a CPU % for a given poll interval.
+    public static func maxGap(forPollInterval interval: TimeInterval) -> TimeInterval {
+        max(maxGap, interval * 2.5)
+    }
 
     public private(set) var cpu: [Double] = []
     public private(set) var load: [Double] = []
@@ -381,8 +387,8 @@ public struct RemoteHostHistory: Equatable, Sendable {
 
     public init() {}
 
-    public mutating func record(_ stats: RemoteHostStats, at now: Date) {
-        let close = lastAt.map { now > $0 && now.timeIntervalSince($0) <= Self.maxGap } ?? false
+    public mutating func record(_ stats: RemoteHostStats, at now: Date, maxGap: TimeInterval = RemoteHostHistory.maxGap) {
+        let close = lastAt.map { now > $0 && now.timeIntervalSince($0) <= maxGap } ?? false
         if close, let prev = lastTimes, let cur = stats.cpuTimes, let usage = CPUUsage.between(prev, cur) {
             latestCPU = usage
             Self.append(usage.busy, to: &cpu)
