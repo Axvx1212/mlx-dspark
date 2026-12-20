@@ -51,6 +51,9 @@ final class MonitorStore {
         }
     }
 
+    /// Tallest the HUD content may be on the current screen (set by AppDelegate); cards scroll beyond it.
+    var hudMaxContentHeight: CGFloat = 0
+
     var statusBanner: String?
     var copiedPort: Int?
     var verifyingPort: Int?
@@ -68,6 +71,7 @@ final class MonitorStore {
 
     var isPopoverOpen: Bool = false {
         didSet {
+            hosts.setPopoverOpen(isPopoverOpen)
             if isPopoverOpen {
                 syncHudPropertiesFromLatest()
                 rescheduleLoopIfNeeded(forceRestart: true)
@@ -90,6 +94,9 @@ final class MonitorStore {
 
     @ObservationIgnored var onMenuBarChanged: ((MenuBarPresentation) -> Void)?
     @ObservationIgnored var onPinnedChanged: ((Bool) -> Void)?
+
+    /// Host selector, usage limits, T3 sessions and remote-host stats (polled only while the HUD is open).
+    @ObservationIgnored let hosts = HostDataModel()
 
     @ObservationIgnored private let hardwareSampler = HardwareSampler()
     @ObservationIgnored private let discovery = InstanceDiscovery()
@@ -225,6 +232,12 @@ final class MonitorStore {
         let primary = list.first { $0.isPrimary }
         let measured = (primary?.state.isReadyLike ?? false) ? (primary?.effectiveMemoryBytes ?? 0) : 0
         return ParallelCapacity.slotBytes(model: parallelTarget(list).repo, measuredBytes: measured)
+    }
+
+    /// "M4 · 16 GB" for the host selector.
+    var localHostSpec: String {
+        let mem = Self.physicalMemoryBytes > 0 ? Self.physicalMemoryBytes : hardware.totalMemoryBytes
+        return HostSpec.local(chipName: hardware.chipName, memoryBytes: mem)
     }
 
     // MARK: - Non-Observed AppKit Accessors

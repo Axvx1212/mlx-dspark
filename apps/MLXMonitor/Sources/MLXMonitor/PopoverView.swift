@@ -13,6 +13,10 @@ struct PopoverView: View {
     @State private var switcherPort: Int? = nil
     @State private var customModelRepo: String = ""
     @State private var gpuChartMode: GPUChartMode = .utilization
+    @State private var hostMenuOpen: Bool = false
+    @State private var topChromeHeight: CGFloat = 0
+    @State private var footerHeight: CGFloat = 0
+    @State private var cardsNaturalHeight: CGFloat = 0
     @Environment(\.colorScheme) private var colorScheme
 
     enum GPUChartMode {
@@ -21,16 +25,39 @@ struct PopoverView: View {
     }
 
     var body: some View {
+        let hosts = store.hosts
         VStack(spacing: 8) {
-            if let banner = store.statusBanner {
-                statusBannerPill(banner)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
+            VStack(spacing: 8) {
+                HostBar(hosts: hosts, localSpec: store.localHostSpec, menuOpen: $hostMenuOpen)
 
-            inferenceTile
-            siliconTile
+                AccordionReveal(isExpanded: hostMenuOpen) {
+                    HostMenu(hosts: hosts, localSpec: store.localHostSpec) { host in
+                        withAnimation(HudMotion.expand) {
+                            hostMenuOpen = false
+                            hosts.selectedHost = host
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                }
+
+                if let banner = store.statusBanner {
+                    statusBannerPill(banner)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topChromeHeight = $0 }
+            .zIndex(1)
+
+            cardsSection
+
+            footerBar
+                .hudTileSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
+                .zIndex(1)
         }
         .animation(HudMotion.tabSwitch, value: store.statusBanner != nil)
+        .animation(HudMotion.tabSwitch, value: hosts.selectedHost)
+        .animation(HudMotion.tabSwitch, value: store.displayDensity)
         .frame(width: 376)
         // Clear outer gutter so tile shadows and crisp rims never clip
         .padding(16)
@@ -46,8 +73,65 @@ struct PopoverView: View {
             if !open {
                 snippetPort = nil
                 switcherPort = nil
+                hostMenuOpen = false
             }
         }
+    }
+
+    // MARK: - Host Cards (scroll only when they would not fit on screen)
+
+    /// Room left for the cards between the host bar and the footer.
+    private var cardsMaxHeight: CGFloat {
+        guard store.hudMaxContentHeight > 0 else { return 0 }
+        return max(220, store.hudMaxContentHeight - topChromeHeight - footerHeight - 16)
+    }
+
+    @ViewBuilder
+    private var cardsSection: some View {
+        let limit = cardsMaxHeight
+        if limit > 0 && cardsNaturalHeight > limit + 0.5 {
+            // Overlay scrollers only appear while scrolling, so the at-rest look is unchanged.
+            ScrollView(.vertical, showsIndicators: true) {
+                cardsStack
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 2)
+            }
+            .padding(.horizontal, -16)
+            .frame(height: limit)
+        } else {
+            cardsStack
+        }
+    }
+
+    private var cardsStack: some View {
+        let hosts = store.hosts
+        let isDetailed = (store.displayDensity == .detailed)
+        return VStack(spacing: 8) {
+            switch hosts.selectedHost {
+            case .local:
+                inferenceTile
+                siliconTile
+                if isDetailed {
+                    UsageLimitsCard(hosts: hosts)
+                    SessionsCard(hosts: hosts)
+                } else {
+                    CompactSummaryTile(hosts: hosts)
+                }
+            case .remote(let alias):
+                if isDetailed {
+                    UsageLimitsCard(hosts: hosts)
+                    RemoteSystemCard(hosts: hosts, alias: alias, isDetailed: true)
+                    SessionsCard(hosts: hosts)
+                    JellyfinCard(hosts: hosts, alias: alias, isDetailed: true)
+                } else {
+                    RemoteSystemCard(hosts: hosts, alias: alias, isDetailed: false)
+                    JellyfinCard(hosts: hosts, alias: alias, isDetailed: false)
+                    CompactSummaryTile(hosts: hosts)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardsNaturalHeight = $0 }
     }
 
     // MARK: - Transient Banner
@@ -893,11 +977,6 @@ struct PopoverView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
-
-            HairlineDivider()
-
-            // Footer Bar inside Tile 2
-            footerBar
         }
         .hudTileSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .animation(HudMotion.tabSwitch, value: store.displayDensity)

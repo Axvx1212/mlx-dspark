@@ -142,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func openHUD() {
         // Hydrate observable HUD properties BEFORE layout on first or subsequent opens.
+        store.hudMaxContentHeight = availableCanvasHeight() - 2 * outerGutter
         store.isPopoverOpen = true
         let (panel, host) = ensureHudPanel()
 
@@ -210,6 +211,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 panel.orderOut(nil)
             }
         })
+    }
+
+    /// Height available to the HUD canvas below the status item on its screen (same maths as `anchoredCanvasFrame`).
+    private func availableCanvasHeight() -> CGFloat {
+        let buttonFrame = statusItem?.button?.window?.frame
+        let screen = statusItem?.button?.window?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let bottomMargin = visible.minY - outerGutter + 8
+        let topEdge = buttonFrame.map { $0.minY - 6 + outerGutter } ?? (visible.maxY + outerGutter - 8)
+        return max(240, floor(topEdge - bottomMargin))
     }
 
     private func anchoredCanvasFrame(minContentSize: NSSize) -> NSRect {

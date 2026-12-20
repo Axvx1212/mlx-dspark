@@ -668,3 +668,67 @@ struct SmoothMorphLayout: Layout {
         }
     }
 }
+
+// MARK: - Usage Limit Bar (Remaining Share + Pace Tick)
+
+/// Fill = share LEFT (full bar = untouched). The optional tick marks the share expected to be left at an even
+/// pace (time to reset / window); a fill ending left of the tick means the limit is burning faster than pace.
+struct LimitBar: View {
+    let fraction: Double
+    var pace: Double? = nil
+    var tint: Color? = nil
+    var barHeight: CGFloat = 5.5
+    var tickHeight: CGFloat = 11
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            ZStack(alignment: .topLeading) {
+                QuietProgressBar(fraction: fraction, tint: tint, height: barHeight)
+                    .frame(width: w, height: h, alignment: .center)
+                if let pace, w > 6 {
+                    let x = min(w - 1.5, max(1.5, w * CGFloat(min(1, max(0, pace)))))
+                    // A gap in the tile colour keeps the tick readable over the bright neutral fill.
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(Color(nsColor: .windowBackgroundColor))
+                        .frame(width: 4.5, height: tickHeight)
+                        .position(x: x, y: h / 2)
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(HudInk.primary(colorScheme))
+                        .frame(width: 1.6, height: tickHeight)
+                        .position(x: x, y: h / 2)
+                }
+            }
+        }
+        .frame(height: max(barHeight, tickHeight))
+        .accessibilityElement()
+        .accessibilityLabel("\(Int((fraction * 100).rounded()))% left")
+    }
+}
+
+// MARK: - Uppercase Mono Key / Value Cell (2×2 spec grids)
+
+struct KeyValueCell: View {
+    let key: String
+    let value: String
+    var valueTint: Color? = nil
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(key)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(HudInk.muted(colorScheme))
+                .lineLimit(1)
+            Text(value)
+                .font(.system(size: 12, design: .monospaced).monospacedDigit())
+                .foregroundStyle(valueTint ?? HudInk.primary(colorScheme))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
