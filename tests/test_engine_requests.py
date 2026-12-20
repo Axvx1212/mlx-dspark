@@ -128,3 +128,75 @@ def test_checkpoint_mode_generate_releases_request_cache_without_gc():
     finally:
         gc.enable()
         engine.close()
+
+
+def test_a_warn_shed_waits_out_the_prefill_so_its_staged_rungs_survive(monkeypatch):
+    """The server wiring of the guard: WARN pressure that arrives mid-prefill (after the first
+    rung is staged) must not land between prefill chunks — it would drop that staged rung, so
+    the slot is stored without its shallowest anchor. It lands once the rungs are committed
+    (a decode round, or the end of the request), and nothing is left pending."""
+    from mlx_dspark import generate as G
+    from mlx_dspark.memory_guard import MemoryGuard
+
+    monkeypatch.setattr(G, "PREFILL_CHUNK", 8)               # several chunks per prompt
+    target = Target(_tiny_hybrid(), tokenizer=_Tok())
+    engine = S.Engine(target, _Tok(), None, mode="baseline", model_id="tiny-hybrid",
+                      target_repo="tiny-hybrid", drafter_repo=None, max_draft_tokens=None,
+                      lookup_drafts=False, prefix_cache_rungs=8)
+    assert engine.prefix is not None and engine.prefix.checkpoint_mode
+    guard = MemoryGuard(prefix=engine.prefix, submit=None, is_busy=lambda: engine._busy,
+                        poll=lambda: {"label": "normal"}, clear_cache=lambda: None,
+                        log=lambda *_: None, defer_s=0.0)
+    engine.memory_guard = guard
+    chunks, staged_at_shed = [], []
+    orig_rung, orig_shed = engine.prefix.rung, engine.prefix.shed
+
+    def rung_then_pressure(c, pos):
+        orig_rung(c, pos)
+        if pos == 16:                                         # min_reuse: the first rung
+            assert guard.request("warn")                     # busy: pending, not submitted
+
+    def shed_spy(level):
+        staged_at_shed.append(engine._prefill_staging)
+        return orig_shed(level)
+
+    engine.prefix.rung, engine.prefix.shed = rung_then_pressure, shed_spy
+    q = engine.rounds.subscribe()
+    try:
+        _ask(engine, LONG, n=4)
+        chunks = [e["processed"] for e in (q.get_nowait() for _ in range(q.qsize()))
+                  if e.get("type") == "prefill" and not e.get("done")]
+        assert 24 in chunks                                   # a chunk boundary after the WARN
+        assert guard.info()["sheds"] == 1 and guard.info()["pending"] is None
+        assert staged_at_shed == [False]                      # never while rungs were staged
+        rungs = engine.prefix.info()["slots"][0]["rungs"]
+        assert rungs[0] == 16, rungs                          # the staged rung survived
+        assert engine._prefill_staging is False
+    finally:
+        engine.rounds.unsubscribe(q)
+        engine.close()
+
+
+def test_a_pending_warn_runs_when_the_request_ends():
+    """A WARN that arrives during a request and has not reached a decode round past its
+    defer window runs on the MLX thread right after the request, not inside the next one."""
+    from mlx_dspark.memory_guard import MemoryGuard
+
+    engine = _engine("baseline")
+    guard = MemoryGuard(prefix=engine.prefix, submit=None, is_busy=lambda: engine._busy,
+                        poll=lambda: {"label": "normal"}, clear_cache=lambda: None,
+                        log=lambda *_: None, defer_s=3600.0)
+    engine.memory_guard = guard
+    orig = engine.prefix.acquire
+
+    def acquire_then_pressure(ids):
+        out = orig(ids)
+        assert guard.request("warn")
+        return out
+
+    engine.prefix.acquire = acquire_then_pressure
+    try:
+        _ask(engine, LONG, n=4)
+        assert guard.info()["sheds"] == 1 and guard.info()["pending"] is None
+    finally:
+        engine.close()

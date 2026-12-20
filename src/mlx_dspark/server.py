@@ -486,9 +486,12 @@ class Engine:
         self._last_context: int = 0                        # prompt+completion of the last request
         # Memory-pressure guard (memory_guard.py): started by load(), stopped by close().
         # None = off (library engines, serve --no-memory-guard). `_busy` tells it whether a
-        # generation is in flight so it knows to defer to a round boundary.
+        # generation is in flight so it knows to defer to a round boundary; `_prefill_staging`
+        # that a prefill has staged prefix-cache rungs it has not committed yet (only a
+        # CRITICAL shed may land then — a WARN would drop them).
         self.memory_guard = None
         self._busy = False
+        self._prefill_staging = False
         self._inflight = 0
         self._inflight_lock = threading.Lock()
         self._active_request: dict | None = None
@@ -1101,7 +1104,9 @@ class Engine:
             if inner is not None:
                 inner(**kw)
             if self.memory_guard is not None:
-                self.memory_guard.on_round()      # a pending shed lands here, between rounds
+                # a pending shed lands here, between rounds — CRITICAL only while a prefill
+                # (a batch session's other request) still has rungs staged
+                self.memory_guard.on_round(critical_only=self._prefill_staging)
 
         return wrapped
 
@@ -1113,6 +1118,16 @@ class Engine:
             return self._generate_impl_inner(*args, **kwargs)
         finally:
             self._busy = False
+            self._after_generation()
+
+    def _after_generation(self) -> None:
+        """The MLX thread between requests: nothing staged survives a finished (or failed)
+        request, and a shed that waited for it to finish (a WARN deferred past the prefill)
+        runs now rather than inside the next request."""
+        self._prefill_staging = False
+        if self.memory_guard is not None:
+            with contextlib.suppress(Exception):  # a shed must never fail the request
+                self.memory_guard.on_idle()
 
     def _generate_impl_inner(self, prompt_ids, max_tokens, temperature, top_p, top_k, stop,
                              seed, on_text, presence_penalty=0.0, frequency_penalty=0.0,
@@ -1234,8 +1249,12 @@ class Engine:
                 def on_prefill(c, x, pos, _ids=prompt_ids, _stable=stable):
                     if pos == _stable:
                         self.prefix.checkpoint(c, x, pos, _ids)
+                        self._prefill_staging = False     # the staged rungs are committed
                     elif pos < _stable:
                         self.prefix.rung(c, pos)
+                # acquire() may have staged an inherited ladder already; from here until the
+                # checkpoint commits, a WARN shed would wipe it (memory_guard.on_round)
+                self._prefill_staging = bool(prefill_marks)
         # Depth-aware cap for DERIVED defaults: a long prompt shrinks the verify width,
         # because verify cost carries a measured width-x-depth KV-read term the flat
         # chat-depth curves can't see (cap 7 at 32k measured 1.05x vs cap 3's 1.48x;
@@ -1280,7 +1299,10 @@ class Engine:
             self.rounds.publish({"type": "prefill", "req": _req, "mode": self.mode,
                                  "processed": int(pos), "total": _total})
             if self.memory_guard is not None:
-                self.memory_guard.on_round()      # allow CRITICAL pressure shed between chunks
+                # only CRITICAL between chunks: a WARN would drop the rungs (and anchor) this
+                # prefill has staged but not committed yet; it waits for a decode round or
+                # the end of the request
+                self.memory_guard.on_round(critical_only=True)
         return SimpleNamespace(
             prompt_ids=prompt_ids, recorder=recorder, on_round=on_round, on_text=on_text,
             ttft=ttft, swap_before=swap_before, cold=cold, cache=cache, ctx=ctx,
@@ -2310,6 +2332,7 @@ class BatchEngine:
                     j.done.set()
         finally:
             eng._busy = False
+            eng._after_generation()
         self.batch_stats["batches"] += 1
         wall = time.time() - t0               # the requests overlapped: book the wall once
         eng.stats["generation_seconds"] += wall

@@ -110,6 +110,98 @@ def test_critical_takes_the_very_next_round():
     assert rig.prefix.calls == ["critical"]
 
 
+def test_only_critical_may_land_between_prefill_chunks():
+    """``on_prefill_chunk`` calls ``on_round(critical_only=True)``: a WARN that has waited out
+    ``defer_s`` still must not run there (it would drop the prefill's staged rungs); it runs
+    at the next decode round. A CRITICAL runs between chunks as before."""
+    rig = _Rig(busy=True)
+    rig.guard.observe("warn")
+    rig.clock += 61                                # past the defer window
+    rig.guard.on_round(critical_only=True)
+    assert rig.prefix.calls == [] and rig.guard.info()["pending"] == "warn"
+    rig.guard.on_round()                           # first decode round after the prefill
+    assert rig.prefix.calls == ["warn"]
+
+    crit = _Rig(busy=True)
+    crit.guard.observe("critical")
+    crit.guard.on_round(critical_only=True)
+    assert crit.prefix.calls == ["critical"]
+
+
+def test_a_warn_escalated_to_critical_lands_between_prefill_chunks():
+    rig = _Rig(busy=True)
+    rig.guard.observe("warn")
+    rig.guard.on_round(critical_only=True)
+    assert rig.prefix.calls == []
+    rig.guard.observe("critical")                  # escalation replaces the pending WARN
+    rig.guard.on_round(critical_only=True)
+    assert rig.prefix.calls == ["critical"]
+
+
+def test_a_pending_warn_runs_as_soon_as_the_request_ends():
+    """``on_idle`` (the engine calls it on the MLX thread after each request) runs a shed that
+    waited for the request, without waiting out ``defer_s`` or for another request."""
+    rig = _Rig(busy=True)
+    rig.guard.observe("warn")
+    rig.guard.on_round(critical_only=True)
+    rig.guard.on_round()                           # inside defer_s: still waiting
+    assert rig.prefix.calls == []
+    rig.busy = False
+    rig.guard.on_idle()
+    assert rig.prefix.calls == ["warn"] and rig.guard.info()["pending"] is None
+    rig.guard.on_idle()                            # nothing pending: a no-op
+    assert rig.prefix.calls == ["warn"] and rig.submitted == []
+
+
+def test_a_mid_prefill_warn_keeps_the_staged_rungs_of_a_real_prefix_cache():
+    """The review's repro on a real PrefixCache: a new session that diverges inside a long
+    agent prefix inherits the rung ladder (staged by ``acquire``). WARN pressure arrives while
+    it prefills; the guard's chunk hook must not wipe that ladder."""
+    import mlx.core as mx
+    from mlx_lm.models.cache import ArraysCache, QuantizedKVCache
+
+    from mlx_dspark.prefix_cache import PrefixCache
+
+    def mk():
+        return [QuantizedKVCache(64, 8), ArraysCache(size=2)]
+
+    def feed_to(c, n):
+        add = n - c[0].offset
+        if add > 0:
+            k = mx.zeros((1, 2, add, 64), dtype=mx.bfloat16)
+            c[0].update_and_fetch(k, k)
+        c[1][0] = mx.zeros((1, 3, 64))
+        c[1][1] = mx.full((1, 2, 8, 8), float(n))
+        mx.eval([x.state for x in c])
+
+    pc = PrefixCache(mk, None, min_reuse=16, checkpoint=True, slots=6, min_slot_tokens=0)
+    clock = [0.0]
+    guard = MemoryGuard(prefix=pc, submit=None, is_busy=lambda: True,
+                        poll=lambda: {"label": "normal"}, clock=lambda: clock[0],
+                        clear_cache=lambda: None, allocator_bytes=lambda: 0,
+                        log=lambda *_: None, defer_s=60.0)
+    sysp = list(range(5000))                       # long static agent prefix
+    a = sysp + list(range(90000, 90500))
+    c, _, _ = pc.acquire(a)
+    for m in (2000, 4000):
+        feed_to(c, m)
+        pc.rung(c, m)
+    feed_to(c, len(a) - 1)
+    pc.checkpoint(c, None, len(a) - 1, a)
+    b = sysp[:4500] + list(range(70000, 70800))   # new session diverging inside the prefix
+    c, _, reuse = pc.acquire(b)                   # partial hit at rung 4000, inherits ladder
+    assert reuse == 4000
+    guard.observe("warn")                         # pressure while b prefills
+    clock[0] += 61
+    guard.on_round(critical_only=True)            # between two of b's prefill chunks
+    feed_to(c, len(b) - 1)
+    pc.checkpoint(c, None, len(b) - 1, b)
+    assert pc.info()["slots"][0]["rungs"] == [2000, 4000]
+    guard.on_idle()                               # the request ended: the WARN runs now
+    assert guard.info()["sheds"] == 1 and guard.info()["pending"] is None
+    assert pc.info()["slots"][0]["rungs"] == [2000, 4000]   # within warn_keep_rungs
+
+
 def test_pending_does_not_double_shed_when_both_paths_fire():
     rig = _Rig()
     rig.guard.observe("warn")                      # idle -> submitted
