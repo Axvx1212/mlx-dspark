@@ -26,15 +26,6 @@ public enum LimitSeverity: String, Equatable, Sendable {
         case .nearLimit: return "● Near limit"
         }
     }
-
-    /// Single-glyph form for tight compact lines.
-    public var glyph: String? {
-        switch self {
-        case .normal: return nil
-        case .low: return "▲"
-        case .nearLimit: return "●"
-        }
-    }
 }
 
 public enum UsageWindow {
@@ -509,57 +500,130 @@ public enum AntigravityUsageParser {
     }
 }
 
-// MARK: - Compact Summary
+// MARK: - Usage Button Indicator (lowest limit left per provider)
 
-public struct CompactLimitSegment: Equatable, Sendable {
-    public let text: String
-    public let severity: LimitSeverity
-    public let help: String
+/// What one provider's mini bar in the host-bar usage button shows.
+public enum UsageIndicatorState: Equatable, Sendable {
+    /// The provider's limit with the least left.
+    case lowest(UsageLimit)
+    /// Never fetched yet (first request still running).
+    case checking
+    /// The last refresh failed (even if an older value exists) or the host is unreachable.
+    case unavailable
+}
 
-    public init(text: String, severity: LimitSeverity, help: String) {
-        self.text = text
-        self.severity = severity
-        self.help = help
+/// One mini bar: fill = the provider's lowest share left, coloured by that limit's severity.
+public struct UsageIndicatorBar: Equatable, Sendable {
+    public let provider: String
+    public let state: UsageIndicatorState
+
+    public init(provider: String, state: UsageIndicatorState) {
+        self.provider = provider
+        self.state = state
+    }
+
+    /// Fill fraction (0 ... 1); 0 when there is no usable value (empty grey bar).
+    public var fraction: Double {
+        if case .lowest(let l) = state { return l.leftFraction }
+        return 0
+    }
+
+    /// Severity colour for the fill, nil when there is no usable value.
+    public var severity: LimitSeverity? {
+        if case .lowest(let l) = state { return l.severity }
+        return nil
+    }
+
+    public var isAvailable: Bool { severity != nil }
+
+    /// "Claude Fable 9% left", "Antigravity weekly 1% left", "Claude unavailable", "Claude checking…".
+    public var phrase: String {
+        switch state {
+        case .lowest(let l): return "\(provider) \(UsageIndicator.limitName(l)) \(l.leftPercent)% left"
+        case .checking: return "\(provider) checking…"
+        case .unavailable: return "\(provider) unavailable"
+        }
     }
 }
 
-public enum UsageSummary {
-    /// One-line compact summary, e.g. ["Claude 26% left wk", "Fable 9%", "Gemini 1% wk"].
-    /// Claude: the weekly (all models) limit, then any other Claude limit with less left than it.
-    /// Other providers: their lowest limit only.
-    public static func compactSegments(_ providers: [ProviderUsage]) -> [CompactLimitSegment] {
-        var out: [CompactLimitSegment] = []
-        for p in providers where !p.limits.isEmpty {
-            if p.provider == "Claude" {
-                let weekly = p.limits.first { $0.id == "claude.week.all" } ?? p.limits.min { $0.leftPercent < $1.leftPercent }!
-                out.append(segment("Claude \(weekly.leftPercent)% left \(shortWindow(weekly))", weekly))
-                for l in p.limits where l.id != weekly.id && l.leftPercent < weekly.leftPercent {
-                    let name = l.id == "claude.session" ? "Session" : l.title
-                    out.append(segment("\(name) \(l.leftPercent)%", l))
-                }
-            } else {
-                let low = p.limits.min { $0.leftPercent < $1.leftPercent }!
-                let name = low.label.contains("·")
-                    ? (low.label.components(separatedBy: "·").first ?? low.label)
-                        .trimmingCharacters(in: .whitespaces).capitalized.replacingOccurrences(of: "Claude+Gpt", with: "C+GPT")
-                    : (p.provider == "Antigravity" ? "Gemini" : p.provider)
-                out.append(segment("\(name) \(low.leftPercent)% \(shortWindow(low))", low))
-            }
+/// One provider's last fetch, as the usage button sees it.
+public struct UsageSource: Equatable, Sendable {
+    public let limits: [UsageLimit]?
+    /// The latest refresh failed (an older `limits` value may still be cached).
+    public let refreshFailed: Bool
+
+    public init(limits: [UsageLimit]?, refreshFailed: Bool) {
+        self.limits = limits
+        self.refreshFailed = refreshFailed
+    }
+}
+
+public enum UsageIndicator {
+    /// The usage button's bars for a host: This Mac = Claude (top) then Antigravity; a remote host = its
+    /// Claude account only, "unavailable" while the host is unreachable.
+    public static func bars(
+        for host: MonitorHost,
+        claude: UsageSource,
+        antigravity: UsageSource,
+        hostUnreachable: Bool
+    ) -> [UsageIndicatorBar] {
+        switch host {
+        case .local:
+            return [
+                bar(provider: "Claude", limits: claude.limits, refreshFailed: claude.refreshFailed),
+                bar(provider: "Antigravity", limits: antigravity.limits, refreshFailed: antigravity.refreshFailed),
+            ]
+        case .remote:
+            return [
+                bar(provider: "Claude", limits: claude.limits, refreshFailed: claude.refreshFailed, hostUnreachable: hostUnreachable),
+            ]
         }
-        return out
     }
 
-    private static func shortWindow(_ l: UsageLimit) -> String {
-        switch l.windowSeconds {
-        case UsageWindow.session?: return "5h"
-        case UsageWindow.week?: return "wk"
-        default: return ""
+    /// The limit with the least left; the first one listed wins a tie. Nil for an empty list.
+    public static func lowest(_ limits: [UsageLimit]) -> UsageLimit? {
+        var best: UsageLimit?
+        for l in limits where best == nil || l.leftPercent < best!.leftPercent {
+            best = l
+        }
+        return best
+    }
+
+    /// One provider's bar. A failed refresh (`refreshFailed`) or an unreachable host shows "unavailable"
+    /// even when an older value is cached: a stale number must not look current.
+    public static func bar(
+        provider: String,
+        limits: [UsageLimit]?,
+        refreshFailed: Bool,
+        hostUnreachable: Bool = false
+    ) -> UsageIndicatorBar {
+        if hostUnreachable || refreshFailed {
+            return UsageIndicatorBar(provider: provider, state: .unavailable)
+        }
+        guard let limits else { return UsageIndicatorBar(provider: provider, state: .checking) }
+        guard let low = lowest(limits) else { return UsageIndicatorBar(provider: provider, state: .unavailable) }
+        return UsageIndicatorBar(provider: provider, state: .lowest(low))
+    }
+
+    /// Limit name inside a sentence: window names are lower-cased ("weekly", "session"),
+    /// model and group names keep their capitals ("Fable", "Claude and GPT weekly").
+    public static func limitName(_ l: UsageLimit) -> String {
+        let t = l.title.trimmingCharacters(in: .whitespaces)
+        switch t.lowercased() {
+        case "session", "weekly": return t.lowercased()
+        default: return t
         }
     }
 
-    private static func segment(_ text: String, _ l: UsageLimit) -> CompactLimitSegment {
-        let sev = l.severity
-        let help = "\(l.title): \(l.leftPercent)% left" + (sev.label.map { " · \($0)" } ?? "")
-        return CompactLimitSegment(text: text.trimmingCharacters(in: .whitespaces), severity: sev, help: help)
+    /// Hover tooltip: "Claude Fable 9% left · Antigravity weekly 1% left".
+    public static func tooltip(_ bars: [UsageIndicatorBar]) -> String {
+        guard !bars.isEmpty else { return "Usage limits unavailable" }
+        return bars.map(\.phrase).joined(separator: " · ")
+    }
+
+    /// VoiceOver label: "Usage limits: Claude Fable 9% left, Antigravity weekly 1% left".
+    public static func accessibilityLabel(_ bars: [UsageIndicatorBar]) -> String {
+        guard !bars.isEmpty else { return "Usage limits unavailable" }
+        return "Usage limits: " + bars.map(\.phrase).joined(separator: ", ")
     }
 }

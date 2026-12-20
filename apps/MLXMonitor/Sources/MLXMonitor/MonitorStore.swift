@@ -54,6 +54,9 @@ final class MonitorStore {
     /// Tallest the HUD content may be on the current screen (set by AppDelegate); cards scroll beyond it.
     var hudMaxContentHeight: CGFloat = 0
 
+    /// The host bar's usage button is on: the usage limits view replaces the cards (Esc or the button returns).
+    var usageViewOpen: Bool = false
+
     var statusBanner: String?
     var copiedPort: Int?
     var verifyingPort: Int?

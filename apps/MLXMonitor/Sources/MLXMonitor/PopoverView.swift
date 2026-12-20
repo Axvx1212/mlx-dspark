@@ -17,7 +17,10 @@ struct PopoverView: View {
     @State private var topChromeHeight: CGFloat = 0
     @State private var footerHeight: CGFloat = 0
     @State private var cardsNaturalHeight: CGFloat = 0
+    @State private var usageButtonMidX: CGFloat = 0
+    @AppStorage("mlxMonitor.sessionsExpanded") private var sessionsExpanded: Bool = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     enum GPUChartMode {
         case utilization
@@ -28,7 +31,13 @@ struct PopoverView: View {
         let hosts = store.hosts
         VStack(spacing: 8) {
             VStack(spacing: 8) {
-                HostBar(hosts: hosts, localSpec: store.localHostSpec, menuOpen: $hostMenuOpen)
+                HostBar(
+                    hosts: hosts,
+                    menuOpen: $hostMenuOpen,
+                    usageOpen: store.usageViewOpen,
+                    onToggleUsage: toggleUsageView,
+                    onUsageButtonMidX: { usageButtonMidX = $0 }
+                )
 
                 AccordionReveal(isExpanded: hostMenuOpen) {
                     HostMenu(hosts: hosts, localSpec: store.localHostSpec) { host in
@@ -58,7 +67,10 @@ struct PopoverView: View {
         .animation(HudMotion.tabSwitch, value: store.statusBanner != nil)
         .animation(HudMotion.tabSwitch, value: hosts.selectedHost)
         .animation(HudMotion.tabSwitch, value: store.displayDensity)
+        // Set by the usage button and by Esc (AppDelegate); Reduce Motion gets a plain crossfade.
+        .animation(reduceMotion ? .easeInOut(duration: 0.15) : HudMotion.expand, value: store.usageViewOpen)
         .frame(width: 376)
+        .coordinateSpace(.named(HudSpace.content))
         // Clear outer gutter so tile shadows and crisp rims never clip
         .padding(16)
         .fixedSize(horizontal: false, vertical: true)
@@ -91,20 +103,53 @@ struct PopoverView: View {
         let limit = cardsMaxHeight
         if limit > 0 && cardsNaturalHeight > limit + 0.5 {
             // Overlay scrollers only appear while scrolling, so the at-rest look is unchanged.
+            // The viewport starts 8 pt higher (into the gap below the host bar) with 10 pt of top inset, so the
+            // first card sits where it would unscrolled and the usage view's caret is not clipped.
             ScrollView(.vertical, showsIndicators: true) {
                 cardsStack
                     .frame(width: 376)
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 2)
+                    .padding(.top, 10)
+                    .padding(.bottom, 2)
             }
             .padding(.horizontal, -16)
-            .frame(height: limit)
+            .frame(height: limit + 8)
+            .padding(.top, -8)
         } else {
             cardsStack
         }
     }
 
+    /// The usage view (from the host bar's usage button) or the host's cards. Both branches sit at the top of
+    /// one slot sized to the active one, so the swap crossfades without stacking; the clip (padded for tile
+    /// shadows) keeps the taller outgoing branch from showing below the footer while it fades.
     private var cardsStack: some View {
+        let usageOpen = store.usageViewOpen
+        return SmoothMorphLayout(activeTag: usageOpen ? "usage" : "cards") {
+            if usageOpen {
+                // The caret only points at the button when nothing (host menu, banner) sits between them.
+                UsageLimitsCard(
+                    hosts: store.hosts,
+                    caretX: (hostMenuOpen || store.statusBanner != nil) ? nil : usageButtonMidX
+                )
+                    .morphBranchTag("usage")
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -8)))
+            } else {
+                hostCards
+                    .morphBranchTag("cards")
+                    .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 18)
+        .clipped()
+        .padding(.horizontal, -16)
+        .padding(.vertical, -18)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardsNaturalHeight = $0 }
+    }
+
+    private var hostCards: some View {
         let hosts = store.hosts
         let isDetailed = (store.displayDensity == .detailed)
         return VStack(spacing: 8) {
@@ -112,27 +157,21 @@ struct PopoverView: View {
             case .local:
                 inferenceTile
                 siliconTile
-                if isDetailed {
-                    UsageLimitsCard(hosts: hosts)
-                    SessionsCard(hosts: hosts)
-                } else {
-                    CompactSummaryTile(hosts: hosts)
-                }
             case .remote(let alias):
-                if isDetailed {
-                    UsageLimitsCard(hosts: hosts)
-                    RemoteSystemCard(hosts: hosts, alias: alias, isDetailed: true)
-                    SessionsCard(hosts: hosts)
-                    JellyfinCard(hosts: hosts, alias: alias, isDetailed: true)
-                } else {
-                    RemoteSystemCard(hosts: hosts, alias: alias, isDetailed: false)
-                    JellyfinCard(hosts: hosts, alias: alias, isDetailed: false)
-                    CompactSummaryTile(hosts: hosts)
-                }
+                // Mirrors This Mac: system card, then the GPU + memory tile (Jellyfin's iGPU and memory share).
+                RemoteSystemCard(hosts: hosts, alias: alias, isDetailed: isDetailed)
+                JellyfinCard(hosts: hosts, alias: alias, isDetailed: isDetailed)
             }
+            // Last on every host and density, where the mockup puts it.
+            SessionsStrip(hosts: hosts, isExpanded: $sessionsExpanded)
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardsNaturalHeight = $0 }
+    }
+
+    private func toggleUsageView() {
+        if !store.usageViewOpen && hostMenuOpen {
+            withAnimation(HudMotion.expand) { hostMenuOpen = false }
+        }
+        store.usageViewOpen.toggle()
     }
 
     // MARK: - Transient Banner
