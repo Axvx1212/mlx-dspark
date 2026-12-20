@@ -618,3 +618,56 @@ def test_generate_loops_release_the_scratch_of_a_chunked_prompt(monkeypatch):
     cleared.clear()
     g.greedy_generate(t, _Tok(), prompt_ids=prompt[:8], max_new_tokens=3)      # one chunk
     assert released == [8] and cleared == []
+
+
+def test_every_loop_reports_its_prefill_time():
+    """``prefill_seconds`` is what splits a request's wall time into prefill and decode for
+    the serve log, /metrics' decode tok/s and the HUD. Every loop must measure it: lookup
+    used to leave it 0, so a cold 11k-token prompt in --mode lookup showed ~3 decode tok/s.
+    A prefill made 50 ms slower has to show up there, and only there."""
+    import time
+
+    from test_dspark_tree import _tiny_dspark
+    from test_tree import _tiny_dense, _tiny_dflash2_for, _Tok
+
+    from mlx_dspark.batch_engine import batch_generate_baseline
+    from mlx_dspark.lookup import lookup_generate
+    from mlx_dspark.target import Target
+
+    t = Target(_tiny_dense(), tokenizer=None)
+    real_prefill = t.prefill
+
+    def slow_prefill(*a, **k):
+        time.sleep(0.05)
+        return real_prefill(*a, **k)
+
+    t.prefill = slow_prefill
+    prompt = [3 + i % 50 for i in range(21)]
+    runs = {
+        "greedy": lambda: g.greedy_generate(t, _Tok(), prompt_ids=prompt, max_new_tokens=6),
+        "dspark": lambda: g.speculative_generate(t, _Tok(), _tiny_dspark(32), prompt_ids=prompt,
+                                                 max_new_tokens=6, lookup_drafts=False),
+        "dflash": lambda: g.dflash_generate(t, _Tok(), _tiny_dflash2_for(t), prompt_ids=prompt,
+                                            max_new_tokens=6),
+        "lookup": lambda: lookup_generate(t, _Tok(), prompt_ids=prompt, max_new_tokens=6),
+        "batched": lambda: batch_generate_baseline(t, _Tok(), [prompt, prompt[:9]],
+                                                   max_new_tokens=6)[0],
+    }
+    def spec_slots():                   # continuous dspark batching (BatchEngine sessions)
+        from mlx_dspark.batch_engine import SpecSlots
+
+        slots = SpecSlots(t, _Tok(), _tiny_dspark(32), capacity=2, max_draft_tokens=2)
+        slots.admit(prompt, max_new_tokens=6, meta="a")
+        slots.admit(prompt[:9], max_new_tokens=6, meta="b")
+        done = {}
+        while slots.n_active:
+            done.update(slots.step())
+        assert slots.prefill_seconds >= 0.1                   # both prompts' reads
+        return done["a"]
+
+    runs["slots"] = spec_slots
+    for name, run in runs.items():
+        res = run()
+        assert res.prefill_seconds >= 0.05, (name, res.prefill_seconds)
+        assert res.prefill_seconds <= res.seconds, name
+        assert res.decode_seconds == res.seconds - res.prefill_seconds, name

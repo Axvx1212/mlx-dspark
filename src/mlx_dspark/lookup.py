@@ -199,8 +199,10 @@ def lookup_generate(
         on_chunk=on_prefill_chunk)
     if on_prefill is not None:
         on_prefill(cache, None, len(ids))   # caches hold exactly `ids` right now
-    pending = _pick(logits[0, -1], temperature, top_p, top_k)
+    mx.eval(logits)                     # settle prompt-eval so the prefill/decode split is honest
     _release_prefill_scratch(target_model, len(suffix))
+    t_prefill = time.time()             # like the other loops: /metrics, the log and the HUD
+    pending = _pick(logits[0, -1], temperature, top_p, top_k)   # read decode tok/s from it
     out_ids: list[int] = [pending]
     index.extend([pending])
     accept_lengths: list[int] = []
@@ -275,5 +277,6 @@ def lookup_generate(
         accept_lengths=accept_lengths,
         target_forwards=target_forwards,
         seconds=secs,
+        prefill_seconds=t_prefill - t0,
         finish_reason=_finish_reason(out_ids, max_new_tokens, pending, eos_ids, st),
     )

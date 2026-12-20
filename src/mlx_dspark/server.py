@@ -2236,8 +2236,11 @@ class BatchEngine:
                 if j is not None and not j.done.is_set():
                     j.error = e
                     j.done.set()
-        eng.stats["generation_seconds"] += time.time() - t0
-        eng.stats["decode_seconds"] += time.time() - t0   # batch wall has no separate prefill split -> decode==e2e here
+        wall = time.time() - t0
+        eng.stats["generation_seconds"] += wall
+        # the session's wall once (rows overlap), minus the prompts it read (admissions run
+        # one at a time on this thread, between rounds)
+        eng.stats["decode_seconds"] += max(0.0, wall - slots.prefill_seconds)
         self.batch_stats["batched_requests"] += admitted
         self.batch_stats["batches"] += 1
         self.batch_stats["max_batch_seen"] = max(self.batch_stats["max_batch_seen"], peak)
