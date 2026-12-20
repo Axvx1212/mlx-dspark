@@ -40,13 +40,17 @@ while [[ $# -gt 0 ]]; do
     --precision) PRECISION="$2"; shift 2 ;;
     --no-ui) INSTALL_UI=0; shift ;;
     --no-router) INSTALL_ROUTER=0; shift ;;
+    # opt-in sync of the router's inkling-local provider into ~/.pi/agent/models.json;
+    # neither flag keeps whatever the installed router already does
+    --sync-pi-agent) export MLX_ROUTER_SYNC_PI_AGENT=1; shift ;;
+    --no-sync-pi-agent) export MLX_ROUTER_SYNC_PI_AGENT=0; shift ;;
     --no-auto-upgrade) INSTALL_AUTO_UPGRADE=0; shift ;;
     --verify|--wait) VERIFY_AFTER=1; shift ;;
     --wait-timeout) WAIT_TIMEOUT="$2"; shift 2 ;;
     --offline) OFFLINE_FLAG="1"; shift ;;
     -h|--help)
       sed -n '2,10p' "$0"
-      echo "Flags: --model REPO --port PORT --host HOST --precision qvgo8|head8|bf16 --reasoning-effort low|medium|high --no-ui --no-router --no-auto-upgrade --verify --offline"
+      echo "Flags: --model REPO --port PORT --host HOST --precision qvgo8|head8|bf16 --reasoning-effort low|medium|high --no-ui --no-router --sync-pi-agent|--no-sync-pi-agent --no-auto-upgrade --verify --offline"
       exit 0
       ;;
     *) echo "Unknown flag: $1" >&2; exit 1 ;;
