@@ -700,14 +700,31 @@ final class RemoteHistoryTests: XCTestCase {
         XCTAssertEqual(h.cpu, [25, 10])
     }
 
-    func testHistoryKeepsTheLast40Points() {
+    func testSlowPollIntervalsStillYieldCPUPercent() {
+        // At a 120 s poll interval the default 60 s gap limit would never pair two polls.
+        XCTAssertEqual(RemoteHostHistory.maxGap(forPollInterval: 5), 60)
+        XCTAssertEqual(RemoteHostHistory.maxGap(forPollInterval: 120), 300)
         var h = RemoteHostHistory()
-        for i in 0..<50 {
-            h.record(RemoteHostStats(gpu: IGPUStats(busyPercent: i)), at: UAH.now.addingTimeInterval(Double(i) * 10))
+        let gap = RemoteHostHistory.maxGap(forPollInterval: 120)
+        h.record(RemoteHostStats(cpuTimes: times(busy: 0, idle: 0)), at: UAH.now, maxGap: gap)
+        h.record(RemoteHostStats(cpuTimes: times(busy: 30, idle: 70)), at: UAH.now.addingTimeInterval(120), maxGap: gap)
+        XCTAssertEqual(h.latestCPU?.busy ?? -1, 30, accuracy: 1e-9)
+
+        var strict = RemoteHostHistory()
+        strict.record(RemoteHostStats(cpuTimes: times(busy: 0, idle: 0)), at: UAH.now)
+        strict.record(RemoteHostStats(cpuTimes: times(busy: 30, idle: 70)), at: UAH.now.addingTimeInterval(120))
+        XCTAssertNil(strict.latestCPU, "default gap limit: 120 s apart is a new baseline")
+    }
+
+    func testHistoryKeepsFiveMinutesOfFiveSecondPolls() {
+        XCTAssertEqual(RemoteHostHistory.capacity, 60, "5 min at one point per 5 s")
+        var h = RemoteHostHistory()
+        for i in 0..<75 {
+            h.record(RemoteHostStats(gpu: IGPUStats(busyPercent: i)), at: UAH.now.addingTimeInterval(Double(i) * 5))
         }
-        XCTAssertEqual(h.igpu.count, RemoteHostHistory.capacity)
-        XCTAssertEqual(h.igpu.first, 10)
-        XCTAssertEqual(h.igpu.last, 49)
+        XCTAssertEqual(h.igpu.count, 60)
+        XCTAssertEqual(h.igpu.first, 15)
+        XCTAssertEqual(h.igpu.last, 74)
     }
 }
 
