@@ -91,6 +91,10 @@ class ANEPrefillEngine:
         self._out_idx: dict[tuple[int, int], int] = {}
         self._pending_out: dict[tuple[int, int, int], mx.array] = {}
         self._last_inp_cache: tuple[int, int, mx.array, mx.array, mx.array] | None = None
+        # Set by :meth:`suspend` (the memory guard's CRITICAL shed); cleared only by
+        # :meth:`prepare_for_model`, i.e. the next model load. While set, :meth:`matmul`
+        # falls back to the GPU and no CoreML model is (re)loaded.
+        self.suspended = False
 
     @property
     def loaded_shapes(self) -> int:
@@ -105,6 +109,8 @@ class ANEPrefillEngine:
         return key in self._model_paths and key not in self._failed_shapes
 
     def _get_handle(self, m_ane: int, in_k: int, out_n: int) -> int | None:
+        if self.suspended:
+            return None
         key = (m_ane, in_k, out_n)
         h = self._handles.get(key)
         if h:
@@ -162,6 +168,7 @@ class ANEPrefillEngine:
 
         self._next_mod = {id(ordered[i]): ordered[i + 1] for i in range(len(ordered) - 1)}
         self.release_scratch()
+        self.suspended = False           # a new model is a new session
         return bool(ordered)
 
     def benchmark_gain(self, model) -> tuple[bool, float]:
@@ -240,6 +247,8 @@ class ANEPrefillEngine:
 
     def matmul(self, mod: nn.QuantizedLinear, x: mx.array) -> mx.array | None:
         """Compute ``mod(x)`` via ANE+GPU co-execution, or return ``None`` to fall back."""
+        if self.suspended:
+            return None
         rows = x.size // x.shape[-1] if x.shape[-1] else 0
         if rows < 512:
             return None
@@ -336,6 +345,14 @@ class ANEPrefillEngine:
             if h:
                 self._lib.ane_free_model(h)
         self._handles.clear()
+
+    def suspend(self) -> None:
+        """Stop ANE co-prefill until the next :meth:`prepare_for_model` and free every CoreML
+        handle. Sticky on purpose: a prefill already running holds this engine (``wide_matmul``
+        captured it at entry), so freeing the handles alone let its next chunk reload them,
+        and they then stayed loaded while ``/health`` reported ANE suspended."""
+        self.suspended = True
+        self.release_models()
 
 
 _SINGLETON: ANEPrefillEngine | None = None

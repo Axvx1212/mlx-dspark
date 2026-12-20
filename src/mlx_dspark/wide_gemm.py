@@ -251,6 +251,19 @@ def active() -> bool:
     return nn.QuantizedLinear.__call__ is _wide_call
 
 
+def suspend_offload(*, ane: bool = False, cpu_split: bool = False) -> None:
+    """Take ANE and/or CPU co-prefill off an active :func:`wide_matmul` context, for the rest
+    of its forward. The memory guard's shed can land between two chunks of one prefill:
+    clearing ``generate.ANE_PREFILL`` / ``CPU_SPLIT`` only reaches the *next* prefill,
+    because this context captured both at entry. The remaining chunks take the GPU paths.
+    A no-op outside a context. MLX thread only, like the context itself."""
+    global _ane, _cpu_split
+    if ane:
+        _ane = None
+    if cpu_split:
+        _cpu_split = None
+
+
 # ------------------------------------------------------------------ calibration
 
 

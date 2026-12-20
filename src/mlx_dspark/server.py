@@ -1024,17 +1024,23 @@ class Engine:
         suspend CPU co-prefill for the rest of this session the first time macOS reports
         pressure, and release ANE prefill scratch (WARN) or CoreML handles (CRITICAL)."""
         from . import generate as _gen
+        from . import wide_gemm as _wg
 
         out: dict = {}
         if _gen.CPU_SPLIT is not None and self.cpu_split_suspended is None:
             self.cpu_split_suspended, self.cpu_split = self.cpu_split or _gen.CPU_SPLIT, None
             _gen.CPU_SPLIT = None
+            _wg.suspend_offload(cpu_split=True)   # and in a prefill already running
             out["cpu_split"] = "suspended"
         ane = _gen.ANE_PREFILL
         if ane is not None:
             if level == "critical" and not getattr(self, "ane_prefill_suspended", False):
+                # Sticky for the session: a CRITICAL shed can land between two chunks of a
+                # prefill whose wide_matmul context still holds this engine, and freeing the
+                # handles alone let its next chunk reload them (ane.suspend refuses to).
                 with contextlib.suppress(Exception):
-                    ane.release_models()
+                    ane.suspend()
+                _wg.suspend_offload(ane=True)
                 _gen.ANE_PREFILL = None
                 self.ane_prefill = False
                 self.ane_prefill_suspended = True

@@ -331,6 +331,9 @@ def test_engine_shed_hook_releases_ane_scratch_on_warn_and_models_on_critical():
         def release_models(self):
             calls.append("models")
 
+        def suspend(self):                 # release_models + refuse to reload (sticky)
+            calls.append("suspend")
+
     saved_ane, saved_cpu = gen.ANE_PREFILL, gen.CPU_SPLIT
     try:
         gen.CPU_SPLIT = None
@@ -340,7 +343,7 @@ def test_engine_shed_hook_releases_ane_scratch_on_warn_and_models_on_critical():
         assert Engine._on_memory_shed(eng, "warn") == {}
         assert calls == ["scratch"] and gen.ANE_PREFILL is not None and eng.ane_prefill is True
         assert Engine._on_memory_shed(eng, "critical") == {"ane_prefill": "suspended"}
-        assert calls == ["scratch", "models"]
+        assert calls == ["scratch", "suspend"]
         assert gen.ANE_PREFILL is None and eng.ane_prefill is False
         assert eng.ane_prefill_suspended is True
     finally:
