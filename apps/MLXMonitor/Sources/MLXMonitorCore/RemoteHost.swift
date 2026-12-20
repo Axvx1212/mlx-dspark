@@ -723,18 +723,6 @@ public enum T3SessionMapper {
         return "<1m"
     }
 
-    /// Compact one-liner: "3 running · Fix A: prefix cache", "0 running · also up: opencode".
-    public static func compactLine(_ sessions: [T3Session], services: [String] = []) -> String {
-        let running = sessions.count
-        var line = "\(running) running"
-        if let first = sessions.first {
-            line += " · \(first.title)"
-        } else if !services.isEmpty {
-            line += " · also up: \(services.joined(separator: ", "))"
-        }
-        return line
-    }
-
     /// One-line sessions strip: "2 sessions" + "Opus 5.5 · high, xhigh".
     public static func stripSummary(_ sessions: [T3Session]) -> SessionStripSummary {
         guard !sessions.isEmpty else {

@@ -209,6 +209,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             Task { @MainActor in
                 guard let self, let panel = self.hudPanel, !self.store.isPopoverOpen else { return }
                 panel.orderOut(nil)
+                // Reopen on the cards; reset only once hidden so the swap never shows during the fade.
+                var quiet = Transaction()
+                quiet.disablesAnimations = true
+                withTransaction(quiet) { self.store.usageViewOpen = false }
             }
         })
     }
@@ -328,6 +332,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if event.keyCode == 53 { // Escape
                 Task { @MainActor in
                     guard let self, let panel = self.hudPanel, panel.isVisible else { return }
+                    // First Esc leaves the usage view (the view animates it); the next one closes the HUD.
+                    if self.store.usageViewOpen {
+                        self.store.usageViewOpen = false
+                        return
+                    }
                     if self.store.isPinned {
                         self.store.isPinned = false
                     }

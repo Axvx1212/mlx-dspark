@@ -469,36 +469,6 @@ final class UsageIndicatorTests: XCTestCase {
     }
 }
 
-// MARK: - 4b. Compact summary
-
-final class UsageSummaryTests: XCTestCase {
-    func testClaudeWeeklyThenLowerLimitsAndAntigravityLowestOnly() throws {
-        // Fixture A plus a fresh session (100% left): the session has MORE left than weekly, so it is omitted.
-        let claudeText = UAH.claudeTextA + "\nCurrent session: 0% used"
-        let claude = ProviderUsage(
-            provider: "Claude",
-            limits: try ClaudeUsageParser.parseEnvelope(UAH.claudeEnvelope(claudeText), now: UAH.now)
-        )
-        XCTAssertTrue(claude.limits.contains { $0.label == "SESSION" && $0.leftPercent == 100 }, "fixture sanity")
-
-        let agy = ProviderUsage(
-            provider: "Antigravity",
-            limits: try AntigravityUsageParser.parse(Data(UAH.agyJSON.utf8), now: UAH.now)
-        )
-
-        let claudeOnly = UsageSummary.compactSegments([claude])
-        XCTAssertEqual(claudeOnly.map(\.text), ["Claude 26% left wk", "Fable 9%"])
-        XCTAssertEqual(claudeOnly.map(\.severity), [.low, .nearLimit])
-
-        let agyOnly = UsageSummary.compactSegments([agy])
-        XCTAssertEqual(agyOnly.map(\.text), ["Gemini 1% wk"])
-        XCTAssertEqual(agyOnly.map(\.severity), [.nearLimit])
-
-        let both = UsageSummary.compactSegments([claude, agy])
-        XCTAssertEqual(both.map(\.text), ["Claude 26% left wk", "Fable 9%", "Gemini 1% wk"])
-    }
-}
-
 // MARK: - 5. Homeserver stats parser
 
 final class RemoteProbeTests: XCTestCase {
@@ -722,15 +692,6 @@ final class T3SessionMapperTests: XCTestCase {
         XCTAssertEqual(none.title, "No running sessions")
         XCTAssertEqual(none.detail, "")
         XCTAssertFalse(none.hasSessions)
-    }
-
-    func testCompactLine() throws {
-        XCTAssertEqual(
-            T3SessionMapper.compactLine([], services: ["opencode", "antigravity server"]),
-            "0 running · also up: opencode, antigravity server"
-        )
-        let line = T3SessionMapper.compactLine(try mapped())
-        XCTAssertTrue(line.hasPrefix("2 running · Fix A: prefix cache"), line)
     }
 
     func testSessionsQueryIsReadOnlyAndFiltersInFlightStatuses() throws {

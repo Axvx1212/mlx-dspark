@@ -26,15 +26,6 @@ public enum LimitSeverity: String, Equatable, Sendable {
         case .nearLimit: return "● Near limit"
         }
     }
-
-    /// Single-glyph form for tight compact lines.
-    public var glyph: String? {
-        switch self {
-        case .normal: return nil
-        case .low: return "▲"
-        case .nearLimit: return "●"
-        }
-    }
 }
 
 public enum UsageWindow {
@@ -601,60 +592,5 @@ public enum UsageIndicator {
     public static func accessibilityLabel(_ bars: [UsageIndicatorBar]) -> String {
         guard !bars.isEmpty else { return "Usage limits unavailable" }
         return "Usage limits: " + bars.map(\.phrase).joined(separator: ", ")
-    }
-}
-
-// MARK: - Compact Summary
-
-public struct CompactLimitSegment: Equatable, Sendable {
-    public let text: String
-    public let severity: LimitSeverity
-    public let help: String
-
-    public init(text: String, severity: LimitSeverity, help: String) {
-        self.text = text
-        self.severity = severity
-        self.help = help
-    }
-}
-
-public enum UsageSummary {
-    /// One-line compact summary, e.g. ["Claude 26% left wk", "Fable 9%", "Gemini 1% wk"].
-    /// Claude: the weekly (all models) limit, then any other Claude limit with less left than it.
-    /// Other providers: their lowest limit only.
-    public static func compactSegments(_ providers: [ProviderUsage]) -> [CompactLimitSegment] {
-        var out: [CompactLimitSegment] = []
-        for p in providers where !p.limits.isEmpty {
-            if p.provider == "Claude" {
-                let weekly = p.limits.first { $0.id == "claude.week.all" } ?? p.limits.min { $0.leftPercent < $1.leftPercent }!
-                out.append(segment("Claude \(weekly.leftPercent)% left \(shortWindow(weekly))", weekly))
-                for l in p.limits where l.id != weekly.id && l.leftPercent < weekly.leftPercent {
-                    let name = l.id == "claude.session" ? "Session" : l.title
-                    out.append(segment("\(name) \(l.leftPercent)%", l))
-                }
-            } else {
-                let low = p.limits.min { $0.leftPercent < $1.leftPercent }!
-                let name = low.label.contains("·")
-                    ? (low.label.components(separatedBy: "·").first ?? low.label)
-                        .trimmingCharacters(in: .whitespaces).capitalized.replacingOccurrences(of: "Claude+Gpt", with: "C+GPT")
-                    : (p.provider == "Antigravity" ? "Gemini" : p.provider)
-                out.append(segment("\(name) \(low.leftPercent)% \(shortWindow(low))", low))
-            }
-        }
-        return out
-    }
-
-    private static func shortWindow(_ l: UsageLimit) -> String {
-        switch l.windowSeconds {
-        case UsageWindow.session?: return "5h"
-        case UsageWindow.week?: return "wk"
-        default: return ""
-        }
-    }
-
-    private static func segment(_ text: String, _ l: UsageLimit) -> CompactLimitSegment {
-        let sev = l.severity
-        let help = "\(l.title): \(l.leftPercent)% left" + (sev.label.map { " · \($0)" } ?? "")
-        return CompactLimitSegment(text: text.trimmingCharacters(in: .whitespaces), severity: sev, help: help)
     }
 }

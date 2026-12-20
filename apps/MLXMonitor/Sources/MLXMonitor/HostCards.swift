@@ -2,7 +2,7 @@ import AppKit
 import MLXMonitorCore
 import SwiftUI
 
-// Cards for the host selector, usage limits, T3 sessions and the remote host (homeserver).
+// Host bar (host picker + usage button), the usage view, the sessions strip and the remote host (homeserver) cards.
 // They reuse the HUD's tile surface, 13 pt semibold titles, uppercase grey mono labels and quiet bars.
 
 private let tilePaddingH: CGFloat = 14
@@ -29,8 +29,11 @@ private extension MonitorHost {
 
 struct HostBar: View {
     let hosts: HostDataModel
-    let localSpec: String
     @Binding var menuOpen: Bool
+    let usageOpen: Bool
+    let onToggleUsage: () -> Void
+    /// Reports the usage button's horizontal centre in the HUD's content space (for the usage view's caret).
+    var onUsageButtonMidX: ((CGFloat) -> Void)? = nil
 
     @State private var hovered = false
     @Environment(\.colorScheme) private var colorScheme
@@ -63,35 +66,190 @@ struct HostBar: View {
             .onHover { isOver in
                 withAnimation(HudMotion.hover) { hovered = isOver }
             }
-            .help(hosts.remoteHosts.isEmpty
-                ? "No reachable hosts in ~/.ssh/config (configure with defaults key \(HostDataModel.remoteHostsDefaultsKey))"
-                : "Switch host")
+            .help(pickerHelp)
 
             Spacer(minLength: 6)
 
-            Text(detailText)
-                .font(.system(size: 11, design: .monospaced).monospacedDigit())
-                .foregroundStyle(HudInk.muted(colorScheme))
-                .lineLimit(1)
+            UsageButton(bars: hosts.usageBars, isOpen: usageOpen, action: onToggleUsage)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.frame(in: .named(HudSpace.content)).midX
+                } action: { onUsageButtonMidX?($0) }
         }
         .padding(.leading, 5)
-        .padding(.trailing, 13)
+        .padding(.trailing, 5)
         .padding(.vertical, 5)
         .hudTileSurface(in: Capsule())
     }
 
-    private var detailText: String {
-        switch hosts.selectedHost {
-        case .local:
-            return localSpec
-        case .remote(let alias):
-            guard let state = hosts.remoteState(alias) else { return "" }
-            if state.reachable == false { return "unreachable" }
-            if state.isTailscale {
-                return ["Tailscale", state.connection].compactMap { $0 }.joined(separator: " · ")
-            }
-            return state.hostName
+    /// The host's connection (e.g. "Tailscale · direct") moved here from the bar; its spec is in the menu rows.
+    private var pickerHelp: String {
+        if hosts.remoteHosts.isEmpty {
+            return "No reachable hosts in ~/.ssh/config (configure with defaults key \(HostDataModel.remoteHostsDefaultsKey))"
         }
+        guard case .remote(let alias) = hosts.selectedHost, let state = hosts.remoteState(alias) else {
+            return "Switch host"
+        }
+        let via: String
+        if state.reachable == false {
+            via = "unreachable"
+        } else if state.isTailscale {
+            via = ["Tailscale", state.connection].compactMap { $0 }.joined(separator: " · ")
+        } else {
+            via = state.hostName
+        }
+        return "Switch host (\(alias): \(via))"
+    }
+}
+
+/// Named coordinate space of the HUD's 376 pt content column.
+enum HudSpace {
+    static let content = "hudContent"
+}
+
+// MARK: - Usage Button (host bar) + Mini Bars
+
+extension HostDataModel {
+    /// One mini bar per provider for the selected host: This Mac = Claude, Antigravity; a remote host = its Claude.
+    var usageBars: [UsageIndicatorBar] {
+        func bar(_ provider: String, _ c: Cached<[UsageLimit]>, unreachable: Bool = false) -> UsageIndicatorBar {
+            UsageIndicator.bar(provider: provider, limits: c.value, refreshFailed: c.lastError != nil, hostUnreachable: unreachable)
+        }
+        switch selectedHost {
+        case .local:
+            return [bar("Claude", localClaude), bar("Antigravity", localAgy)]
+        case .remote(let alias):
+            return [bar("Claude", remoteClaude[alias] ?? Cached(), unreachable: remoteState(alias)?.reachable == false)]
+        }
+    }
+}
+
+/// Stacked mini bars (each provider's lowest limit left) and a chevron. Toggles the usage view.
+struct UsageButton: View {
+    let bars: [UsageIndicatorBar]
+    let isOpen: Bool
+    let action: () -> Void
+
+    @State private var hovered = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                VStack(spacing: 2.5) {
+                    ForEach(Array(bars.enumerated()), id: \.offset) { _, bar in
+                        UsageMiniBar(bar: bar, onAccent: isOpen)
+                    }
+                }
+                Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(isOpen ? Color.white.opacity(0.92) : HudInk.muted(colorScheme))
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            .background(background, in: Capsule())
+            .overlay(Capsule().strokeBorder(border, lineWidth: 0.85))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(QuietPressButtonStyle(pressedScale: 0.96))
+        .onHover { isOver in
+            withAnimation(HudMotion.hover) { hovered = isOver }
+        }
+        .help(UsageIndicator.tooltip(bars))
+        .accessibilityLabel(UsageIndicator.accessibilityLabel(bars))
+        .accessibilityHint(isOpen ? "Returns to the cards" : "Shows all usage limits")
+        .accessibilityAddTraits(isOpen ? .isSelected : [])
+    }
+
+    /// Selected = the host menu's selected-row blue; otherwise the host picker's quiet capsule.
+    private var background: Color {
+        if isOpen { return HudInk.accent(colorScheme).opacity(colorScheme == .dark ? (hovered ? 0.70 : 0.62) : 0.85) }
+        return Color.primary.opacity(hovered ? 0.18 : 0.10)
+    }
+
+    private var border: Color {
+        if isOpen { return HudInk.accent(colorScheme).opacity(colorScheme == .dark ? 0.95 : 1.0) }
+        return Color.primary.opacity(hovered ? 0.32 : 0.22)
+    }
+}
+
+/// 30 × 4 pt bar. Length = share left (the value); colour repeats the severity. Empty grey when unavailable.
+private struct UsageMiniBar: View {
+    let bar: UsageIndicatorBar
+    let onAccent: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private let width: CGFloat = 30
+    private let height: CGFloat = 4
+
+    var body: some View {
+        // Any usable value keeps a 1.5 pt nub so 0–4 % left still shows its colour (and differs from "unavailable").
+        let fillWidth = bar.isAvailable ? max(1.5, width * CGFloat(min(1, max(0, bar.fraction)))) : 0
+        ZStack(alignment: .leading) {
+            Capsule().fill(track)
+            Rectangle()
+                .fill(fill)
+                .frame(width: fillWidth)
+        }
+        .frame(width: width, height: height)
+        .clipShape(Capsule())
+        .animation(HudMotion.bar, value: fillWidth)
+        .accessibilityHidden(true)
+    }
+
+    private var track: Color {
+        onAccent ? Color.white.opacity(0.28) : HudInk.barTrack(colorScheme)
+    }
+
+    private var fill: Color {
+        switch bar.severity {
+        case .low?: return HudInk.warning(colorScheme)
+        case .nearLimit?: return HudInk.critical(colorScheme)
+        default: return onAccent ? Color.white.opacity(0.95) : HudInk.primary(colorScheme).opacity(0.90)
+        }
+    }
+}
+
+// MARK: - Usage View Caret
+
+/// Upward notch on the usage view, pointing at the usage button. Filled like a tile; only its slanted sides are stroked.
+private struct UsageCaret: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    static let width: CGFloat = 16
+    static let height: CGFloat = 8
+
+    var body: some View {
+        ZStack {
+            CaretShape(closed: true).fill(.regularMaterial)
+            CaretShape(closed: true).fill(Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.88 : 0.90))
+            CaretShape(closed: false).stroke(
+                Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.16),
+                style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round)
+            )
+        }
+        // 1.5 pt below the apex height covers the tile's top border under the notch.
+        .frame(width: Self.width, height: Self.height + 1.5)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct CaretShape: Shape {
+    let closed: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let tipH = rect.height - 1.5
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY + tipH + 0.5))
+        p.addLine(to: CGPoint(x: rect.midX, y: rect.minY + 0.5))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + tipH + 0.5))
+        if closed {
+            p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+            p.closeSubpath()
+        }
+        return p
     }
 }
 
@@ -200,6 +358,8 @@ private struct ProviderBlock {
 
 struct UsageLimitsCard: View {
     let hosts: HostDataModel
+    /// x of the usage button's centre in the card's coordinates; draws the caret pointing at it.
+    var caretX: CGFloat? = nil
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -228,6 +388,12 @@ struct UsageLimitsCard: View {
             .padding(.vertical, tilePaddingV)
         }
         .hudTileSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(alignment: .topLeading) {
+            if let caretX {
+                UsageCaret()
+                    .offset(x: caretX - UsageCaret.width / 2, y: -UsageCaret.height)
+            }
+        }
     }
 
     /// One label column per card, sized to its longest label (11 pt SF Mono ≈ 6.65 pt per character).
@@ -392,12 +558,15 @@ private struct LimitRow: View {
     }
 }
 
-// MARK: - Sessions Card
+// MARK: - Sessions Strip (one line; expands in place to the session rows)
 
-struct SessionsCard: View {
+struct SessionsStrip: View {
     let hosts: HostDataModel
+    @Binding var isExpanded: Bool
 
+    @State private var hovered = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let maxRows = 3
 
@@ -405,46 +574,28 @@ struct SessionsCard: View {
         TimelineView(.periodic(from: .now, by: 15)) { ctx in
             let now = ctx.date
             let model = SessionsViewModel(hosts: hosts)
+            let canExpand = model.hasExpandableContent
+            let open = isExpanded && canExpand
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("Sessions")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(HudInk.primary(colorScheme))
-                    Spacer(minLength: 4)
-                    Text(model.headerText(now: now))
-                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
-                        .foregroundStyle(HudInk.muted(colorScheme))
-                        .lineLimit(1)
+                Button {
+                    guard canExpand else { return }
+                    withAnimation(reduceMotion ? nil : HudMotion.expand) { isExpanded.toggle() }
+                } label: {
+                    summaryRow(model, now: now, open: open, canExpand: canExpand)
                 }
+                .buttonStyle(QuietPressButtonStyle(pressedScale: canExpand ? 0.985 : 1.0))
+                .onHover { isOver in
+                    withAnimation(HudMotion.hover) { hovered = isOver && canExpand }
+                }
+                .help(model.helpText(now: now))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(model.accessibilityLabel(now: now))
+                .accessibilityValue(canExpand ? (open ? "expanded" : "collapsed") : "")
+                .accessibilityHint(canExpand ? (open ? "Hides the sessions" : "Shows the sessions") : "")
+                .accessibilityAddTraits(.isButton)
 
-                if let sessions = model.sessions {
-                    if sessions.isEmpty {
-                        emptyRow(services: model.services)
-                            .padding(.top, 8)
-                    } else {
-                        ForEach(Array(sessions.prefix(Self.maxRows).enumerated()), id: \.element.id) { idx, s in
-                            if idx > 0 {
-                                HairlineDivider().padding(.vertical, 7)
-                            }
-                            SessionRow(session: s, now: now)
-                                .padding(.top, idx == 0 ? 8 : 0)
-                        }
-                        if sessions.count > Self.maxRows {
-                            Text("+\(sessions.count - Self.maxRows) more running")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(HudInk.muted(colorScheme))
-                                .padding(.top, 7)
-                                .padding(.leading, 15)
-                        }
-                        if !model.services.isEmpty {
-                            Text("also up: " + model.services.joined(separator: " · "))
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(HudInk.muted(colorScheme))
-                                .lineLimit(1)
-                                .padding(.top, 7)
-                                .padding(.leading, 15)
-                        }
-                    }
+                AccordionReveal(isExpanded: open) {
+                    expandedRows(model, now: now)
                 }
             }
             .padding(.horizontal, tilePaddingH)
@@ -453,26 +604,67 @@ struct SessionsCard: View {
         .hudTileSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    private func emptyRow(services: [String]) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            QuietStatusDot(color: HudInk.muted(colorScheme), size: 7, outlined: true)
-                .padding(.top, 4)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("No running threads")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(HudInk.primary(colorScheme))
-                if !services.isEmpty {
-                    Text("also up: " + services.joined(separator: " · "))
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(HudInk.muted(colorScheme))
-                        .lineLimit(1)
+    private func summaryRow(_ model: SessionsViewModel, now: Date, open: Bool, canExpand: Bool) -> some View {
+        let summary = model.stripSummary
+        let hasSessions = summary?.hasSessions == true
+        return HStack(alignment: .center, spacing: 8) {
+            QuietStatusDot(
+                color: hasSessions ? HudInk.ready(colorScheme) : HudInk.muted(colorScheme),
+                size: 7,
+                outlined: !hasSessions
+            )
+            Text(summary?.title ?? "Sessions")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(HudInk.primary(colorScheme))
+                .lineLimit(1)
+                .fixedSize()
+            Text(model.stripDetail(now: now, expanded: open))
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(HudInk.muted(colorScheme))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            if canExpand {
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(hovered ? HudInk.primary(colorScheme) : HudInk.muted(colorScheme))
+                    .frame(width: 12)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func expandedRows(_ model: SessionsViewModel, now: Date) -> some View {
+        let sessions = model.sessions ?? []
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(sessions.prefix(Self.maxRows)) { s in
+                HairlineDivider().padding(.vertical, 8)
+                SessionRow(session: s, now: now)
+            }
+            if sessions.count > Self.maxRows {
+                Text("+\(sessions.count - Self.maxRows) more running")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(HudInk.muted(colorScheme))
+                    .padding(.top, 7)
+                    .padding(.leading, 15)
+            }
+            if !model.services.isEmpty {
+                if sessions.isEmpty {
+                    HairlineDivider().padding(.vertical, 8)
                 }
+                Text("also up: " + model.services.joined(separator: " · "))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(HudInk.muted(colorScheme))
+                    .lineLimit(1)
+                    .padding(.top, sessions.isEmpty ? 0 : 7)
+                    .padding(.leading, 15)
             }
         }
     }
 }
 
-/// Sessions for the selected host plus header text, shared by the detailed card and the compact line.
+/// Sessions for the selected host plus the strip's texts.
 @MainActor
 struct SessionsViewModel {
     let sessions: [T3Session]?
@@ -505,6 +697,54 @@ struct SessionsViewModel {
             failed = c.lastError != nil || (c.value != nil && c.value?.sessionRows == nil)
             unreachableSince = state?.reachable == false ? .some(state?.lastSeen) : nil
         }
+    }
+
+    /// Strip title/detail once sessions are known; nil while checking, unavailable or unreachable.
+    var stripSummary: SessionStripSummary? {
+        sessions.map(T3SessionMapper.stripSummary)
+    }
+
+    /// Rows or an "also up" line to unfold.
+    var hasExpandableContent: Bool {
+        guard let sessions else { return false }
+        return !sessions.isEmpty || !services.isEmpty
+    }
+
+    /// Collapsed: models/efforts in use. Expanded: where the rows come from ("T3", "T3 :3783").
+    /// Without sessions data: "checking…", "unavailable", "unreachable · last seen …".
+    func stripDetail(now: Date, expanded: Bool) -> String {
+        guard let summary = stripSummary, unreachableSince == nil else { return headerText(now: now) }
+        var parts: [String] = []
+        if expanded {
+            parts.append(sourceText)
+        } else if !summary.detail.isEmpty {
+            parts.append(summary.detail)
+        }
+        if failed {
+            parts.append("last seen " + (updatedAt.map { UsageMath.ago($0, now: now) } ?? "never"))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    func accessibilityLabel(now: Date) -> String {
+        guard let summary = stripSummary, unreachableSince == nil else { return "Sessions, " + headerText(now: now) }
+        return [summary.title, summary.detail].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    func helpText(now: Date) -> String {
+        guard let summary = stripSummary, unreachableSince == nil else { return "Sessions: " + headerText(now: now) }
+        var first = [summary.title, sourceText]
+        if failed {
+            first.append("last seen " + (updatedAt.map { UsageMath.ago($0, now: now) } ?? "never"))
+        }
+        var lines = [first.joined(separator: " · ")]
+        if !summary.detail.isEmpty { lines.append(summary.detail) }
+        return lines.joined(separator: "\n")
+    }
+
+    /// "T3" on this Mac; "T3 :3783" or "T3 not running" on a remote host.
+    private var sourceText: String {
+        isRemote ? (t3Port.map { "T3 :\($0)" } ?? "T3 not running") : "T3"
     }
 
     func headerText(now: Date) -> String {
@@ -780,93 +1020,5 @@ struct JellyfinCard: View {
     private func footnote(_ stats: RemoteHostStats) -> String {
         let mem = stats.memTotalMB.map { "memory of \(HostSpec.gbLabel(Double($0) / 1024))" }
         return [mem, "only Jellyfin uses the iGPU"].compactMap { $0 }.joined(separator: " · ")
-    }
-}
-
-// MARK: - Compact Summary (one line for limits, one for sessions)
-
-struct CompactSummaryTile: View {
-    let hosts: HostDataModel
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 15)) { ctx in
-            let sessions = SessionsViewModel(hosts: hosts)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 0) {
-                    Text(limitsLine(now: ctx.date))
-                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 0)
-                }
-                .help(limitsHelp)
-
-                HStack(spacing: 0) {
-                    Text(sessionsLine(sessions, now: ctx.date))
-                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
-                        .foregroundStyle(HudInk.secondary(colorScheme))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 0)
-                }
-            }
-            .padding(.horizontal, tilePaddingH)
-            .padding(.vertical, 10)
-        }
-        .hudTileSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private var providers: [(String, Cached<[UsageLimit]>)] {
-        switch hosts.selectedHost {
-        case .local:
-            return [("Claude", hosts.localClaude), ("Antigravity", hosts.localAgy)]
-        case .remote(let alias):
-            return [("Claude", hosts.remoteClaude[alias] ?? Cached())]
-        }
-    }
-
-    private func limitsLine(now: Date) -> AttributedString {
-        let usable = providers.compactMap { name, c in c.value.map { ProviderUsage(provider: name, limits: $0) } }
-        let segments = UsageSummary.compactSegments(usable)
-        var out = AttributedString()
-        guard !segments.isEmpty else {
-            let anyChecking = providers.contains { $0.1.lastError == nil }
-            var t = AttributedString(anyChecking ? "Limits checking…" : "Limits unavailable")
-            t.foregroundColor = HudInk.muted(colorScheme)
-            return t
-        }
-        for (i, seg) in segments.enumerated() {
-            if i > 0 {
-                var sep = AttributedString(" · ")
-                sep.foregroundColor = HudInk.muted(colorScheme)
-                out += sep
-            }
-            let tint = severityTint(seg.severity, colorScheme)
-            var piece = AttributedString((seg.severity.glyph.map { "\($0) " } ?? "") + seg.text)
-            piece.foregroundColor = tint ?? HudInk.secondary(colorScheme)
-            if tint != nil {
-                piece.font = .system(size: 11, weight: .semibold, design: .monospaced)
-            }
-            out += piece
-        }
-        let stale = providers.contains { $0.1.lastError != nil && $0.1.value != nil }
-        if stale {
-            var s = AttributedString(" · stale")
-            s.foregroundColor = HudInk.muted(colorScheme)
-            out += s
-        }
-        return out
-    }
-
-    private var limitsHelp: String {
-        let usable = providers.compactMap { name, c in c.value.map { ProviderUsage(provider: name, limits: $0) } }
-        return UsageSummary.compactSegments(usable).map(\.help).joined(separator: "\n")
-    }
-
-    private func sessionsLine(_ model: SessionsViewModel, now: Date) -> String {
-        guard let sessions = model.sessions else { return "Sessions " + model.headerText(now: now) }
-        return T3SessionMapper.compactLine(sessions, services: model.services)
     }
 }
