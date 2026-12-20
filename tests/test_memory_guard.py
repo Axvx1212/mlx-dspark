@@ -222,3 +222,34 @@ def test_engine_shed_hook_suspends_cpu_split_once():
         assert off.cpu_split_suspended is None
     finally:
         gen.CPU_SPLIT = saved
+
+
+def test_engine_shed_hook_releases_ane_scratch_on_warn_and_models_on_critical():
+    from types import SimpleNamespace
+
+    from mlx_dspark import generate as gen
+    from mlx_dspark.server import Engine
+
+    calls = []
+
+    class _FakeANE:
+        def release_scratch(self):
+            calls.append("scratch")
+
+        def release_models(self):
+            calls.append("models")
+
+    saved_ane, saved_cpu = gen.ANE_PREFILL, gen.CPU_SPLIT
+    try:
+        gen.CPU_SPLIT = None
+        gen.ANE_PREFILL = _FakeANE()
+        eng = SimpleNamespace(cpu_split=None, cpu_split_suspended=None,
+                              ane_prefill=True, ane_prefill_suspended=False)
+        assert Engine._on_memory_shed(eng, "warn") == {}
+        assert calls == ["scratch"] and gen.ANE_PREFILL is not None and eng.ane_prefill is True
+        assert Engine._on_memory_shed(eng, "critical") == {"ane_prefill": "suspended"}
+        assert calls == ["scratch", "models"]
+        assert gen.ANE_PREFILL is None and eng.ane_prefill is False
+        assert eng.ane_prefill_suspended is True
+    finally:
+        gen.ANE_PREFILL, gen.CPU_SPLIT = saved_ane, saved_cpu

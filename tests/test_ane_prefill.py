@@ -151,6 +151,41 @@ class TestANEPrefill(unittest.TestCase):
             max_diff = float(mx.max(mx.abs(got.astype(mx.float32) - ref.astype(mx.float32))).item())
             self.assertLess(max_diff, 0.05)
 
+    def test_detach_and_release_models_drop_weight_refs_and_handles(self):
+        """detach_model() drops strong layer refs; release_models() frees CoreML handles."""
+        import gc
+        import weakref
+
+        eng = self._require_ane()
+        eng.release_models()
+        self.assertEqual(eng.active_handles, 0)
+
+        class _Toy(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.l1 = _qlinear(4096, 4096, bits=4, dtype=mx.bfloat16)
+                self.l2 = _qlinear(4096, 4096, bits=4, dtype=mx.bfloat16)
+
+        toy = _Toy()
+        layer_ref = weakref.ref(toy.l2)
+        self.assertTrue(eng.prepare_for_model(toy))
+        self.assertGreater(len(eng._next_mod), 0)
+
+        # Lazy handle load: only the used (1024, 4096, 4096) shape is loaded.
+        x = (mx.random.normal((1024, 4096)) * 0.1).astype(mx.bfloat16)
+        mx.eval(x)
+        y = eng.matmul(toy.l1, x)
+        self.assertIsNotNone(y)
+        mx.eval(y)
+        self.assertEqual(eng.active_handles, 1)
+
+        del toy
+        eng.release_models()
+        gc.collect()
+        self.assertEqual(eng.active_handles, 0)
+        self.assertEqual(len(eng._next_mod), 0)
+        self.assertIsNone(layer_ref())
+
 
 if __name__ == "__main__":
     unittest.main()

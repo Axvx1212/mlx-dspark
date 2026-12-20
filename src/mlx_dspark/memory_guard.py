@@ -217,7 +217,9 @@ class MemoryGuard:
                   f"{dropped.get('action', 'none')}; allocator {before / gb:.1f} → "
                   f"{after / gb:.1f} GB)"
                   + ("; CPU co-prefill suspended for this session (issue #31)"
-                     if event.get("cpu_split") == "suspended" else ""))
+                     if event.get("cpu_split") == "suspended" else "")
+                  + ("; ANE co-prefill suspended for this session"
+                     if event.get("ane_prefill") == "suspended" else ""))
         return event
 
     # ------------------------------------------------------------------ reporting
@@ -244,7 +246,9 @@ class MemoryGuard:
                         f"reported {last['level'].upper()} pressure — the prefix cache was "
                         f"{'emptied, so the next turn re-prefills' if last['level'] == 'critical' else 'trimmed (rungs dropped; conversations kept)'}."
                         + (" CPU co-prefill is off for the rest of this session."
-                           if last.get("cpu_split") == "suspended" else "")),
+                           if last.get("cpu_split") == "suspended" else "")
+                        + (" ANE co-prefill is off for the rest of this session."
+                           if last.get("ane_prefill") == "suspended" else "")),
             "action": "Free memory (close apps, lower the context window, smaller quant) so "
                       "it stops recurring.",
         }

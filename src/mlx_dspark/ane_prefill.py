@@ -74,16 +74,16 @@ class ANEPrefillEngine:
             ctypes.c_int, ctypes.c_int, ctypes.c_int,
         ]
         self._lib.ane_matmul_fp16.restype = ctypes.c_int
+        self._model_paths: dict[tuple[int, int, int], bytes] = {}
         self._handles: dict[tuple[int, int, int], int] = {}
+        self._failed_shapes: set[tuple[int, int, int]] = set()
         for m in _SUPPORTED_M:
             for k, n in _SUPPORTED_KN:
                 p = models_dir / f"mm_{m}_{k}_{n}.mlmodelc"
                 if p.is_dir():
-                    h = self._lib.ane_load_model(str(p).encode("utf-8"))
-                    if h:
-                        self._handles[(m, k, n)] = h
+                    self._model_paths[(m, k, n)] = str(p).encode("utf-8")
         self._kn_supported: frozenset[tuple[int, int]] = frozenset(
-            (k, n) for (_, k, n) in self._handles
+            (k, n) for (_, k, n) in self._model_paths
         )
         self._next_mod: dict[int, nn.QuantizedLinear] = {}
         self._prefetched: dict[int, mx.array] = {}
@@ -94,7 +94,30 @@ class ANEPrefillEngine:
 
     @property
     def loaded_shapes(self) -> int:
+        return len(self._model_paths)
+
+    @property
+    def active_handles(self) -> int:
         return len(self._handles)
+
+    def _has_shape(self, m_ane: int, in_k: int, out_n: int) -> bool:
+        key = (m_ane, in_k, out_n)
+        return key in self._model_paths and key not in self._failed_shapes
+
+    def _get_handle(self, m_ane: int, in_k: int, out_n: int) -> int | None:
+        key = (m_ane, in_k, out_n)
+        h = self._handles.get(key)
+        if h:
+            return h
+        path = self._model_paths.get(key)
+        if path is None or key in self._failed_shapes:
+            return None
+        h = self._lib.ane_load_model(path)
+        if not h:
+            self._failed_shapes.add(key)
+            return None
+        self._handles[key] = h
+        return h
 
     def supports_model(self, model) -> bool:
         """True if at least one QuantizedLinear in ``model`` matches a loaded ANE shape."""
@@ -149,7 +172,7 @@ class ANEPrefillEngine:
         for _, mod in inner.named_modules():
             if _eligible_module(mod):
                 kn = _shape_kn(mod)
-                if (1408, kn[0], kn[1]) in self._handles:
+                if self._has_shape(1408, kn[0], kn[1]):
                     flops = kn[0] * kn[1]
                     if flops > best_flops:
                         best_flops = flops
@@ -190,11 +213,11 @@ class ANEPrefillEngine:
         return gain >= 1.15, float(gain)
 
     def _pick_m_ane(self, rows: int, in_k: int, out_n: int) -> int:
-        if rows >= 1920 and (1408, in_k, out_n) in self._handles:
+        if rows >= 1920 and self._has_shape(1408, in_k, out_n):
             return 1408
-        if rows >= 1024 and (1024, in_k, out_n) in self._handles:
+        if rows >= 1024 and self._has_shape(1024, in_k, out_n):
             return 1024
-        if rows >= 512 and (512, in_k, out_n) in self._handles:
+        if rows >= 512 and self._has_shape(512, in_k, out_n):
             return 512
         return 0
 
@@ -224,6 +247,9 @@ class ANEPrefillEngine:
         out_n = int(mod["weight"].shape[0])
         m_ane = self._pick_m_ane(rows, in_k, out_n)
         if m_ane == 0:
+            return None
+        handle = self._get_handle(m_ane, in_k, out_n)
+        if not handle:
             return None
 
         lead = x.shape[:-1]
@@ -266,7 +292,7 @@ class ANEPrefillEngine:
             mx.async_eval(*gpu_tasks)
 
         rc = self._lib.ane_matmul_fp16(
-            self._handles[(m_ane, in_k, out_n)],
+            handle,
             _ptr_of(x16_a), _ptr_of(w16), _ptr_of(out_buf),
             m_ane, in_k, out_n,
         )
@@ -298,6 +324,19 @@ class ANEPrefillEngine:
         self._out_bufs.clear()
         self._out_idx.clear()
 
+    def detach_model(self) -> None:
+        """Drop all strong references to model layers so Engine.close() can free weights."""
+        self.release_scratch()
+        self._next_mod.clear()
+
+    def release_models(self) -> None:
+        """Drop model references and free all loaded CoreML MLModel handles + IOSurfaces."""
+        self.detach_model()
+        for h in self._handles.values():
+            if h:
+                self._lib.ane_free_model(h)
+        self._handles.clear()
+
 
 _SINGLETON: ANEPrefillEngine | None = None
 _SINGLETON_CHECKED = False
@@ -325,3 +364,9 @@ def get_ane_prefill() -> ANEPrefillEngine | None:
     except Exception:  # noqa: BLE001 — optional accelerator must never break startup
         _SINGLETON = None
     return _SINGLETON
+
+
+def release_singleton_models() -> None:
+    """Release any model refs and CoreML handles held by the process-wide singleton."""
+    if _SINGLETON is not None:
+        _SINGLETON.release_models()

@@ -1074,7 +1074,11 @@ def apply_ane_prefill(target, *, target_repo: str,
         entry = {"enabled": bool(ok), "gain": round(gain, 3)}
         save_cached(key, entry, cache_dir)
     enabled = bool(entry.get("enabled"))
-    _gen.ANE_PREFILL = eng if enabled else None
+    if enabled:
+        _gen.ANE_PREFILL = eng
+    else:
+        eng.release_models()
+        _gen.ANE_PREFILL = None
     if verbose:
         gain = entry.get("gain", 1.0)
         if enabled:

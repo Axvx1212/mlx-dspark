@@ -78,6 +78,7 @@ class Backend:
     context_window: int = 65536
     max_output_tokens: int = 32768
     supports_reasoning: bool = True
+    supports_reasoning_effort: bool = True
     max_batch: int = 1
     reported_active: int = 0
     reported_queued: int = 0
@@ -178,7 +179,10 @@ class PoolState:
                 b.precision = turbo.get("precision") if isinstance(turbo, dict) else None
                 b.context_window = int(health.get("context_window") or 65536)
                 b.max_output_tokens = int(health.get("max_output_tokens") or 32768)
-                b.supports_reasoning = bool(health.get("supports_reasoning_effort", True))
+                b.supports_reasoning_effort = bool(health.get("supports_reasoning_effort", True))
+                b.supports_reasoning = b.supports_reasoning_effort or (
+                    health.get("thinking_default") == "on"
+                )
                 b.max_batch = max(1, int(health.get("max_batch") or 1))
                 b.reported_active = max(0, int(health.get("active_requests") or 0))
                 b.reported_queued = max(0, int(health.get("queued_requests") or 0))
@@ -207,13 +211,18 @@ class PoolState:
                 new_known: dict[str, dict[str, Any]] = {}
                 for model_id, group in ready_by_model.items():
                     rep = group[0]
+                    ctx_win = max(x.context_window for x in group)
+                    raw_max_out = max(x.max_output_tokens for x in group)
                     new_known[model_id] = {
                         "id": model_id,
                         "mode": rep.mode or "dflash",
                         "precision": rep.precision,
-                        "context_window": max(x.context_window for x in group),
-                        "max_output_tokens": max(x.max_output_tokens for x in group),
+                        "context_window": ctx_win,
+                        "max_output_tokens": effective_max_tokens(ctx_win, raw_max_out),
                         "reasoning": any(x.supports_reasoning for x in group),
+                        "supports_reasoning_effort": any(
+                            x.supports_reasoning_effort for x in group
+                        ),
                         "replicas": len(group),
                         "ports": [x.port for x in group],
                     }
@@ -228,17 +237,19 @@ class PoolState:
             info = self.known_models[model_id]
             mode_tag = (info.get("mode") or "mlx").upper()
             display = f"{model_id} (MLX {mode_tag} · Auto Pool)"
+            ctx_win = int(info.get("context_window") or 65536)
+            max_out = effective_max_tokens(ctx_win, int(info.get("max_output_tokens") or 32768))
             entry: dict[str, Any] = {
                 "id": model_id,
                 "name": display,
                 "reasoning": bool(info.get("reasoning", True)),
                 "input": ["text"],
-                "contextWindow": int(info.get("context_window") or 65536),
-                "maxTokens": int(info.get("max_output_tokens") or 32768),
+                "contextWindow": ctx_win,
+                "maxTokens": max_out,
                 "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
                 "compat": {
                     "thinkingFormat": "openai",
-                    "supportsReasoningEffort": bool(info.get("reasoning", True)),
+                    "supportsReasoningEffort": bool(info.get("supports_reasoning_effort", False)),
                 },
             }
             models_list.append(entry)
@@ -368,6 +379,14 @@ class PoolState:
 
 pool = PoolState()
 fans = FanControl()
+
+
+def effective_max_tokens(context_window: int, max_output_tokens: int) -> int:
+    """Cap advertised maxTokens below contextWindow so coding agents reserve prompt headroom."""
+    ctx = max(1024, int(context_window or 65536))
+    raw = max(256, int(max_output_tokens or 32768))
+    budget_cap = max(1024, min(16384, ctx // 4))
+    return min(raw, budget_cap)
 
 
 def compute_prefix_key(payload: dict[str, Any] | None) -> str | None:

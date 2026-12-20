@@ -90,3 +90,14 @@ class FanPolicyTests(unittest.IsolatedAsyncioTestCase):
         await self.policy.update(2)
         self.assertEqual(self.daemon.owner, "none")
         self.assertIn("did not reach", self.policy.status["detail"])
+
+
+class RouterMaxTokensTests(unittest.TestCase):
+    def test_effective_max_tokens_reserves_prompt_headroom(self):
+        from mlx_router import effective_max_tokens
+
+        self.assertEqual(effective_max_tokens(32768, 32768), 8192)
+        self.assertEqual(effective_max_tokens(65536, 32768), 16384)
+        self.assertEqual(effective_max_tokens(131072, 32768), 16384)
+        self.assertEqual(effective_max_tokens(32768, 4096), 4096)
+        self.assertEqual(effective_max_tokens(8192, 32768), 2048)

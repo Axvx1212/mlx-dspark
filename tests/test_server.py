@@ -1731,3 +1731,31 @@ def test_get_routes_require_the_key_except_health():
         assert json.loads(urllib.request.urlopen(req).read())["object"] == "list"
     finally:
         httpd.shutdown()
+
+
+def test_chat_completions_rejects_prompt_exceeding_context_window(server):
+    eng, base = server
+    eng.context_window = 10
+    eng.calls.clear()
+    with pytest.raises(urllib.error.HTTPError) as e:
+        _post(base, "/v1/chat/completions", {
+            "messages": [{"role": "user", "content": "word " * 20}],
+            "max_tokens": 32,
+        })
+    assert e.value.code == 400
+    body = json.loads(e.value.read())
+    assert "context window" in body["error"]["message"]
+    assert eng.calls == []                           # rejected before prefill starts
+
+
+def test_chat_completions_clamps_max_tokens_to_remaining_context_window(server):
+    eng, base = server
+    eng.context_window = 100
+    eng.calls.clear()
+    _post(base, "/v1/chat/completions", {
+        "messages": [{"role": "user", "content": "hello world"}],
+        "max_tokens": 500,
+    })
+    assert len(eng.calls) == 1
+    call = eng.calls[-1]
+    assert call["max_tokens"] == 100 - len(call["prompt_ids"])

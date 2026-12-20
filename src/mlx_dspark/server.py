@@ -471,9 +471,11 @@ class Engine:
         self.cpu_split = cpu_split                         # prefill CPU co-prefill config (None = off)
         self.cpu_split_suspended = None                    # the config the memory guard turned off (#31)
         self.ane_prefill = ane_prefill                     # prefill ANE+GPU hybrid co-prefill active
+        self.ane_prefill_suspended = False                 # set when memory guard suspends ANE
         #   (i.e. the per-shape probe admitted ≥1 shape AND it wasn't forced off) — reported
         #   in /health so a client can see the knob, and so issue-#14-style A/Bs are possible
         self.warmup_enabled = False                        # set by load(); drives the `cold` flag
+        self._in_warmup = False
         # Load-time notes that used to reach only stderr (the context-window RAM estimate) —
         # served in /health.warnings so a client can show them.
         self.load_notes: list[str] = []
@@ -489,6 +491,7 @@ class Engine:
         self._busy = False
         self._inflight = 0
         self._inflight_lock = threading.Lock()
+        self._active_request: dict | None = None
         if wired_limit:                                    # opt-in: see apply_wired_limit
             apply_wired_limit()
         # chat-template kwargs applied to every request unless the request overrides them
@@ -1016,22 +1019,27 @@ class Engine:
     def _on_memory_shed(self, level: str) -> dict:
         """The engine's part of a memory-guard shed (runs with it, on the MLX thread):
         suspend CPU co-prefill for the rest of this session the first time macOS reports
-        pressure. Introduced in 0.18.1 as the issue-#31 mitigation (every SIGSEGV inside
-        mlx's CPU-stream bf16 GEMM — ``matmul_bnns`` → a BNNS worker reading an unmapped
-        address — happened under sustained pressure with the guard firing). Since the CPU
-        share moved to fp32/BLAS (``wide_gemm.CPU_SPLIT_FP32``) BNNS is off the path and this
-        is a performance call rather than a safety one, and it still holds: under pressure
-        the split's win is not realized (paging, not GEMM, is the bottleneck) and the fp32
-        transients are larger. The flip is the process-wide ``generate.CPU_SPLIT`` (read at
-        each prefill's entry), so the next prefill is GPU-only; a hot swap or
-        ``/admin/load cpu_split`` re-arms it."""
+        pressure, and release ANE prefill scratch (WARN) or CoreML handles (CRITICAL)."""
         from . import generate as _gen
 
-        if _gen.CPU_SPLIT is None or self.cpu_split_suspended is not None:
-            return {}
-        self.cpu_split_suspended, self.cpu_split = self.cpu_split or _gen.CPU_SPLIT, None
-        _gen.CPU_SPLIT = None
-        return {"cpu_split": "suspended"}
+        out: dict = {}
+        if _gen.CPU_SPLIT is not None and self.cpu_split_suspended is None:
+            self.cpu_split_suspended, self.cpu_split = self.cpu_split or _gen.CPU_SPLIT, None
+            _gen.CPU_SPLIT = None
+            out["cpu_split"] = "suspended"
+        ane = _gen.ANE_PREFILL
+        if ane is not None:
+            if level == "critical" and not getattr(self, "ane_prefill_suspended", False):
+                with contextlib.suppress(Exception):
+                    ane.release_models()
+                _gen.ANE_PREFILL = None
+                self.ane_prefill = False
+                self.ane_prefill_suspended = True
+                out["ane_prefill"] = "suspended"
+            else:
+                with contextlib.suppress(Exception):
+                    ane.release_scratch()
+        return out
 
     @property
     def active_requests(self) -> int:
@@ -1081,6 +1089,11 @@ class Engine:
             now = time.time()
             prev, state["t"] = state["t"], now
             state["n"] += kw.get("committed") or 0
+            ar = self._active_request
+            if ar is not None:
+                ar["phase"] = "decode"
+                ar["prefill_processed"] = ar["prompt_tokens"]
+                ar["completion_tokens"] = state["n"]
             if SLOW_ROUND_LOG_S and prev is not None and now - prev > SLOW_ROUND_LOG_S:
                 print(f"[serve] slow round: {now - prev:.1f}s between rounds "
                       f"(mode={self.mode} cap={kw.get('cap')} "
@@ -1162,6 +1175,8 @@ class Engine:
                 self.prefix.reset()
             raise
         finally:
+            with self._inflight_lock:
+                self._active_request = None
             self._end_prefill_progress(run)       # clear clients' progress on every exit path
         return self._finish_request(run, res)
 
@@ -1241,11 +1256,31 @@ class Engine:
         # creates a run -> on_prefill_chunk -> run cycle that pins run.cache until gen-2 GC.
         progress_seen = [False]
         _n_prompt = len(prompt_ids)
+        active_req = {
+            "id": recorder.request_id,
+            "mode": self.mode,
+            "phase": "prefill",
+            "prompt_tokens": _n_prompt,
+            "cached_tokens": int(reuse_len),
+            "prefill_processed": int(reuse_len),
+            "completion_tokens": 0,
+            "started_at": t_req,
+        }
+        with self._inflight_lock:
+            self._active_request = active_req
+        if not getattr(self, "_in_warmup", False):
+            print(f"[serve] req {recorder.request_id} start · prompt={_n_prompt} "
+                  f"(cached={int(reuse_len)}) · mode={self.mode}",
+                  file=sys.stderr, flush=True)
 
-        def on_prefill_chunk(pos, _req=recorder.request_id, _total=_n_prompt, _seen=progress_seen):
+        def on_prefill_chunk(pos, _req=recorder.request_id, _total=_n_prompt, _seen=progress_seen,
+                             _ar=active_req):
             _seen[0] = True
+            _ar["prefill_processed"] = int(pos)
             self.rounds.publish({"type": "prefill", "req": _req, "mode": self.mode,
                                  "processed": int(pos), "total": _total})
+            if self.memory_guard is not None:
+                self.memory_guard.on_round()      # allow CRITICAL pressure shed between chunks
         return SimpleNamespace(
             prompt_ids=prompt_ids, recorder=recorder, on_round=on_round, on_text=on_text,
             ttft=ttft, swap_before=swap_before, cold=cold, cache=cache, ctx=ctx,
@@ -1303,6 +1338,17 @@ class Engine:
         res.cold = run.cold
         self._last_context = len(prompt_ids) + res.num_tokens
         self.last_verdict = self._verdict_for(res)
+        with self._inflight_lock:
+            if (self._active_request is not None
+                    and self._active_request.get("id") == run.recorder.request_id):
+                self._active_request = None
+        if not getattr(self, "_in_warmup", False):
+            print(f"[serve] req {run.recorder.request_id} done · "
+                  f"prompt={res.prompt_tokens} (cached={res.reused_tokens}) · "
+                  f"out={res.num_tokens} · prefill={res.prefill_seconds:.2f}s · "
+                  f"decode={res.decode_seconds:.2f}s ({res.decode_tokens_per_sec:.1f} tok/s) · "
+                  f"finish={res.finish_reason}",
+                  file=sys.stderr, flush=True)
         return res
 
     # --- roofline ---
@@ -1415,9 +1461,11 @@ class Engine:
         # …and the per-request roofline verdict/context: a throwaway "hi" must not be what
         # /machine reports as "the last request".
         saved_verdict = (self.last_verdict, self._last_context)
+        self._in_warmup = True
         try:
             self._generate_impl(prompt_ids, max_tokens, 0.0, 1.0, 0, None, None, None)
         finally:
+            self._in_warmup = False
             (self.prefix, self.rounds, self.stats, self.cap_controller) = saved
             self.last_verdict, self._last_context = saved_verdict
 
@@ -1469,6 +1517,25 @@ class Engine:
             info["roofline_ratio"] = round(res.decode_tokens_per_sec / roof["ceiling_tps"], 3)
         return info
 
+    def _in_flight_snapshot(self) -> dict | None:
+        lock = getattr(self, "_inflight_lock", None)
+        if lock is None:
+            return None
+        with lock:
+            ar = self._active_request
+            if ar is None:
+                return None
+            return {
+                "id": ar["id"],
+                "mode": ar["mode"],
+                "phase": ar["phase"],
+                "prompt_tokens": ar["prompt_tokens"],
+                "cached_tokens": ar["cached_tokens"],
+                "prefill_processed": ar["prefill_processed"],
+                "completion_tokens": ar["completion_tokens"],
+                "elapsed_s": round(time.perf_counter() - ar["started_at"], 1),
+            }
+
     def metrics(self) -> dict:
         s = self.stats
         ct = s["completion_tokens"]
@@ -1483,6 +1550,7 @@ class Engine:
             if s["generation_seconds"] else 0.0,
             "mean_decode_tokens_per_sec": round(ct / s["decode_seconds"], 1)
             if s.get("decode_seconds") else 0.0,
+            "in_flight": self._in_flight_snapshot(),
             "prefix_cache": self.prefix.info() if self.prefix is not None else {"enabled": False},
             "auto_cap": self.cap_controller.info() if self.cap_controller is not None else None,
             # per-round aggregates, incl. position acceptance (d_0, d_1, …) — the drafter
@@ -1507,6 +1575,12 @@ class Engine:
         if self.prefix is not None:
             self.prefix.release()            # reset + drop its factories: nothing that still
             self.prefix = None               # holds the cache can reach the weights (PR #42)
+        with contextlib.suppress(Exception):
+            from . import ane_prefill as _ane
+            from . import generate as _gen
+
+            _gen.ANE_PREFILL = None
+            _ane.release_singleton_models()
         self.target = None
         self.drafter = None
         self.cap_controller = None
@@ -2915,6 +2989,7 @@ def make_handler(engine: Engine, api_key: str | None):
                     # macOS reported pressure and co-prefill was on — issue #31)
                     "cpu_split_suspended": getattr(engine, "cpu_split_suspended", None),
                     "ane_prefill": bool(getattr(engine, "ane_prefill", False)),
+                    "ane_prefill_suspended": bool(getattr(engine, "ane_prefill_suspended", False)),
                     # whether this load ran a warmup pass (throwaway generation to compile
                     # kernels + ramp the clock so the first real request is warm). On by
                     # default; serve --no-warmup / the /admin/load "warmup" override turn it off.
@@ -3770,13 +3845,23 @@ def make_handler(engine: Engine, api_key: str | None):
                 self._sse(payload, name)
 
         def _run(self, req: dict, prompt_ids: list[int], *, chat: bool):
+            window = getattr(engine, "context_window", None)
+            if window and len(prompt_ids) >= window:
+                return self._send_error(
+                    400,
+                    f"prompt is {len(prompt_ids)} tokens, this model's context window is {window}",
+                    "invalid_request_error",
+                )
             # request value > model's generation_config recommendation > library default —
             # explicit client settings always win; the model defaults only fill absences.
             temperature, top_p, top_k = _sampling(req, engine.sampling_defaults)
+            out_cap = engine.max_tokens_cap
+            if window:
+                out_cap = min(out_cap, max(1, window - len(prompt_ids)))
             params = {
                 "max_tokens": _clamp_tokens(
                     req.get("max_tokens") or req.get("max_completion_tokens"),
-                    engine.default_max_tokens, engine.max_tokens_cap),
+                    min(engine.default_max_tokens, out_cap), out_cap),
                 "temperature": temperature, "top_p": top_p, "top_k": top_k,
                 "presence_penalty": float(req.get("presence_penalty") or 0.0),
                 "frequency_penalty": float(req.get("frequency_penalty") or 0.0),
