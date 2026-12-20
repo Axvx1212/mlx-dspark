@@ -1,3 +1,4 @@
+import SQLite3
 import XCTest
 @testable import MLXMonitorCore
 
@@ -689,15 +690,18 @@ final class RemoteHistoryTests: XCTestCase {
         XCTAssertEqual(h.latestCPU?.busy ?? -1, 25, accuracy: 1e-9)
         XCTAssertEqual(h.cpu, [25])
 
-        // After a long gap (HUD closed) the next poll is a new baseline, not one long average.
+        // After a long gap (HUD closed) the next poll is a new baseline, not one long average, and the traces
+        // start again rather than joining old points to new ones.
         s.cpuTimes = times(busy: 1025, idle: 1075)
         h.record(s, at: t0.addingTimeInterval(10 + 3600))
         XCTAssertNil(h.latestCPU)
-        XCTAssertEqual(h.cpu, [25])
+        XCTAssertEqual(h.cpu, [])
+        XCTAssertEqual(h.igpu, [12], "only the point from this poll")
+        XCTAssertEqual(h.jellyfinCPU, [4.5])
         s.cpuTimes = times(busy: 1035, idle: 1165)
         h.record(s, at: t0.addingTimeInterval(10 + 3600 + 10))
         XCTAssertEqual(h.latestCPU?.busy ?? -1, 10, accuracy: 1e-9)
-        XCTAssertEqual(h.cpu, [25, 10])
+        XCTAssertEqual(h.cpu, [10])
     }
 
     func testSlowPollIntervalsStillYieldCPUPercent() {
@@ -1151,5 +1155,444 @@ final class ReviewFollowUpTests: XCTestCase {
             .compactMap { Int(ns.substring(with: $0.range(at: 1))) }
             .reduce(0, +)
         XCTAssertLessThanOrEqual(total, 12)
+    }
+}
+
+// MARK: - 9. Jellyfin outgoing rate, streaming state and swap label
+
+final class JellyfinNetTests: XCTestCase {
+    private let t0 = UAH.now
+
+    private func exact(_ tx: UInt64, pid: String = "1528128") -> NetCounter {
+        NetCounter(txBytes: tx, source: .procNetDev, epoch: pid)
+    }
+
+    private func stats(_ tx: NetCounter?, cpu: Double = 0.2) -> RemoteHostStats {
+        RemoteHostStats(jellyfin: JellyfinStats(memBytes: 1, memPercent: 1, cpuPercent: cpu, tx: tx))
+    }
+
+    // Real homeserver output (2026-12-20): `pid N` then the container's /proc/N/net/dev.
+    static let netDev = """
+    pid 1528128
+    Inter-|   Receive                                                |  Transmit
+     face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+        lo: 5040014   58181    0    0    0     0          0         0  5040014   58181    0    0    0     0       0          0
+      eth0: 64501874  370645    0    0    0     0          0         0 934280508  381592    0    0    0     0       0          0
+    """
+
+    func testProcNetDevSumsEveryInterfaceButLoopback() throws {
+        let lines = Self.netDev.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        let c = try XCTUnwrap(RemoteProbe.procNetDevTx(lines))
+        XCTAssertEqual(c, NetCounter(txBytes: 934_280_508, source: .procNetDev, epoch: "1528128"))
+        XCTAssertTrue(c.isExact)
+
+        let two = lines + ["eth1:100 1 0 0 0 0 0 0 2000 3 0 0 0 0 0 0"]  // no space after the colon
+        XCTAssertEqual(RemoteProbe.procNetDevTx(two)?.txBytes, 934_282_508)
+        XCTAssertNil(RemoteProbe.procNetDevTx(Array(lines.dropFirst())), "no pid line: not trusted")
+        XCTAssertNil(RemoteProbe.procNetDevTx(["pid 12", "lo: 1 2 3 4 5 6 7 8 9 10"]), "loopback only")
+        XCTAssertNil(RemoteProbe.procNetDevTx(["pid x1", "eth0: 1 2 3 4 5 6 7 8 9 10"]), "non-numeric pid")
+        XCTAssertNil(RemoteProbe.procNetDevTx(["pid 12", "eth0: 1 2 3"]), "truncated line")
+        XCTAssertNil(RemoteProbe.procNetDevTx([]))
+    }
+
+    func testNetIOTxIsTheSentHalf() {
+        XCTAssertEqual(RemoteProbe.netIOTx("64.5MB / 934MB"), 934_000_000)
+        XCTAssertEqual(RemoteProbe.netIOTx("1.2kB / 12.3GB"), 12_300_000_000)
+        XCTAssertEqual(RemoteProbe.netIOTx("0B / 0B"), 0)
+        XCTAssertNil(RemoteProbe.netIOTx("--"))
+        XCTAssertNil(RemoteProbe.netIOTx("64.5MB"))
+    }
+
+    func testProbePrefersTheExactCounterOverNetIO() throws {
+        let withNet = UAH.homeserverProbe.replacingOccurrences(
+            of: "@@gpu\n",
+            with: "@@jellyfin_net\n\(Self.netDev)\n@@gpu\n"
+        )
+        XCTAssertNotEqual(withNet, UAH.homeserverProbe, "fixture substitution applied")
+        let exactTx = try XCTUnwrap(RemoteProbe.parse(withNet).jellyfin?.tx)
+        XCTAssertEqual(exactTx, NetCounter(txBytes: 934_280_508, source: .procNetDev, epoch: "1528128"))
+
+        // Without the section (older probe, docker inspect failed): docker's rounded NetIO "56.9MB / 427MB".
+        let fallback = try XCTUnwrap(RemoteProbe.parse(UAH.homeserverProbe).jellyfin?.tx)
+        XCTAssertEqual(fallback, NetCounter(txBytes: 427_000_000, source: .dockerNetIO))
+        XCTAssertFalse(fallback.isExact)
+
+        XCTAssertTrue(RemoteProbe.script.contains("/proc/$jf_pid/net/dev"))
+        XCTAssertTrue(RemoteProbe.script.contains("docker inspect -f '{{.State.Pid}}{{println}}"))
+        XCTAssertFalse(RemoteProbe.script.contains("docker port jellyfin"), "ports come from the same inspect call")
+    }
+
+    func testRateBetweenTwoSamples() throws {
+        // 5 MB in 5 s = 8 Mbps.
+        let bps = try XCTUnwrap(NetRate.bitsPerSecond(from: exact(1_000_000), at: t0, to: exact(6_000_000), at: t0.addingTimeInterval(5)))
+        XCTAssertEqual(bps, 8_000_000, accuracy: 1e-6)
+        XCTAssertEqual(NetRate.bitsPerSecond(from: exact(5), at: t0, to: exact(5), at: t0.addingTimeInterval(2)), 0)
+        XCTAssertNil(NetRate.bitsPerSecond(from: exact(9_000), at: t0, to: exact(100), at: t0.addingTimeInterval(5)),
+                     "counter went backwards: container restarted")
+        XCTAssertNil(NetRate.bitsPerSecond(from: exact(100), at: t0, to: exact(900, pid: "77"), at: t0.addingTimeInterval(5)),
+                     "new PID = new namespace counter, even when it happens to be larger")
+        XCTAssertNil(NetRate.bitsPerSecond(from: exact(100), at: t0, to: NetCounter(txBytes: 900, source: .dockerNetIO), at: t0.addingTimeInterval(5)),
+                     "exact and rounded counters never mix")
+        XCTAssertNil(NetRate.bitsPerSecond(from: exact(100), at: t0, to: exact(900), at: t0), "no time passed")
+        XCTAssertNil(NetRate.bitsPerSecond(from: exact(100), at: t0.addingTimeInterval(5), to: exact(900), at: t0), "clock went backwards")
+    }
+
+    func testHistoryFirstSampleResetAndGap() {
+        var h = RemoteHostHistory()
+        h.record(stats(exact(10_000_000)), at: t0)
+        XCTAssertNil(h.latestJellyfinTxBps, "first sample is only a baseline")
+        XCTAssertEqual(h.jellyfinNetMbps, [])
+
+        h.record(stats(exact(15_000_000)), at: t0.addingTimeInterval(5))
+        XCTAssertEqual(h.latestJellyfinTxBps ?? -1, 8_000_000, accuracy: 1e-6)
+        XCTAssertTrue(h.latestJellyfinTxExact)
+        XCTAssertEqual(h.jellyfinNetMbps.count, 1)
+        XCTAssertEqual(h.jellyfinNetMbps.last ?? -1, 8, accuracy: 1e-9)
+
+        // Container restarted: the counter starts again from a small number. New baseline, no point.
+        h.record(stats(exact(2_000)), at: t0.addingTimeInterval(10))
+        XCTAssertNil(h.latestJellyfinTxBps)
+        XCTAssertEqual(h.jellyfinNetMbps.count, 1)
+        h.record(stats(exact(2_000 + 312_500)), at: t0.addingTimeInterval(15))
+        XCTAssertEqual(h.latestJellyfinTxBps ?? -1, 500_000, accuracy: 1e-6, "rate resumes from the new baseline")
+        XCTAssertEqual(h.jellyfinNetMbps.count, 2)
+
+        // Container not reported (stopped, docker stats timed out): no rate and a zero point (nothing sent), so
+        // the trace does not join the points around it; the baseline is kept for the next poll.
+        h.record(RemoteHostStats(), at: t0.addingTimeInterval(20))
+        XCTAssertNil(h.latestJellyfinTxBps)
+        XCTAssertEqual(h.jellyfinNetMbps.last, 0)
+        XCTAssertEqual(h.jellyfinCPU.last, 0)
+        h.record(stats(exact(2_000 + 312_500 + 1_250_000)), at: t0.addingTimeInterval(25))
+        XCTAssertEqual(h.latestJellyfinTxBps ?? -1, 1_000_000, accuracy: 1e-6, "rate over the 10 s since the last sample")
+        XCTAssertEqual(h.jellyfinNetMbps.count, 4)
+
+        // A long gap (HUD closed) starts a new baseline instead of one long average, and a new trace.
+        h.record(stats(exact(900_000_000)), at: t0.addingTimeInterval(25 + 3600))
+        XCTAssertNil(h.latestJellyfinTxBps)
+        XCTAssertEqual(h.jellyfinNetMbps, [])
+    }
+
+    func testRoundedNetIOFallbackIsMarkedInexact() {
+        var h = RemoteHostHistory()
+        h.record(stats(NetCounter(txBytes: 934_000_000, source: .dockerNetIO)), at: t0)
+        h.record(stats(NetCounter(txBytes: 939_000_000, source: .dockerNetIO)), at: t0.addingTimeInterval(5))
+        XCTAssertEqual(h.latestJellyfinTxBps ?? -1, 8_000_000, accuracy: 1e-6)
+        XCTAssertFalse(h.latestJellyfinTxExact)
+        // Switching to the exact counter is a new baseline, not a 934 MB → 939.28 MB jump.
+        h.record(stats(exact(939_280_508)), at: t0.addingTimeInterval(10))
+        XCTAssertNil(h.latestJellyfinTxBps)
+    }
+
+    func testNetTraceIsBounded() {
+        var h = RemoteHostHistory()
+        for i in 0..<200 {
+            h.record(stats(exact(UInt64(i) * 1_000_000)), at: t0.addingTimeInterval(Double(i) * 2))
+        }
+        XCTAssertEqual(h.jellyfinNetMbps.count, RemoteHostHistory.capacity)
+    }
+
+    func testStreamingThreshold() {
+        let jf = JellyfinStats(memBytes: 1, memPercent: 1, cpuPercent: 0.2)
+        XCTAssertEqual(JellyfinActivity.streamingThresholdBitsPerSecond, 500_000)
+        XCTAssertEqual(JellyfinActivity.status(jellyfin: jf, gpuBusyPercent: 0, txBitsPerSecond: 8_200_000), "streaming")
+        XCTAssertEqual(JellyfinActivity.status(jellyfin: jf, gpuBusyPercent: 0, txBitsPerSecond: 500_001), "streaming")
+        XCTAssertEqual(JellyfinActivity.status(jellyfin: jf, gpuBusyPercent: 0, txBitsPerSecond: 500_000), "idle",
+                       "the threshold itself is not streaming")
+        XCTAssertEqual(JellyfinActivity.status(jellyfin: jf, gpuBusyPercent: 0, txBitsPerSecond: 12_000), "idle")
+        XCTAssertEqual(JellyfinActivity.status(jellyfin: jf, gpuBusyPercent: 0, txBitsPerSecond: nil), "idle",
+                       "no rate yet (first poll)")
+        XCTAssertEqual(JellyfinActivity.status(jellyfin: jf, gpuBusyPercent: 40, txBitsPerSecond: 1_000), "active",
+                       "busy iGPU without traffic (e.g. a library scan) stays active")
+        XCTAssertEqual(JellyfinActivity.status(jellyfin: jf, gpuBusyPercent: 40, txBitsPerSecond: 9_000_000), "streaming")
+        XCTAssertNil(JellyfinActivity.status(jellyfin: nil, gpuBusyPercent: 40, txBitsPerSecond: 9_000_000),
+                     "container not running")
+
+        let s = RemoteHostStats(jellyfin: jf, gpu: IGPUStats(busyPercent: 0))
+        XCTAssertEqual(s.jellyfinActivity(txBitsPerSecond: 600_000), "streaming")
+        XCTAssertEqual(s.jellyfinActivity, "idle")
+    }
+
+    func testRateLabels() {
+        XCTAssertEqual(NetRate.label(bitsPerSecond: 8_200_000), "↑ 8.2 Mbps")
+        XCTAssertEqual(NetRate.label(bitsPerSecond: 640_000), "↑ 640 kbps")
+        XCTAssertEqual(NetRate.label(bitsPerSecond: 0), "↑ 0 kbps")
+        XCTAssertEqual(NetRate.label(bitsPerSecond: 999_600), "↑ 1.0 Mbps", "never \"1000 kbps\"")
+        XCTAssertEqual(NetRate.label(bitsPerSecond: 9_960_000), "↑ 10 Mbps", "never \"10.0 Mbps\"")
+        XCTAssertEqual(NetRate.label(bitsPerSecond: 42_400_000), "↑ 42 Mbps")
+        XCTAssertEqual(NetRate.label(bitsPerSecond: 999_700_000), "↑ 1.0 Gbps")
+        XCTAssertEqual(NetRate.label(bitsPerSecond: -5), "↑ 0 kbps")
+        XCTAssertEqual(NetRate.label(bitsPerSecond: .nan), "↑ 0 kbps")
+        XCTAssertEqual(NetRate.spoken(bitsPerSecond: 8_200_000), "8.2 megabits per second")
+    }
+
+    func testSwapShownOnceAsUsedOverTotal() {
+        let s = RemoteProbe.parse(UAH.homeserverProbe)
+        XCTAssertEqual(s.swapLabel, "Swp 575M / 4.0G")
+        XCTAssertNil(RemoteHostStats(swapTotalMB: 4095, swapUsedMB: 64).swapLabel, "64 MB or less: hidden, as on This Mac")
+        XCTAssertEqual(RemoteHostStats(swapTotalMB: 4095, swapUsedMB: 65).swapLabel, "Swp 65M / 4.0G")
+        XCTAssertEqual(RemoteHostStats(swapTotalMB: 8192, swapUsedMB: 2048).swapLabel, "Swp 2.0G / 8.0G")
+        XCTAssertEqual(RemoteHostStats(swapUsedMB: 300).swapLabel, "Swp 300M", "no total known")
+        XCTAssertNil(RemoteHostStats().swapLabel)
+    }
+}
+
+// MARK: - 10. Review follow-ups (Dec 20): CPU counters, traces, sessions carry-over, schedule, SQLite reader
+
+final class ReviewFollowUpDec20Tests: XCTestCase {
+    private let t0 = UAH.now
+
+    func testOneFieldGoingDownIsNotAReboot() throws {
+        // iowait dropped by 5 (tickless accounting) while the total rose: still a valid sample.
+        let a = CPUTimes(user: 100, nice: 0, system: 50, idle: 800, iowait: 50)
+        let b = CPUTimes(user: 140, nice: 0, system: 60, idle: 895, iowait: 45)
+        // Δtotal 140: user 40, system 10, idle + iowait 90 → busy 50.
+        let u = try XCTUnwrap(CPUUsage.between(a, b))
+        XCTAssertEqual(u.busy, 50.0 / 140 * 100, accuracy: 1e-9)
+        XCTAssertEqual(u.system, 10.0 / 140 * 100, accuracy: 1e-9)
+        XCTAssertEqual(u.user, 40.0 / 140 * 100, accuracy: 1e-9)
+        XCTAssertEqual(u.iowait, 0, "a falling field counts as zero, never negative")
+        XCTAssertNil(CPUUsage.between(b, a), "total went down: reboot")
+
+        var h = RemoteHostHistory()
+        h.record(RemoteHostStats(cpuTimes: a), at: t0)
+        h.record(RemoteHostStats(cpuTimes: b), at: t0.addingTimeInterval(5))
+        XCTAssertNotNil(h.latestCPU, "no lagging headline or gap in the trace")
+        XCTAssertEqual(h.cpu.count, 1)
+    }
+
+    func testResetTracesKeepsTheBaselines() {
+        var h = RemoteHostHistory()
+        let jf = { (tx: UInt64) in JellyfinStats(memBytes: 1, memPercent: 1, cpuPercent: 1, tx: NetCounter(txBytes: tx, source: .procNetDev, epoch: "1")) }
+        h.record(RemoteHostStats(cpuTimes: CPUTimes(user: 0, nice: 0, system: 0, idle: 0), jellyfin: jf(0), gpu: IGPUStats(busyPercent: 3)), at: t0)
+        h.record(RemoteHostStats(cpuTimes: CPUTimes(user: 10, nice: 0, system: 0, idle: 90), jellyfin: jf(625_000), gpu: IGPUStats(busyPercent: 4)), at: t0.addingTimeInterval(5))
+        XCTAssertEqual(h.igpu, [3, 4])
+        h.resetTraces()
+        XCTAssertEqual(h.cpu, [])
+        XCTAssertEqual(h.igpu, [])
+        XCTAssertEqual(h.jellyfinCPU, [])
+        XCTAssertEqual(h.jellyfinNetMbps, [])
+        h.record(RemoteHostStats(cpuTimes: CPUTimes(user: 30, nice: 0, system: 0, idle: 170), jellyfin: jf(1_250_000), gpu: IGPUStats(busyPercent: 5)), at: t0.addingTimeInterval(7))
+        XCTAssertEqual(h.latestCPU?.busy ?? -1, 20, accuracy: 1e-9, "CPU % right after a reset")
+        XCTAssertEqual(h.latestJellyfinTxBps ?? -1, 2_500_000, accuracy: 1e-6, "rate right after a reset")
+        XCTAssertEqual(h.cpu.count, 1)
+        XCTAssertEqual(h.jellyfinNetMbps.count, 1)
+    }
+
+    func testStoppedContainerAndMissingSwap() {
+        // docker stats on a stopped container prints "--" values: no Jellyfin, not a zero-use running one.
+        let stopped = UAH.homeserverProbe.replacingOccurrences(
+            of: #"{"BlockIO":"10.7GB / 481MB","CPUPerc":"0.09%","Container":"jellyfin","ID":"5ce208fda533","MemPerc":"4.17%","MemUsage":"409.3MiB / 9.587GiB","Name":"jellyfin","NetIO":"56.9MB / 427MB","PIDs":"23"}"#,
+            with: #"{"BlockIO":"--","CPUPerc":"--","Container":"jellyfin","ID":"5ce208fda533","MemPerc":"--","MemUsage":"-- / --","Name":"jellyfin","NetIO":"--","PIDs":"0"}"#
+        )
+        XCTAssertNotEqual(stopped, UAH.homeserverProbe, "fixture substitution applied")
+        let s = RemoteProbe.parse(stopped)
+        XCTAssertNil(s.jellyfin)
+        XCTAssertNil(s.jellyfinActivity)
+
+        // Zero counters (no traffic yet) still parse.
+        let zero = UAH.homeserverProbe.replacingOccurrences(of: #""NetIO":"56.9MB / 427MB""#, with: #""NetIO":"0B / 0B""#)
+        XCTAssertEqual(RemoteProbe.parse(zero).jellyfin?.tx, NetCounter(txBytes: 0, source: .dockerNetIO))
+
+        // `free` without a Swap line (swap off).
+        let noSwap = UAH.homeserverProbe.replacingOccurrences(of: "Swap:           4095         575        3520\n", with: "")
+        XCTAssertNotEqual(noSwap, UAH.homeserverProbe, "fixture substitution applied")
+        let ns = RemoteProbe.parse(noSwap)
+        XCTAssertNil(ns.swapTotalMB)
+        XCTAssertNil(ns.swapUsedMB)
+        XCTAssertNil(ns.swapLabel)
+        XCTAssertEqual(ns.memTotalMB, 9817)
+    }
+
+    // MARK: Sessions carry-over (no fold / unfold when one remote sessions query fails)
+
+    private func row(_ thread: String) -> T3SessionRow {
+        T3SessionRow(run_id: "r-\(thread)", thread_id: thread, status: "running",
+                     requested_at: "2026-12-20T10:00:00Z", title: "T \(thread)")
+    }
+
+    func testFailedRemoteSessionsQueryKeepsTheLastListAsStale() {
+        let good = RemoteHostStats(services: ["opencode"], t3Port: 3783, sessionRows: [row("a"), row("b")])
+        let failedPoll = RemoteHostStats(services: ["opencode"], t3Port: 3783, sessionRows: nil)
+
+        let kept = failedPoll.keepingSessions(of: good)
+        XCTAssertEqual(kept.sessionRows, good.sessionRows)
+        XCTAssertTrue(kept.sessionRowsStale)
+
+        let lastGood = t0.addingTimeInterval(-4)
+        let strip = SessionsStripState.remote(stats: kept, sessionsUpdatedAt: lastGood, pollFailed: false)
+        XCTAssertEqual(strip.sessions?.count, 2, "the list stays up")
+        XCTAssertTrue(strip.canExpand)
+        XCTAssertTrue(strip.failed)
+        XCTAssertTrue(strip.isStale)
+        XCTAssertFalse(strip.showsWorkingDot, "grey dot while stale")
+        XCTAssertEqual(strip.updatedAt, lastGood, "'last seen' is the last fresh list, not this poll")
+        XCTAssertTrue(strip.detail(now: t0, expanded: false).contains("last seen"))
+
+        // The next good poll replaces it and clears the stale mark.
+        let next = RemoteHostStats(sessionRows: [row("a")]).keepingSessions(of: kept)
+        XCTAssertFalse(next.sessionRowsStale)
+        XCTAssertEqual(next.sessionRows?.count, 1)
+        let fresh = SessionsStripState.remote(stats: next, sessionsUpdatedAt: t0, pollFailed: false)
+        XCTAssertFalse(fresh.failed)
+        XCTAssertTrue(fresh.showsWorkingDot)
+
+        // Nothing to keep: still "unavailable", as before.
+        let none = failedPoll.keepingSessions(of: nil)
+        XCTAssertNil(none.sessionRows)
+        XCTAssertFalse(none.sessionRowsStale)
+        let unavailable = SessionsStripState.remote(stats: none, sessionsUpdatedAt: nil, pollFailed: false)
+        XCTAssertNil(unavailable.sessions)
+        XCTAssertTrue(unavailable.failed)
+        XCTAssertEqual(unavailable.detail(now: t0, expanded: false), "unavailable")
+    }
+
+    // MARK: Remote poll schedule
+
+    func testPollCadenceRunsFromEachPollsStart() {
+        func due(_ sinceAttempt: TimeInterval, interval: TimeInterval = 2, inFlight: Bool = false) -> Bool {
+            RemotePollSchedule.isDue(inFlight: inFlight, lastAttemptAt: t0, lastFinishedAt: t0.addingTimeInterval(1.5),
+                                     failed: false, interval: interval, now: t0.addingTimeInterval(sinceAttempt))
+        }
+        XCTAssertTrue(RemotePollSchedule.isDue(inFlight: false, lastAttemptAt: nil, lastFinishedAt: nil,
+                                               failed: false, interval: 5, now: t0), "never tried")
+        XCTAssertFalse(due(1.9))
+        XCTAssertTrue(due(1.96), "within the 0.25 s tick's slack")
+        XCTAssertTrue(due(2.0))
+        XCTAssertFalse(due(30, inFlight: true), "one probe at a time: a slow one delays the next, never overlaps")
+        XCTAssertFalse(due(119, interval: 120))
+        XCTAssertTrue(due(120, interval: 120))
+    }
+
+    func testFailureBackoffCountsFromWhenTheProbeFinished() {
+        // A probe that hit the 15 s timeout: started at t0, finished at t0 + 15.
+        let started = t0, finished = t0.addingTimeInterval(15)
+        func due(at: TimeInterval, interval: TimeInterval = 2) -> Bool {
+            RemotePollSchedule.isDue(inFlight: false, lastAttemptAt: started, lastFinishedAt: finished,
+                                     failed: true, interval: interval, now: t0.addingTimeInterval(at))
+        }
+        XCTAssertFalse(due(at: 15.1), "not retried the moment it times out")
+        XCTAssertFalse(due(at: 24))
+        XCTAssertTrue(due(at: 25), "10 s after it finished")
+        XCTAssertFalse(due(at: 15 + 59, interval: 60), "a longer interval also applies after a failure")
+        XCTAssertTrue(due(at: 15 + 60, interval: 60))
+        XCTAssertTrue(RemotePollSchedule.isDue(inFlight: false, lastAttemptAt: started, lastFinishedAt: nil,
+                                               failed: true, interval: 2, now: t0.addingTimeInterval(10)),
+                      "no finish time recorded: falls back to the start")
+    }
+
+    // MARK: T3 state DB reader (real T3 schema, temp files only)
+
+    private var tempDirs: [URL] = []
+
+    override func tearDown() {
+        for d in tempDirs { try? FileManager.default.removeItem(at: d) }
+        tempDirs = []
+        super.tearDown()
+    }
+
+    private func makeDB(subagents: Bool = true, wal: Bool = false) throws -> String {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mlxmon-t3-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        tempDirs.append(dir)
+        let path = dir.appendingPathComponent("statev2.sqlite").path
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        var sql = """
+        CREATE TABLE orchestration_v2_projection_runs (
+          run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, ordinal INTEGER NOT NULL, provider TEXT NOT NULL,
+          provider_thread_id TEXT, status TEXT NOT NULL, requested_at TEXT NOT NULL, completed_at TEXT,
+          payload_json TEXT NOT NULL, provider_instance_id TEXT);
+        CREATE TABLE orchestration_v2_projection_threads (
+          thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL, default_provider TEXT NOT NULL,
+          runtime_mode TEXT NOT NULL, interaction_mode TEXT NOT NULL, active_provider_thread_id TEXT,
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived_at TEXT, deleted_at TEXT,
+          payload_json TEXT NOT NULL, provider_instance_id TEXT, fork_run_ids_json TEXT);
+        INSERT INTO orchestration_v2_projection_threads VALUES
+          ('t-run', 'p', 'Running thread', 'claudeAgent', 'full-access', 'default', NULL, 'x', 'x', NULL, NULL,
+           '{"branch":"feat/x"}', NULL, NULL),
+          ('t-sub', 'p', 'Waiting on agents', 'claudeAgent', 'full-access', 'default', NULL, 'x', 'x', NULL, NULL,
+           '{}', NULL, NULL),
+          ('t-del', 'p', 'Deleted', 'claudeAgent', 'full-access', 'default', NULL, 'x', 'x', NULL, '2026-12-20',
+           '{}', NULL, NULL);
+        INSERT INTO orchestration_v2_projection_runs VALUES
+          ('r1', 't-run', 1, 'claudeAgent', NULL, 'running', '2026-12-20T09:00:00Z', NULL,
+           '{"modelSelection":{"model":"claude-opus-5-5","options":[{"id":"effort","value":"high"}]},"startedAt":"2026-12-20T09:00:01Z"}', 'claudeAgent'),
+          ('r2', 't-sub', 1, 'claudeAgent', NULL, 'completed', '2026-12-20T08:00:00Z', '2026-12-20T08:30:00Z',
+           '{"modelSelection":{"model":"claude-opus-5-5"}}', 'claudeAgent'),
+          ('r3', 't-del', 1, 'claudeAgent', NULL, 'running', '2026-12-20T09:30:00Z', NULL, '{}', NULL);
+        """
+        if subagents {
+            sql += """
+            CREATE TABLE orchestration_v2_projection_subagents (
+              subagent_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_id TEXT, parent_node_id TEXT NOT NULL,
+              provider TEXT NOT NULL, provider_thread_id TEXT, child_thread_id TEXT, origin TEXT NOT NULL,
+              status TEXT NOT NULL, started_at TEXT, completed_at TEXT, updated_at TEXT NOT NULL,
+              payload_json TEXT NOT NULL, driver TEXT, provider_instance_id TEXT, completion_delivery_state TEXT);
+            INSERT INTO orchestration_v2_projection_subagents VALUES
+              ('s1', 't-sub', 'r2', 'n', 'claudeAgent', NULL, NULL, 'o', 'running', '2026-12-20T08:10:00Z', NULL, 'x', '{}', NULL, NULL, NULL),
+              ('s2', 't-sub', 'r2', 'n', 'claudeAgent', NULL, NULL, 'o', 'waiting', '2026-12-20T08:05:00Z', NULL, 'x', '{}', NULL, NULL, NULL),
+              ('s3', 't-sub', 'r2', 'n', 'claudeAgent', NULL, NULL, 'o', 'completed', '2026-12-20T08:01:00Z', '2026-12-20T08:20:00Z', 'x', '{}', NULL, NULL, NULL);
+            """
+        }
+        if wal { sql = "PRAGMA journal_mode=WAL;" + sql }
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK, String(cString: sqlite3_errmsg(db)))
+        return path
+    }
+
+    func testReaderReturnsRunsAndSubagentThreadsFromTheRealSchema() throws {
+        let path = try makeDB(wal: true)
+        let rows = try XCTUnwrap(T3SessionsReader.read(path: path))
+        XCTAssertEqual(rows.map(\.thread_id), ["t-run", "t-sub"], "deleted thread left out")
+        let sessions = T3SessionMapper.map(rows)
+        let running = try XCTUnwrap(sessions.first { $0.id == "t-run" })
+        XCTAssertEqual(running.model, "Opus 5.5")
+        XCTAssertEqual(running.effort, "high")
+        XCTAssertEqual(running.branch, "feat/x")
+        let waiting = try XCTUnwrap(sessions.first { $0.id == "t-sub" })
+        XCTAssertTrue(waiting.isWaitingOnSubagents)
+        XCTAssertEqual(waiting.activeSubagents, 2, "running + waiting; the completed one is not counted")
+    }
+
+    func testReaderWithoutASubagentsTableReturnsRunsOnly() throws {
+        let path = try makeDB(subagents: false)
+        let rows = try XCTUnwrap(T3SessionsReader.read(path: path), "older T3: no subagents table is not a failure")
+        XCTAssertEqual(rows.map(\.thread_id), ["t-run"])
+    }
+
+    func testReaderFailsWholeReadWhenTheDBIsLocked() throws {
+        let path = try makeDB()
+        var writer: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(path, &writer), SQLITE_OK)
+        defer { sqlite3_close(writer) }
+        // Rollback-journal DB under an exclusive lock: readers get SQLITE_BUSY after the busy timeout.
+        XCTAssertEqual(sqlite3_exec(writer, "BEGIN EXCLUSIVE", nil, nil, nil), SQLITE_OK)
+        XCTAssertNil(T3SessionsReader.read(path: path, busyTimeoutMs: 50),
+                     "busy: nil (keep the last list), never a partial list without the subagent threads")
+        XCTAssertEqual(sqlite3_exec(writer, "COMMIT", nil, nil, nil), SQLITE_OK)
+        XCTAssertNotNil(T3SessionsReader.read(path: path))
+    }
+
+    func testReaderNeverCreatesOrWritesTheDB() throws {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("mlxmon-none-\(UUID().uuidString).sqlite").path
+        XCTAssertNil(T3SessionsReader.read(path: missing))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missing), "mode=ro never creates the file")
+
+        let path = try makeDB()
+        let before = try FileManager.default.attributesOfItem(atPath: path)
+        _ = T3SessionsReader.read(path: path)
+        let after = try FileManager.default.attributesOfItem(atPath: path)
+        XCTAssertEqual(before[.modificationDate] as? Date, after[.modificationDate] as? Date)
+        XCTAssertEqual(before[.size] as? Int, after[.size] as? Int)
+    }
+
+    func testRemoteSessionsScriptReadsOneSnapshotAndOnlyIgnoresAMissingTable() {
+        let py = RemoteProbe.sessionsPython
+        XCTAssertTrue(py.contains("con.execute('BEGIN')"))
+        XCTAssertTrue(py.contains("isolation_level=None"), "explicit BEGIN needs autocommit mode")
+        XCTAssertTrue(py.contains("'no such table' not in str(e)"))
+        XCTAssertTrue(py.contains("raise"), "busy / locked errors fail the whole read")
+        XCTAssertFalse(py.contains("except Exception:\n            pass"))
     }
 }

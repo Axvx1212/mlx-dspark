@@ -127,6 +127,11 @@ public enum HostSpec {
         return String(format: "%.1f GB", gb)
     }
 
+    /// MiB → "575M" / "4.0G" / "0.0G", like This Mac's breakdown lines.
+    public static func mbShort(_ mb: Int) -> String {
+        mb >= 1000 || mb == 0 ? String(format: "%.1fG", Double(mb) / 1024) : "\(mb)M"
+    }
+
     /// "24 MB", "408 MB", "2 GB", "1.5 GB".
     public static func bytesLabel(_ bytes: UInt64) -> String {
         let mb = Double(bytes) / 1_048_576
@@ -141,11 +146,90 @@ public struct JellyfinStats: Equatable, Sendable {
     public var memBytes: UInt64
     public var memPercent: Double
     public var cpuPercent: Double
+    /// Bytes the container has sent since it started (its outgoing rate comes from two polls).
+    public var tx: NetCounter?
 
-    public init(memBytes: UInt64, memPercent: Double, cpuPercent: Double) {
+    public init(memBytes: UInt64, memPercent: Double, cpuPercent: Double, tx: NetCounter? = nil) {
         self.memBytes = memBytes
         self.memPercent = memPercent
         self.cpuPercent = cpuPercent
+        self.tx = tx
+    }
+}
+
+/// A container's cumulative transmitted bytes at one poll.
+public struct NetCounter: Equatable, Sendable {
+    public enum Source: Equatable, Sendable {
+        /// Exact: the container's own network namespace, `/proc/<pid>/net/dev` (all interfaces but `lo`).
+        case procNetDev
+        /// `docker stats` NetIO, which docker rounds to 3 significant digits ("934MB", "12.3GB"): past 10 GB
+        /// one step is 100 MB, so rates from it are coarse. Used only when the exact counter is missing.
+        case dockerNetIO
+    }
+
+    public var txBytes: UInt64
+    public var source: Source
+    /// What the counter belongs to (the container's PID for `procNetDev`): a change means a new counter.
+    public var epoch: String?
+
+    public init(txBytes: UInt64, source: Source, epoch: String? = nil) {
+        self.txBytes = txBytes
+        self.source = source
+        self.epoch = epoch
+    }
+
+    public var isExact: Bool { source == .procNetDev }
+}
+
+/// Outgoing rate between two counter samples, in bits per second.
+public enum NetRate {
+    /// Nil for a different counter (source or epoch changed), a counter that went backwards (container
+    /// restarted), or no time passed. The caller handles the first sample and long gaps.
+    public static func bitsPerSecond(from a: NetCounter, at t0: Date, to b: NetCounter, at t1: Date) -> Double? {
+        let dt = t1.timeIntervalSince(t0)
+        guard dt > 0, a.source == b.source, a.epoch == b.epoch, b.txBytes >= a.txBytes else { return nil }
+        return Double(b.txBytes - a.txBytes) * 8 / dt
+    }
+
+    /// "↑ 640 kbps", "↑ 8.2 Mbps", "↑ 42 Mbps", "↑ 1.2 Gbps".
+    public static func label(bitsPerSecond bps: Double) -> String {
+        "↑ " + amount(bitsPerSecond: bps)
+    }
+
+    /// "640 kbps", "8.2 Mbps", "42 Mbps", "1.2 Gbps" (rounded so a value never shows as "1000 kbps").
+    public static func amount(bitsPerSecond bps: Double) -> String {
+        let v = max(0, bps.isFinite ? bps : 0)
+        let kbps = (v / 1_000).rounded()
+        if kbps < 1_000 { return "\(Int(kbps)) kbps" }
+        let mbps = v / 1_000_000
+        if (mbps * 10).rounded() < 100 { return String(format: "%.1f Mbps", mbps) }
+        if mbps.rounded() < 1_000 { return "\(Int(mbps.rounded())) Mbps" }
+        return String(format: "%.1f Gbps", v / 1_000_000_000)
+    }
+
+    /// VoiceOver: "sending 8.2 megabits per second".
+    public static func spoken(bitsPerSecond bps: Double) -> String {
+        amount(bitsPerSecond: bps)
+            .replacingOccurrences(of: "kbps", with: "kilobits per second")
+            .replacingOccurrences(of: "Mbps", with: "megabits per second")
+            .replacingOccurrences(of: "Gbps", with: "gigabits per second")
+    }
+}
+
+/// Jellyfin's state word on its tile.
+public enum JellyfinActivity {
+    /// Above this outgoing rate the server is sending media (a 480p stream is ~1 Mbps; idle traffic is a few kbps).
+    public static let streamingThresholdBitsPerSecond: Double = 500_000
+    /// Jellyfin CPU % or iGPU busy % at or above this is "active" (transcoding, scanning).
+    public static let activePercent: Double = 5
+
+    /// "streaming" when this poll's outgoing rate is above the threshold, else "active" / "idle" from CPU and
+    /// iGPU; nil when the container is not running.
+    public static func status(jellyfin: JellyfinStats?, gpuBusyPercent: Int?, txBitsPerSecond: Double?) -> String? {
+        guard let jf = jellyfin else { return nil }
+        if let tx = txBitsPerSecond, tx > streamingThresholdBitsPerSecond { return "streaming" }
+        let busy = Double(gpuBusyPercent ?? 0)
+        return (jf.cpuPercent >= activePercent || busy >= activePercent) ? "active" : "idle"
     }
 }
 
@@ -185,6 +269,8 @@ public struct RemoteHostStats: Equatable, Sendable {
     public var t3Port: Int?
     /// Nil when the sessions query failed (missing DB, busy, …), as opposed to "zero running".
     public var sessionRows: [T3SessionRow]?
+    /// `sessionRows` is the previous poll's list because this poll's query failed (see `keepingSessions(of:)`).
+    public var sessionRowsStale: Bool
 
     public init(
         cpuModel: String? = nil,
@@ -205,7 +291,8 @@ public struct RemoteHostStats: Equatable, Sendable {
         gpu: IGPUStats? = nil,
         services: [String] = [],
         t3Port: Int? = nil,
-        sessionRows: [T3SessionRow]? = nil
+        sessionRows: [T3SessionRow]? = nil,
+        sessionRowsStale: Bool = false
     ) {
         self.cpuModel = cpuModel
         self.cores = cores
@@ -226,6 +313,17 @@ public struct RemoteHostStats: Equatable, Sendable {
         self.services = services
         self.t3Port = t3Port
         self.sessionRows = sessionRows
+        self.sessionRowsStale = sessionRowsStale
+    }
+
+    /// A poll whose sessions query failed keeps the previous poll's list, marked stale, so the strip does not
+    /// fold up and unfold again on every other poll (the local reader keeps its last good list the same way).
+    public func keepingSessions(of previous: RemoteHostStats?) -> RemoteHostStats {
+        guard sessionRows == nil, let rows = previous?.sessionRows else { return self }
+        var s = self
+        s.sessionRows = rows
+        s.sessionRowsStale = true
+        return s
     }
 
     /// "Ryzen 3 3200U" from "AMD Ryzen 3 3200U with Radeon Vega Mobile Gfx".
@@ -279,11 +377,20 @@ public struct RemoteHostStats: Equatable, Sendable {
         return min(1, max(0, Double(u) / Double(t)))
     }
 
-    /// "idle" / "active" from Jellyfin CPU and iGPU busy %, nil when the container is not running.
-    public var jellyfinActivity: String? {
-        guard let jf = jellyfin else { return nil }
-        let busy = gpu?.busyPercent ?? 0
-        return (jf.cpuPercent >= 5 || busy >= 5) ? "active" : "idle"
+    /// "idle" / "active" from Jellyfin CPU and iGPU busy %, nil when the container is not running
+    /// (without a network rate; see `jellyfinActivity(txBitsPerSecond:)`).
+    public var jellyfinActivity: String? { jellyfinActivity(txBitsPerSecond: nil) }
+
+    /// "streaming" / "active" / "idle", nil when the container is not running.
+    public func jellyfinActivity(txBitsPerSecond: Double?) -> String? {
+        JellyfinActivity.status(jellyfin: jellyfin, gpuBusyPercent: gpu?.busyPercent, txBitsPerSecond: txBitsPerSecond)
+    }
+
+    /// "Swp 575M / 4.0G" once swap use passes 64 MB (This Mac's rule), else nil.
+    public var swapLabel: String? {
+        guard let used = swapUsedMB, used > 64 else { return nil }
+        guard let total = swapTotalMB, total > 0 else { return "Swp \(HostSpec.mbShort(used))" }
+        return "Swp \(HostSpec.mbShort(used)) / \(HostSpec.mbShort(total))"
     }
 }
 
@@ -343,21 +450,20 @@ public struct CPUUsage: Equatable, Sendable {
         self.iowait = iowait
     }
 
-    /// Nil when no time passed or a counter went backwards (reboot).
+    /// Nil when no time passed or the total went backwards (reboot). A single field may go down without a
+    /// reboot (proc(5): iowait "may decrease"; tickless kernels move time between idle and iowait), so each
+    /// field's delta is floored at zero and idle + iowait are compared together.
     public static func between(_ a: CPUTimes, _ b: CPUTimes) -> CPUUsage? {
-        let fields: [(UInt64, UInt64)] = [
-            (a.user, b.user), (a.nice, b.nice), (a.system, b.system), (a.idle, b.idle),
-            (a.iowait, b.iowait), (a.irq, b.irq), (a.softirq, b.softirq), (a.steal, b.steal),
-        ]
-        guard fields.allSatisfy({ $0.1 >= $0.0 }), b.total > a.total else { return nil }
+        guard b.total > a.total else { return nil }
         let dt = Double(b.total - a.total)
-        func pct(_ d: UInt64) -> Double { min(100, max(0, Double(d) / dt * 100)) }
-        let idle = (b.idle - a.idle) + (b.iowait - a.iowait)
+        func d(_ x: UInt64, _ y: UInt64) -> UInt64 { y >= x ? y - x : 0 }
+        func pct(_ v: UInt64) -> Double { min(100, max(0, Double(v) / dt * 100)) }
+        let idle = d(a.idle + a.iowait, b.idle + b.iowait)
         return CPUUsage(
-            busy: pct(b.total - a.total - idle),
-            user: pct((b.user - a.user) + (b.nice - a.nice)),
-            system: pct((b.system - a.system) + (b.irq - a.irq) + (b.softirq - a.softirq)),
-            iowait: pct(b.iowait - a.iowait)
+            busy: pct(d(idle, b.total - a.total)),
+            user: pct(d(a.user, b.user) + d(a.nice, b.nice)),
+            system: pct(d(a.system, b.system) + d(a.irq, b.irq) + d(a.softirq, b.softirq)),
+            iowait: pct(d(a.iowait, b.iowait))
         )
     }
 }
@@ -380,14 +486,30 @@ public struct RemoteHostHistory: Equatable, Sendable {
     public private(set) var igpu: [Double] = []
     /// `docker stats` CPU % of the Jellyfin container (100 = one core).
     public private(set) var jellyfinCPU: [Double] = []
+    /// Jellyfin's outgoing rate in Mbps, one point per poll from the second close-enough sample on.
+    public private(set) var jellyfinNetMbps: [Double] = []
     /// Host CPU use between the last two close-enough polls.
     public private(set) var latestCPU: CPUUsage?
+    /// Jellyfin's outgoing rate (bits per second) between the last two close-enough polls; nil on the first
+    /// sample, after a counter reset or long gap, and while the container is not reported.
+    public private(set) var latestJellyfinTxBps: Double?
+    /// Whether `latestJellyfinTxBps` comes from the exact counter (false: docker's rounded NetIO).
+    public private(set) var latestJellyfinTxExact = false
     private var lastTimes: CPUTimes?
     private var lastAt: Date?
+    private var lastTx: NetCounter?
+    private var lastTxAt: Date?
+    private var lastRecordAt: Date?
 
     public init() {}
 
     public mutating func record(_ stats: RemoteHostStats, at now: Date, maxGap: TimeInterval = RemoteHostHistory.maxGap) {
+        // Traces are drawn one point per poll, evenly spaced: after a long gap (HUD closed, host away) start
+        // them again instead of joining the old points to the new ones.
+        if let last = lastRecordAt, !(now > last && now.timeIntervalSince(last) <= maxGap) {
+            resetTraces()
+        }
+        lastRecordAt = now
         let close = lastAt.map { now > $0 && now.timeIntervalSince($0) <= maxGap } ?? false
         if close, let prev = lastTimes, let cur = stats.cpuTimes, let usage = CPUUsage.between(prev, cur) {
             latestCPU = usage
@@ -397,11 +519,45 @@ public struct RemoteHostHistory: Equatable, Sendable {
         }
         if let l = stats.load1 { Self.append(l, to: &load) }
         if let busy = stats.gpu?.busyPercent { Self.append(Double(busy), to: &igpu) }
-        if let jf = stats.jellyfin { Self.append(jf.cpuPercent, to: &jellyfinCPU) }
+        // A stopped (or unreported) container is drawn at zero, so the points before a stop and after a restart
+        // do not join up.
+        Self.append(stats.jellyfin?.cpuPercent ?? 0, to: &jellyfinCPU)
         if let times = stats.cpuTimes {
             lastTimes = times
             lastAt = now
         }
+        recordTx(stats.jellyfin?.tx, at: now, maxGap: maxGap)
+    }
+
+    /// Clears the drawn traces (e.g. when the poll interval changes their time scale); keeps the CPU and
+    /// network baselines, so the next poll still yields a rate.
+    public mutating func resetTraces() {
+        cpu = []
+        load = []
+        igpu = []
+        jellyfinCPU = []
+        jellyfinNetMbps = []
+    }
+
+    /// First sample, a new counter (restart, other source) or a long gap only sets the baseline.
+    private mutating func recordTx(_ tx: NetCounter?, at now: Date, maxGap: TimeInterval) {
+        guard let tx else {
+            latestJellyfinTxBps = nil
+            // Nothing sent by a container that is not reported (see jellyfinCPU).
+            Self.append(0, to: &jellyfinNetMbps)
+            return
+        }
+        let close = lastTxAt.map { now > $0 && now.timeIntervalSince($0) <= maxGap } ?? false
+        if close, let prev = lastTx, let lastTxAt,
+           let bps = NetRate.bitsPerSecond(from: prev, at: lastTxAt, to: tx, at: now) {
+            latestJellyfinTxBps = bps
+            latestJellyfinTxExact = tx.isExact
+            Self.append(bps / 1_000_000, to: &jellyfinNetMbps)
+        } else {
+            latestJellyfinTxBps = nil
+        }
+        lastTx = tx
+        lastTxAt = now
     }
 
     private static func append(_ v: Double, to a: inout [Double]) {
@@ -418,13 +574,17 @@ public enum RemoteProbe {
     try:
         if not os.path.exists(p):
             raise FileNotFoundError(p)
-        con = sqlite3.connect('file:' + p + '?mode=ro', uri=True, timeout=2)
+        con = sqlite3.connect('file:' + p + '?mode=ro', uri=True, timeout=2, isolation_level=None)
         con.row_factory = sqlite3.Row
+        con.execute('BEGIN')  # one read snapshot for both queries
         rows = [dict(r) for r in con.execute(\(pythonStringLiteral(T3SessionsQuery.sql)))]
         try:
             rows += [dict(r) for r in con.execute(\(pythonStringLiteral(T3SessionsQuery.subagentSQL)))]
-        except Exception:
-            pass
+        except sqlite3.OperationalError as e:
+            # Older T3 versions have no subagents table; a busy or locked DB fails the whole read instead.
+            if 'no such table' not in str(e) and 'no such column' not in str(e):
+                raise
+        con.execute('COMMIT')
         con.close()
         print(json.dumps(rows))
     except Exception as e:
@@ -442,6 +602,11 @@ public enum RemoteProbe {
         print('')
     """
 
+    /// `docker inspect` template: the PID on the first line, then one "8096/tcp -> 0.0.0.0:8096" line per
+    /// published port (unpublished ports have no bindings and print nothing).
+    static let jellyfinInspectFormat =
+        "{{.State.Pid}}{{println}}{{range $p, $c := .NetworkSettings.Ports}}{{range $c}}{{$p}} -> {{.HostIp}}:{{.HostPort}}{{println}}{{end}}{{end}}"
+
     public static let script: String = """
     set +e
     export LC_ALL=C
@@ -452,8 +617,16 @@ public enum RemoteProbe {
     echo '@@stat'; head -n 1 /proc/stat 2>/dev/null
     echo '@@df'; df -BG / 2>/dev/null | tail -n 1
     echo '@@uptime'; uptime -p 2>/dev/null
-    echo '@@jellyfin'; timeout 5 docker stats --no-stream --format '{{json .}}' jellyfin 2>/dev/null
-    echo '@@jellyfin_port'; timeout 2 docker port jellyfin 2>/dev/null | head -n 4
+    jf_stats=$(timeout 5 docker stats --no-stream --format '{{json .}}' jellyfin 2>/dev/null)
+    echo '@@jellyfin'; printf '%s\\n' "$jf_stats"
+    # One inspect gives the PID (for its exact network counters) and the published ports, in `docker port`'s
+    # format. Skipped when docker stats returned nothing (container down, daemon hung).
+    jf_inspect=''
+    [ -n "$jf_stats" ] && jf_inspect=$(timeout 2 docker inspect -f '\(jellyfinInspectFormat)' jellyfin 2>/dev/null)
+    echo '@@jellyfin_port'; printf '%s\\n' "$jf_inspect" | sed -n '2,5p'
+    echo '@@jellyfin_net'
+    jf_pid=$(printf '%s\\n' "$jf_inspect" | head -n 1)
+    case "$jf_pid" in ''|0|*[!0-9]*) ;; *) echo "pid $jf_pid"; cat "/proc/$jf_pid/net/dev" 2>/dev/null ;; esac
     echo '@@gpu'
     for d in /sys/class/drm/card*/device; do
       if [ -r "$d/gpu_busy_percent" ]; then
@@ -554,7 +727,10 @@ public enum RemoteProbe {
             let memPct = (obj["MemPerc"] as? String).flatMap(parsePercent)
             let cpuPct = (obj["CPUPerc"] as? String).flatMap(parsePercent)
             if let mem, let memPct, let cpuPct {
-                stats.jellyfin = JellyfinStats(memBytes: mem, memPercent: memPct, cpuPercent: cpuPct)
+                // Exact counter from the container's namespace; docker's rounded NetIO ("rx / tx") otherwise.
+                let tx = procNetDevTx(lines("jellyfin_net"))
+                    ?? (obj["NetIO"] as? String).flatMap(netIOTx).map { NetCounter(txBytes: $0, source: .dockerNetIO) }
+                stats.jellyfin = JellyfinStats(memBytes: mem, memPercent: memPct, cpuPercent: cpuPct, tx: tx)
             }
         }
 
@@ -635,6 +811,36 @@ public enum RemoteProbe {
         default: return nil
         }
         return UInt64(max(0, value * mult))
+    }
+
+    /// "64.5MB / 934MB" (received / sent, from the container's side) → sent bytes.
+    public static func netIOTx(_ s: String) -> UInt64? {
+        let parts = s.components(separatedBy: "/")
+        guard parts.count == 2 else { return nil }
+        return parseDockerBytes(parts[1])
+    }
+
+    /// `pid N` then `/proc/N/net/dev` → transmitted bytes summed over every interface but `lo`, with the PID
+    /// as the counter's epoch. Nil without a PID or a parsable interface line.
+    public static func procNetDevTx(_ lines: [String]) -> NetCounter? {
+        guard let pidLine = lines.first(where: { $0.hasPrefix("pid ") }) else { return nil }
+        let pid = pidLine.dropFirst(4).trimmingCharacters(in: .whitespaces)
+        guard !pid.isEmpty, pid.allSatisfy(\.isNumber) else { return nil }
+        var total: UInt64 = 0
+        var found = false
+        for line in lines where !line.contains("|") {
+            // "eth0: 64501874  370645 0 0 0 0 0 0 934280508 381592 …" (receive 8 columns, then transmit bytes).
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty, name != "lo", !name.contains(" ") else { continue }
+            let cols = line[line.index(after: colon)...].split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard cols.count >= 9, let tx = UInt64(cols[8]) else { continue }
+            let (sum, overflow) = total.addingReportingOverflow(tx)
+            guard !overflow else { return nil }
+            total = sum
+            found = true
+        }
+        return found ? NetCounter(txBytes: total, source: .procNetDev, epoch: pid) : nil
     }
 
     static func parsePercent(_ s: String) -> Double? {
@@ -1069,6 +1275,25 @@ public struct SessionsStripState: Equatable, Sendable {
         self.updatedAt = updatedAt
         self.failed = failed
         self.unreachableSince = unreachableSince
+    }
+
+    /// A remote host's strip from its last stats poll. `sessionsUpdatedAt` is when its sessions list was last
+    /// fetched fresh; a list carried over from an earlier poll (`sessionRowsStale`) shows as stale, not gone.
+    public static func remote(
+        stats: RemoteHostStats?,
+        sessionsUpdatedAt: Date?,
+        pollFailed: Bool,
+        unreachableSince: Date?? = nil
+    ) -> SessionsStripState {
+        SessionsStripState(
+            sessions: stats?.sessionRows.map(T3SessionMapper.map),
+            services: stats?.services ?? [],
+            isRemote: true,
+            t3Port: stats?.t3Port,
+            updatedAt: sessionsUpdatedAt,
+            failed: pollFailed || stats?.sessionRowsStale == true || (stats != nil && stats?.sessionRows == nil),
+            unreachableSince: unreachableSince
+        )
     }
 
     public var summary: SessionStripSummary? { sessions.map(T3SessionMapper.stripSummary) }

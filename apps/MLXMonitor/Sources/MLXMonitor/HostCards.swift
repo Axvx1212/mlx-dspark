@@ -389,6 +389,7 @@ struct UsageLimitsCard: View {
                     Text("·")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(HudInk.muted(colorScheme))
+                        .accessibilityHidden(true)
                     RefreshLimitsButton(isRefreshing: hosts.isRefreshingSelectedLimits) {
                         hosts.refreshSelectedNow()
                     }
@@ -514,7 +515,7 @@ private struct RefreshLimitsButton: View {
                         ? HudInk.muted(colorScheme).opacity(0.5)
                         : (hovered ? HudInk.primary(colorScheme) : HudInk.muted(colorScheme))
                 )
-                .frame(width: 18, height: 18)
+                .frame(width: 20, height: 20)
                 .background(
                     hovered && !isRefreshing ? Color.primary.opacity(0.12) : Color.clear,
                     in: RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -626,13 +627,10 @@ extension HostDataModel {
         case .remote(let alias):
             let c = remoteStats[alias] ?? Cached()
             let state = remoteState(alias)
-            return SessionsStripState(
-                sessions: c.value?.sessionRows.map(T3SessionMapper.map),
-                services: c.value?.services ?? [],
-                isRemote: true,
-                t3Port: c.value?.t3Port,
-                updatedAt: c.updatedAt,
-                failed: c.lastError != nil || (c.value != nil && c.value?.sessionRows == nil),
+            return SessionsStripState.remote(
+                stats: c.value,
+                sessionsUpdatedAt: remoteSessionsUpdatedAt[alias],
+                pollFailed: c.lastError != nil,
                 unreachableSince: state?.reachable == false ? .some(state?.lastSeen) : nil
             )
         }
@@ -827,12 +825,15 @@ struct RemoteSystemCard: View {
 
     @State private var pollPickerOpen = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let cached = hosts.remoteStats[alias] ?? Cached()
         let stats = cached.value
         let state = hosts.remoteState(alias)
-        let usage = hosts.remoteHistory[alias]?.latestCPU
+        // Unreachable or failing: the last values are not current, so no live CPU % (or its colour) is shown.
+        let stale = hosts.remoteIsStale(alias)
+        let usage = stale ? nil : hosts.remoteHistory[alias]?.latestCPU
         TimelineView(.periodic(from: .now, by: 15)) { ctx in
             VStack(alignment: .leading, spacing: 11) {
                 VStack(alignment: .leading, spacing: 5.5) {
@@ -844,33 +845,36 @@ struct RemoteSystemCard: View {
                         Spacer(minLength: 4)
                         Text(headline(stats, busy: usage?.busy, cached: cached, state: state, now: ctx.date))
                             .font(.system(size: 12, weight: (usage?.busy ?? 0) >= 80 ? .semibold : .medium, design: .monospaced).monospacedDigit())
-                            .foregroundStyle(busyTint(usage?.busy, colorScheme))
+                            .foregroundStyle(stale ? HudInk.muted(colorScheme) : busyTint(usage?.busy, colorScheme))
                             .lineLimit(1)
                     }
-                    if let stats {
-                        if isDetailed {
-                            HStack(spacing: 6) {
-                                Text(subline(stats, usage: usage))
-                                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
-                                    .foregroundStyle(HudInk.muted(colorScheme))
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                pollButton
-                            }
-                            AccordionReveal(isExpanded: pollPickerOpen) {
-                                PollIntervalPicker(selection: hosts.remotePollInterval) { value in
-                                    hosts.remotePollInterval = value
-                                    withAnimation(HudMotion.expand) { pollPickerOpen = false }
-                                }
-                                .padding(.vertical, 2)
-                            }
+                    if isDetailed {
+                        // The interval row shows before the first good poll too, so it can be changed then.
+                        HStack(spacing: 6) {
+                            Text(stats.map { subline($0, usage: usage, stale: stale) } ?? "")
+                                .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                                .foregroundStyle(HudInk.muted(colorScheme))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            pollButton
                         }
+                        AccordionReveal(isExpanded: pollPickerOpen) {
+                            PollIntervalPicker(selection: hosts.remotePollInterval) { value in
+                                hosts.remotePollInterval = value
+                                withAnimation(reduceMotion ? nil : HudMotion.expand) { pollPickerOpen = false }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                    if stats != nil {
                         QuietProgressBar(
                             fraction: (usage?.busy ?? 0) / 100,
                             tint: (usage?.busy ?? 0) >= 92 ? HudInk.warning(colorScheme) : nil,
                             height: 5.5
                         )
                         .help("CPU use of all cores between the last two polls (every \(PollIntervalPicker.label(hosts.remotePollInterval)))")
+                        .accessibilityLabel("\(alias) CPU")
+                        .accessibilityValue(usage.map { "\(Int($0.busy.rounded())) percent" } ?? "not measured")
                     }
                 }
 
@@ -893,7 +897,7 @@ struct RemoteSystemCard: View {
     /// "every 5s ⌄": opens the interval chips. Detailed only (the choice is saved and applies in Compact too).
     private var pollButton: some View {
         Button {
-            withAnimation(HudMotion.expand) { pollPickerOpen.toggle() }
+            withAnimation(reduceMotion ? nil : HudMotion.expand) { pollPickerOpen.toggle() }
         } label: {
             HStack(spacing: 3) {
                 Text("every \(PollIntervalPicker.label(hosts.remotePollInterval))")
@@ -902,12 +906,18 @@ struct RemoteSystemCard: View {
             }
             .font(.system(size: 11, weight: .medium, design: .monospaced))
             .foregroundStyle(pollPickerOpen ? HudInk.primary(colorScheme) : HudInk.secondary(colorScheme))
+            // A taller hit area than the 11 pt text, without moving the row.
+            .padding(.vertical, 4)
+            .padding(.horizontal, 3)
             .contentShape(Rectangle())
+            .padding(.vertical, -4)
+            .padding(.horizontal, -3)
         }
         .buttonStyle(QuietPressButtonStyle(pressedScale: 0.94))
         .help("How often \(alias) is polled (CPU, memory, disk, Jellyfin, sessions)")
         .accessibilityLabel("Poll \(alias) every \(PollIntervalPicker.spoken(hosts.remotePollInterval))")
-        .accessibilityHint("Shows the interval choices")
+        .accessibilityValue(pollPickerOpen ? "expanded" : "collapsed")
+        .accessibilityHint(pollPickerOpen ? "Hides the interval choices" : "Shows the interval choices")
     }
 
     /// "12% · load 0.34" (CPU % from the second poll on). Unreachable / failed states as text.
@@ -932,11 +942,11 @@ struct RemoteSystemCard: View {
         return parts.joined(separator: " · ")
     }
 
-    /// "Usr 8% · Sys 3% · IO 1% · 4 cores" ("4 cores · measuring…" until two polls are in).
-    private func subline(_ stats: RemoteHostStats, usage: CPUUsage?) -> String {
+    /// "Usr 8% · Sys 3% · IO 1% · 4 cores" ("4 cores · CPU % after the next poll" until two polls are in).
+    private func subline(_ stats: RemoteHostStats, usage: CPUUsage?, stale: Bool) -> String {
         let cores = stats.cores.map { "\($0) cores" }
         guard let u = usage else {
-            return ([cores, "CPU % after the next poll"].compactMap { $0 }).joined(separator: " · ")
+            return ([cores, stale ? nil : "CPU % after the next poll"].compactMap { $0 }).joined(separator: " · ")
         }
         func p(_ v: Double) -> String { "\(Int(v.rounded()))%" }
         return (["Usr \(p(u.user))", "Sys \(p(u.system))", "IO \(p(u.iowait))", cores].compactMap { $0 })
@@ -1016,8 +1026,8 @@ private func busyTint(_ busy: Double?, _ scheme: ColorScheme) -> Color {
 
 // MARK: - Jellyfin Card (laid out like This Mac's GPU + Unified Memory tile)
 
-/// iGPU and Jellyfin CPU trace, then the host's memory with Jellyfin's share drawn like MLX's on This Mac:
-/// Jellyfin (primary) · other used (secondary) · free.
+/// Jellyfin's outgoing rate, iGPU and CPU, a trace of one of them, then the host's memory with Jellyfin's share
+/// drawn like MLX's on This Mac: Jellyfin (primary) · other used (secondary) · free.
 struct JellyfinCard: View {
     let hosts: HostDataModel
     let alias: String
@@ -1025,10 +1035,28 @@ struct JellyfinCard: View {
 
     @State private var traceMode: TraceMode = .gpu
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    enum TraceMode {
+    enum TraceMode: CaseIterable {
         case gpu
         case cpu
+        case net
+
+        var label: String {
+            switch self {
+            case .gpu: return "GPU"
+            case .cpu: return "CPU"
+            case .net: return "NET"
+            }
+        }
+
+        var spoken: String {
+            switch self {
+            case .gpu: return "iGPU busy"
+            case .cpu: return "Jellyfin CPU"
+            case .net: return "Jellyfin outgoing network rate"
+            }
+        }
     }
 
     var body: some View {
@@ -1043,58 +1071,63 @@ struct JellyfinCard: View {
         .padding(.horizontal, tilePaddingH)
         .padding(.vertical, tilePaddingV)
         .hudTileSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .animation(HudMotion.tabSwitch, value: isDetailed)
+        .animation(reduceMotion ? nil : HudMotion.tabSwitch, value: isDetailed)
     }
 
-    // MARK: iGPU / CPU
+    // MARK: Network / iGPU / CPU
 
     @ViewBuilder
     private func serviceSection(_ stats: RemoteHostStats?, history: RemoteHostHistory) -> some View {
+        // Unreachable or failing: the last values are shown, but not as live (grey dot, no rate, no colour).
+        let stale = hosts.remoteIsStale(alias)
         let jf = stats?.jellyfin
         let busy = stats?.gpu?.busyPercent.map(Double.init)
+        // This poll's rate only while the container is reported (the history clears it otherwise).
+        let txBps = (jf == nil || stale) ? nil : history.latestJellyfinTxBps
+        // docker's CPU % counts one core as 100 %; the 80 / 92 % colour rules are for the whole machine.
+        let jfLoad = (jf?.cpuPercent ?? 0) / Double(max(1, stats?.cores ?? 1))
+        let peak = max(busy ?? 0, jfLoad)
+        let live = jf != nil && !stale
         VStack(alignment: .leading, spacing: 5.5) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 QuietStatusDot(
-                    color: jf != nil ? HudInk.ready(colorScheme) : HudInk.muted(colorScheme),
+                    color: live ? HudInk.ready(colorScheme) : HudInk.muted(colorScheme),
                     size: 7,
-                    outlined: jf == nil
+                    outlined: !live
                 )
                 .alignmentGuide(.firstTextBaseline) { d in d[.bottom] - 1 }
                 Text("Jellyfin")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(HudInk.primary(colorScheme))
                 Spacer(minLength: 4)
-                Text(headline(stats))
-                    .font(.system(size: 12, weight: max(busy ?? 0, jf?.cpuPercent ?? 0) >= 80 ? .semibold : .medium, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(busyTint(max(busy ?? 0, jf?.cpuPercent ?? 0), colorScheme))
+                Text(headline(stats, txBps: txBps))
+                    .font(.system(size: 12, weight: !stale && peak >= 80 ? .semibold : .medium, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(stale ? HudInk.muted(colorScheme) : busyTint(peak, colorScheme))
                     .lineLimit(1)
             }
-            .help(stats?.igpuName.map { "iGPU: integrated Radeon \($0.capitalized), shared with the host; only Jellyfin uses it" } ?? "")
+            .help(headerHelp(stats, txBps: txBps, exact: history.latestJellyfinTxExact, stale: stale))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(headerSpoken(stats, txBps: txBps, stale: stale))
 
             if let stats {
                 SmoothMorphLayout(activeTag: isDetailed ? "detailed" : "compact") {
                     if isDetailed {
                         VStack(alignment: .leading, spacing: 5.5) {
                             HStack(spacing: 6) {
-                                Text(subline(stats))
-                                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
-                                    .foregroundStyle(HudInk.muted(colorScheme))
-                                    .lineLimit(1)
+                                // Drops the VRAM part (also in the tooltip) rather than truncating the state word.
+                                ViewThatFits(in: .horizontal) {
+                                    sublineText(subline(stats, txBps: txBps, stale: stale, vram: true))
+                                    sublineText(subline(stats, txBps: txBps, stale: stale, vram: false))
+                                }
+                                .help(stats.gpu.flatMap { g in
+                                    g.vramUsedBytes.flatMap { u in g.vramTotalBytes.map { "iGPU VRAM \(HostSpec.bytesLabel(u)) / \(HostSpec.bytesLabel($0))" } }
+                                } ?? "")
                                 Spacer(minLength: 4)
-                                traceToggle
+                                traceSelector
                             }
-                            TraceView(
-                                values: traceMode == .gpu ? history.igpu : history.jellyfinCPU,
-                                minMaxFloor: 100,
-                                unitSuffix: "%",
-                                showMidline: true,
-                                interactiveScrub: true
-                            )
-                            .frame(height: 28)
-                            .padding(.top, 1)
-                            .help(traceMode == .gpu
-                                ? "iGPU busy % (Jellyfin transcoding), one point per poll (every \(PollIntervalPicker.label(hosts.remotePollInterval))) while \(alias) is shown"
-                                : "Jellyfin CPU % (docker stats, 100 = one core), one point per poll (every \(PollIntervalPicker.label(hosts.remotePollInterval)))")
+                            trace(history)
+                                .frame(height: 28)
+                                .padding(.top, 1)
                         }
                         .morphBranchTag("detailed")
                         .transition(.opacity)
@@ -1105,6 +1138,8 @@ struct JellyfinCard: View {
                             height: 5.5
                         )
                         .help("iGPU busy %")
+                        .accessibilityLabel("iGPU busy")
+                        .accessibilityValue("\(Int(busy ?? 0)) percent")
                         .morphBranchTag("compact")
                         .transition(.opacity)
                     }
@@ -1114,46 +1149,124 @@ struct JellyfinCard: View {
         }
     }
 
-    private var traceToggle: some View {
-        Button {
-            withAnimation(HudMotion.hover) { traceMode = (traceMode == .gpu) ? .cpu : .gpu }
-        } label: {
-            HStack(spacing: 2) {
-                Text("GPU")
-                    .foregroundStyle(traceMode == .gpu ? HudInk.primary(colorScheme) : HudInk.muted(colorScheme))
-                Text("/")
-                    .foregroundStyle(HudInk.muted(colorScheme))
-                Text("CPU")
-                    .foregroundStyle(traceMode == .cpu ? HudInk.primary(colorScheme) : HudInk.muted(colorScheme))
-            }
-            .font(.system(size: 11, weight: .medium, design: .monospaced))
-            .contentShape(Rectangle())
+    @ViewBuilder
+    private func trace(_ history: RemoteHostHistory) -> some View {
+        let every = PollIntervalPicker.label(hosts.remotePollInterval)
+        switch traceMode {
+        case .gpu:
+            TraceView(values: history.igpu, minMaxFloor: 100, unitSuffix: "%", showMidline: true, interactiveScrub: true)
+                .help("iGPU busy % (Jellyfin transcoding), one point per poll (every \(every)) while \(alias) is shown")
+                .accessibilityElement()
+                .accessibilityLabel("iGPU busy trace")
+                .accessibilityValue(traceSpoken(history.igpu, unit: "percent"))
+        case .cpu:
+            TraceView(values: history.jellyfinCPU, minMaxFloor: 100, unitSuffix: "%", showMidline: true, interactiveScrub: true)
+                .help("Jellyfin CPU % (docker stats, 100 = one core), one point per poll (every \(every))")
+                .accessibilityElement()
+                .accessibilityLabel("Jellyfin CPU trace")
+                .accessibilityValue(traceSpoken(history.jellyfinCPU, unit: "percent"))
+        case .net:
+            TraceView(values: history.jellyfinNetMbps, minMaxFloor: 10, unitSuffix: " Mbps", showMidline: true, interactiveScrub: true)
+                .help("Jellyfin outgoing Mbps between polls (every \(every))"
+                    + (history.latestJellyfinTxExact ? ", from the container's own network counters" : ", from docker stats NetIO, which docker rounds (approximate)"))
+                .accessibilityElement()
+                .accessibilityLabel("Jellyfin outgoing network trace")
+                .accessibilityValue(traceSpoken(history.jellyfinNetMbps, unit: "megabits per second"))
         }
-        .buttonStyle(QuietPressButtonStyle(pressedScale: 0.94))
-        .help("Switch the trace between the iGPU and Jellyfin's CPU")
-        .accessibilityLabel(traceMode == .gpu ? "Trace shows the iGPU; switch to Jellyfin CPU" : "Trace shows Jellyfin CPU; switch to the iGPU")
     }
 
-    /// "iGPU 0% · CPU 4.8% · 445 MB"; "not running" without the container.
-    private func headline(_ stats: RemoteHostStats?) -> String {
+    /// "latest 8.2, peak 12 megabits per second, 60 points".
+    private func traceSpoken(_ values: [Double], unit: String) -> String {
+        guard let last = values.last else { return "no samples yet" }
+        func n(_ v: Double) -> String { v >= 10 ? "\(Int(v.rounded()))" : String(format: "%.1f", v) }
+        return "latest \(n(last)), peak \(n(values.max() ?? last)) \(unit), \(values.count) points"
+    }
+
+    /// "GPU / CPU / NET": pick what the trace shows.
+    private var traceSelector: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(TraceMode.allCases.enumerated()), id: \.offset) { idx, mode in
+                if idx > 0 {
+                    Text("/")
+                        .foregroundStyle(HudInk.muted(colorScheme))
+                        .accessibilityHidden(true)
+                }
+                Button {
+                    withAnimation(reduceMotion ? nil : HudMotion.hover) { traceMode = mode }
+                } label: {
+                    Text(mode.label)
+                        .foregroundStyle(traceMode == mode ? HudInk.primary(colorScheme) : HudInk.muted(colorScheme))
+                        .padding(.horizontal, 2.5)
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(QuietPressButtonStyle(pressedScale: 0.94))
+                .help("Trace: \(mode.spoken)")
+                .accessibilityLabel("\(mode.spoken) trace")
+                .accessibilityAddTraits(traceMode == mode ? .isSelected : [])
+            }
+        }
+        .font(.system(size: 11, weight: .medium, design: .monospaced))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Trace")
+    }
+
+    /// "↑ 8.2 Mbps · iGPU 0% · CPU 4.8%"; "not running" without the container. Jellyfin's memory is on the
+    /// memory line below.
+    private func headline(_ stats: RemoteHostStats?, txBps: Double?) -> String {
         guard let stats else { return "—" }
         var parts: [String] = []
+        if let txBps { parts.append(NetRate.label(bitsPerSecond: txBps)) }
         if let busy = stats.gpu?.busyPercent { parts.append("iGPU \(busy)%") }
         guard let jf = stats.jellyfin else {
             parts.append("not running")
             return parts.joined(separator: " · ")
         }
         parts.append(String(format: "CPU %.1f%%", jf.cpuPercent))
-        parts.append(HostSpec.bytesLabel(jf.memBytes))
         return parts.joined(separator: " · ")
     }
 
-    /// ":8096 · idle · VRAM 24 MB / 2 GB".
-    private func subline(_ stats: RemoteHostStats) -> String {
+    private func headerSpoken(_ stats: RemoteHostStats?, txBps: Double?, stale: Bool) -> String {
+        guard let stats else { return "Jellyfin" }
+        var parts = ["Jellyfin"]
+        if stale { parts.append("last known values") }
+        guard let jf = stats.jellyfin else { return (parts + ["not running"]).joined(separator: ", ") }
+        if !stale, let act = stats.jellyfinActivity(txBitsPerSecond: txBps) { parts.append(act) }
+        if let txBps { parts.append("sending " + NetRate.spoken(bitsPerSecond: txBps)) }
+        if let busy = stats.gpu?.busyPercent { parts.append("iGPU \(busy) percent") }
+        parts.append(String(format: "CPU %.1f percent", jf.cpuPercent))
+        parts.append(HostSpec.bytesLabel(jf.memBytes))
+        return parts.joined(separator: ", ")
+    }
+
+    private func headerHelp(_ stats: RemoteHostStats?, txBps: Double?, exact: Bool, stale: Bool) -> String {
+        var lines: [String] = []
+        if stale { lines.append("\(alias) is unreachable or its last poll failed: last known values") }
+        if txBps != nil {
+            lines.append("↑ outgoing rate since the last poll"
+                + (exact ? " (container's network counters)" : " (docker stats NetIO, rounded: approximate)")
+                + "; streaming above \(NetRate.amount(bitsPerSecond: JellyfinActivity.streamingThresholdBitsPerSecond))")
+        }
+        if let jf = stats?.jellyfin { lines.append("Memory \(HostSpec.bytesLabel(jf.memBytes)) (docker stats)") }
+        if let name = stats?.igpuName {
+            lines.append("iGPU: integrated Radeon \(name.capitalized), shared with the host; only Jellyfin uses it")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func sublineText(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11, design: .monospaced).monospacedDigit())
+            .foregroundStyle(HudInk.muted(colorScheme))
+            .lineLimit(1)
+    }
+
+    /// ":8096 · streaming · VRAM 24 MB / 2 GB" (no state word while the data is stale).
+    private func subline(_ stats: RemoteHostStats, txBps: Double?, stale: Bool, vram: Bool) -> String {
         var parts: [String] = []
         if let p = stats.jellyfinPort { parts.append(":\(p)") }
-        if let act = stats.jellyfinActivity { parts.append(act) }
-        if let used = stats.gpu?.vramUsedBytes, let total = stats.gpu?.vramTotalBytes {
+        if !stale, let act = stats.jellyfinActivity(txBitsPerSecond: txBps) { parts.append(act) }
+        if vram, let used = stats.gpu?.vramUsedBytes, let total = stats.gpu?.vramTotalBytes {
             parts.append("VRAM \(HostSpec.bytesLabel(used)) / \(HostSpec.bytesLabel(total))")
         }
         return parts.joined(separator: " · ")
@@ -1176,7 +1289,6 @@ struct JellyfinCard: View {
             if availFrac < 0.20 { return ("High", HudInk.warning(colorScheme)) }
             return ("Normal", HudInk.secondary(colorScheme))
         }()
-        let swapUsed = stats.swapUsedMB ?? 0
         return VStack(alignment: .leading, spacing: 5.5) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text("Memory")
@@ -1214,48 +1326,61 @@ struct JellyfinCard: View {
                 }
             }
             .frame(height: 5.5)
-            .animation(HudMotion.bar, value: jfFrac)
-            .animation(HudMotion.bar, value: otherFrac)
+            .animation(reduceMotion ? nil : HudMotion.bar, value: jfFrac)
+            .animation(reduceMotion ? nil : HudMotion.bar, value: otherFrac)
 
-            HStack(spacing: 6) {
-                Text("\(stats.jellyfin == nil ? "Jellyfin —" : "Jellyfin \(mbShort(jfMB))") · Other \(mbShort(otherMB)) · Free \(mbShort(freeMB))")
-                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(HudInk.secondary(colorScheme))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if !isDetailed && swapUsed > 64 { swapText(stats) }
-            }
+            let breakdown = "\(stats.jellyfin == nil ? "Jellyfin —" : "Jellyfin \(mbShort(jfMB))") · Other \(mbShort(otherMB)) · Free \(mbShort(freeMB))"
             if isDetailed {
+                breakdownText(breakdown)
                 HStack(spacing: 6) {
-                    Text(secondLine(stats))
+                    Text(stats.memCacheMB.map { "Cache \(mbShort($0))" } ?? "")
                         .font(.system(size: 11, design: .monospaced).monospacedDigit())
                         .foregroundStyle(HudInk.muted(colorScheme))
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    if swapUsed > 64 { swapText(stats) }
+                    if let swap = stats.swapLabel { swapText(swap, stats) }
                 }
+            } else if let swap = stats.swapLabel {
+                // Compact has one line: "Swp used / total" when it fits beside the breakdown, else "Swp used".
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        breakdownText(breakdown)
+                        Spacer(minLength: 4)
+                        swapText(swap, stats)
+                    }
+                    HStack(spacing: 6) {
+                        breakdownText(breakdown)
+                        Spacer(minLength: 4)
+                        swapText("Swp \(mbShort(stats.swapUsedMB ?? 0))", stats)
+                    }
+                }
+            } else {
+                breakdownText(breakdown)
             }
         }
-        .help("Used = total − available (free -m); Jellyfin = its container (docker stats); Free = available")
+        .help("Used = total − available (free -m); Jellyfin = its container (docker stats); Free = available "
+            + "(total − used, as on This Mac), which includes the page cache shown as Cache")
     }
 
-    /// "Cache 6.7G · Swap 4.0G".
-    private func secondLine(_ stats: RemoteHostStats) -> String {
-        var parts: [String] = []
-        if let c = stats.memCacheMB { parts.append("Cache \(mbShort(c))") }
-        if let t = stats.swapTotalMB, t > 0 { parts.append("Swap \(mbShort(t))") }
-        return parts.joined(separator: " · ")
+    private func breakdownText(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11, design: .monospaced).monospacedDigit())
+            .foregroundStyle(HudInk.secondary(colorScheme))
+            .lineLimit(1)
     }
 
-    private func swapText(_ stats: RemoteHostStats) -> some View {
-        Text("Swp \(mbShort(stats.swapUsedMB ?? 0))")
+    /// Amber like This Mac's "Swp", shown once swap use passes 64 MB.
+    private func swapText(_ text: String, _ stats: RemoteHostStats) -> some View {
+        Text(text)
             .font(.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit())
             .foregroundStyle(HudInk.warning(colorScheme))
-            .help(stats.swapTotalMB.map { "Swap in use, of \(mbShort($0))" } ?? "Swap in use")
+            .lineLimit(1)
+            .fixedSize()
+            .help(stats.swapTotalMB.map { "Swap in use: \(mbShort(stats.swapUsedMB ?? 0)) of \(mbShort($0)) (free -m)" } ?? "Swap in use")
+            .accessibilityLabel(stats.swapTotalMB.map {
+                "Swap in use: \(mbShort(stats.swapUsedMB ?? 0)) of \(mbShort($0))"
+            } ?? "Swap in use: \(mbShort(stats.swapUsedMB ?? 0))")
     }
 
-    /// MiB → "0.4G" / "512M", like This Mac's breakdown lines.
-    private func mbShort(_ mb: Int) -> String {
-        mb >= 1000 || mb == 0 ? String(format: "%.1fG", Double(mb) / 1024) : "\(mb)M"
-    }
+    private func mbShort(_ mb: Int) -> String { HostSpec.mbShort(mb) }
 }
