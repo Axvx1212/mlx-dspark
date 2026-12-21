@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Render the README images from these HTML sources with headless Chrome (2x, light and dark).
+#   docs/assets/src/render.sh
+set -euo pipefail
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OUT="$(dirname "$SRC")"
+CHROME="${CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+render() {  # name height
+  local name="$1" height="$2" theme
+  for theme in light dark; do
+    "$CHROME" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=2 \
+      --user-data-dir="$TMP/profile" --window-size="960,$height" \
+      --screenshot="$OUT/$name-$theme.png" "file://$SRC/$name.html#$theme" >/dev/null 2>&1
+    echo "wrote $OUT/$name-$theme.png"
+  done
+}
+
+render ornith-prefill-ladder 372
+render architecture-ornith 470

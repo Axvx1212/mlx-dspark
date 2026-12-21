@@ -21,6 +21,14 @@
   <a href="#troubleshooting">Troubleshooting</a>
 </p>
 
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ornith-prefill-ladder-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/ornith-prefill-ladder-light.png">
+  <img alt="Ornith-1.5-9B agent prefill on a 16 GB MacBook Air M4: cold time to first token for a 7,493-token prompt is 46.33 s in dspark mode with a 6.6 GB drafter, 39.35 s in GPU lookup mode, and 27.28 s in the default ANE+GPU lookup mode, with peak RAM of 13.48, 8.02 and 7.83 GB" src="docs/assets/ornith-prefill-ladder-light.png" width="920">
+</picture>
+
 </div>
 
 ---
@@ -123,17 +131,13 @@ The doctor checks the hardware and MLX build, the server's `/health`, the router
 
 ### Architecture
 
-```mermaid
-flowchart LR
-    C["T3 Code / Pi, Claude Code,<br/>OpenAI and Anthropic SDKs, curl"] --> R["Pool Router :18128<br/>prefix-sticky routing<br/>models.json sync"]
-    R --> W["mlx-dspark serve :18129<br/>Ornith-1.5-9B, lookup mode"]
-    R -.-> P["Parallel replicas :18130+"]
-    W --- G["GPU: decode and part of prefill"]
-    W --- A["ANE: part of each wide prefill matmul"]
-    W --- S["Prefix cache: RAM, then SSD spill"]
-    M["MLXMonitor.app"] -. polls .-> R
-    M -. polls .-> W
-```
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-ornith-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-ornith-light.png">
+  <img alt="Local runtime on a 16 GB MacBook Air M4: clients connect to the pool router on :18128, which routes to the mlx-dspark worker on :18129 running Ornith-1.5-9B in lookup mode with ANE+GPU co-prefill and a RAM-to-SSD prefix cache; MLXMonitor.app and the selective upgrader run alongside" src="docs/assets/architecture-ornith-light.png" width="920">
+</picture>
+</p>
 
 ---
 
@@ -266,6 +270,19 @@ On the first load of each model, a probe times the widest layer and caches the r
 
 `MLXMonitor.app` (`~/.local/share/inkling-mlx/MLXMonitor.app`) shows a text readout in the menu bar and opens a Liquid Glass popover when clicked or pinned.
 
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mlxmonitor-showcase-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/mlxmonitor-showcase-light.png">
+  <img alt="MLXMonitor menu bar HUD: the detailed view with a live tok/s trace, draft acceptance pips, engine details, GPU trace and unified memory, and a two-replica parallel pool with the one-click query snippet drawer" src="docs/assets/mlxmonitor-showcase-light.png" width="920">
+</picture>
+</p>
+
+<p align="center">
+  <img src="docs/assets/mlxmonitor-live.gif" alt="Animated walkthrough of MLXMonitor.app: idle, prompt prefill progress, live decoding with draft pips and GPU trace, and the snippet drawer" width="440">
+</p>
+<p align="center"><sub><i>Screenshots from an M3 Max running Inkling-2-Mini. The HUD is the same with Ornith on a 16 GB Air; the Fans row is hidden there.</i></sub></p>
+
 | Surface | What You See / Do |
 | :--- | :--- |
 | **Menu Bar Readout** | Resident memory when ready (`● MLX 6G`), live tok/s while decoding, `● pf 78%` while prefilling, the pool total with parallel replicas, load progress, and `○ MLX` when stopped |
@@ -299,6 +316,12 @@ Rebuild and restart the app without touching the server: `./apps/MLXMonitor/buil
 ## Inkling-2-Mini on 32 GB+ Macs
 
 The Turbo v3 stack from `tranquilo12/mlx-dspark` still ships here. It includes native C++/Metal MegaMoE v3 kernels, `qvgo8` mixed precision, a GPU sampled tree and the DFlash 2 drafter, measured at `113 tok/s` on an M3 Max. It needs about 21 GB of active RAM, so it is no longer the default:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/throughput-ladder-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/throughput-ladder-light.png">
+  <img alt="Inkling-2-Mini throughput ladder on an Apple M3 Max: 29.82 tok/s with GGUF and 30.20 tok/s with stock MLX, up to 113.05 tok/s greedy and 105.60 tok/s sampled with Turbo v3" src="docs/assets/throughput-ladder-light.png" width="920">
+</picture>
 
 ```bash
 brew install cmake    # builds the native MegaMoE kernels

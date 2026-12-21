@@ -1,0 +1,22 @@
+/* Shared look for the README images. Render with docs/assets/src/render.sh. */
+:root {
+  --bg: #ffffff; --ink: #1f2328; --muted: #656d76; --rule: #d8dee4; --faint: #eef1f4;
+  --bar: #afb8c1; --accent: #0969da; --accent-soft: #eef4fd; --warn: #9a6700;
+}
+html[data-theme="dark"] {
+  --bg: #0d1117; --ink: #e6edf3; --muted: #8d96a0; --rule: #30363d; --faint: #161b22;
+  --bar: #4b5563; --accent: #4493f8; --accent-soft: #121d2f; --warn: #d29922;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  width: 960px; background: var(--bg); color: var(--ink);
+  font: 13px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  padding: 28px 34px 24px;
+}
+.mono { font-family: "SF Mono", ui-monospace, Menlo, monospace; }
+.head { display: flex; justify-content: space-between; align-items: baseline; padding-bottom: 10px; border-bottom: 1px solid var(--rule); }
+h1 { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+.sub { color: var(--muted); font-size: 11.5px; padding: 8px 0 0; }
+.legend { color: var(--muted); font-size: 11.5px; }
+.label { font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.foot { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; padding-top: 12px; }
