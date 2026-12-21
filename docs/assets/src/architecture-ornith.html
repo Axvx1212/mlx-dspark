@@ -27,67 +27,67 @@
 </head>
 <body>
   <div class="head">
-    <h1>Local Runtime on a 16 GB MacBook Air M4</h1>
-    <div class="legend mono">127.0.0.1 · OpenAI &amp; Anthropic APIs · macOS LaunchAgents</div>
+    <h1>Local runtime on a 16 GB MacBook Air M4</h1>
+    <div class="legend mono">127.0.0.1, OpenAI and Anthropic APIs, macOS LaunchAgents</div>
   </div>
 
   <div class="cols">
     <div>
-      <div class="label colhead">1 · Clients &amp; agents</div>
-      <div class="client"><div class="t">T3 Code / Pi</div><div class="s mono">inkling-local · anthropic-messages</div></div>
+      <div class="label colhead">1. Clients and agents</div>
+      <div class="client"><div class="t">T3 Code and Pi</div><div class="s mono">inkling-local, anthropic-messages</div></div>
       <div class="client"><div class="t">Claude Code</div><div class="s mono">ANTHROPIC_BASE_URL=:18128</div></div>
-      <div class="client"><div class="t">OpenAI SDK / curl</div><div class="s mono">/v1/chat/completions · /responses</div></div>
-      <div class="client"><div class="t">Anthropic SDK</div><div class="s mono">/v1/messages · SSE stream</div></div>
+      <div class="client"><div class="t">OpenAI SDK and curl</div><div class="s mono">/v1/chat/completions, /responses</div></div>
+      <div class="client"><div class="t">Anthropic SDK</div><div class="s mono">/v1/messages, SSE stream</div></div>
     </div>
     <div class="arrow">→</div>
     <div>
-      <div class="label colhead">2 · Pool router</div>
+      <div class="label colhead">2. Pool router</div>
       <div class="box">
         <div class="bt"><span class="t">mlx-pool-router</span><span class="port mono">:18128</span></div>
         <div class="s mono">local.inkling-mlx.router</div>
         <ul>
-          <li>Auto-discovers :18129–:18160</li>
-          <li>Prefix-sticky + least-busy routing</li>
+          <li>Auto-discovers :18129 to :18160</li>
+          <li>Prefix-sticky and least-busy routing</li>
           <li>Zero-buffer SSE streaming</li>
-          <li>Merges T3 / Pi models.json</li>
-          <li>Fan guard at ≥ 2 replicas</li>
+          <li>Merges T3 and Pi models.json</li>
+          <li>Fan guard at 2 or more replicas</li>
         </ul>
       </div>
     </div>
     <div class="arrow">→</div>
     <div>
-      <div class="label colhead">3 · Inference worker</div>
+      <div class="label colhead">3. Inference worker</div>
       <div class="box primary">
-        <div class="bt"><span class="t">mlx-dspark serve · Ornith-1.5-9B 4-bit</span><span class="port mono">:18129</span></div>
-        <div class="ln mono">local.inkling-mlx · lookup drafting · 8-bit KV</div>
-        <div class="ln mono">Prefill: ANE + GPU co-prefill · 1.44× vs GPU</div>
-        <div class="ln mono">27.3 s cold TTFT @ 7.5k tok · ~5.5 GB RAM</div>
+        <div class="bt"><span class="t">mlx-dspark serve, Ornith-1.5-9B 4-bit</span><span class="port mono">:18129</span></div>
+        <div class="ln mono">local.inkling-mlx, 4-bit DFlash (cap=7), BF16 KV</div>
+        <div class="ln mono">Fused ANE MLP and hybrid SDPA (68 shapes)</div>
+        <div class="ln mono">16.7 s cold 7.5k, 49 tok/s mean, ~5.8 GB RAM</div>
       </div>
       <div class="box">
-        <div class="bt"><span class="t">Prefix cache · RAM → SSD</span><span class="s mono">6 slots · 8k rungs</span></div>
-        <div class="ln">Spills past 512 MB to a private <span class="mono">pc-&lt;pid&gt;</span> directory</div>
-        <div class="ln">Memory guard: WARN keeps the resume rung · CRITICAL suspends ANE</div>
+        <div class="bt"><span class="t">Prefix cache, RAM to SSD</span><span class="s mono">6 slots, 8k rungs</span></div>
+        <div class="ln">Spills past 512 MB into a private <span class="mono">pc-&lt;pid&gt;</span> directory</div>
+        <div class="ln">Memory guard keeps resume rung on WARN, suspends ANE on CRITICAL</div>
       </div>
     </div>
   </div>
 
   <div class="plane">
     <div>
-      <div class="label">Control &amp; telemetry plane</div>
-      <div class="bt" style="justify-content:flex-start; gap:14px; margin-top:6px"><span class="t">MLXMonitor.app</span><span class="s mono">local.inkling-mlx.monitor · macOS 26+ SwiftUI Liquid Glass</span></div>
-      <div class="ln">Polls /health, /metrics &amp; IOKit GPU/RAM → menu bar HUD, tok/s trace, prefill progress,</div>
-      <div class="ln">model switcher, Claude/agy usage limits, T3 sessions strip, remote hosts over SSH</div>
+      <div class="label">Control and telemetry plane</div>
+      <div class="bt" style="justify-content:flex-start; gap:14px; margin-top:6px"><span class="t">MLXMonitor.app</span><span class="s mono">local.inkling-mlx.monitor, macOS 26+ SwiftUI Liquid Glass</span></div>
+      <div class="ln">Polls /health, /metrics, and IOKit GPU/RAM for the menu bar HUD, tok/s trace, prefill progress,</div>
+      <div class="ln">model switcher, Claude and agy usage limits, T3 sessions strip, and remote hosts over SSH</div>
     </div>
     <div class="upg">
-      <div class="t">Selective Upgrader</div>
-      <div class="s mono">04:15 daily · isolated worktree</div>
+      <div class="t">Selective upgrader</div>
+      <div class="s mono">04:15 daily, isolated worktree</div>
       <div class="ln">Skips commits touching protected files</div>
     </div>
   </div>
 
   <div class="foot">
-    <span>Install: ./scripts/install.sh --verify</span>
-    <span>~/.local/share/inkling-mlx/ · zero cloud dependency</span>
+    <span>Install with ./scripts/install.sh --verify</span>
+    <span>~/.local/share/inkling-mlx/, zero cloud dependency</span>
   </div>
 </body>
 </html>

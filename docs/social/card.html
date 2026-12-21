@@ -3,10 +3,12 @@
   The social preview card, rendered to PNG with headless Chrome (not part of the site build):
 
   C="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-  "$C" --headless --hide-scrollbars --force-device-scale-factor=1 --window-size=1200,630 \
-    --screenshot=docs/theme/static/img/social-card.png "file://$PWD/docs/social/card.html"
-  "$C" --headless --hide-scrollbars --force-device-scale-factor=1 --window-size=1280,640 \
-    --screenshot=docs/social/github-social-preview.png "file://$PWD/docs/social/card.html"
+  TMP="$(mktemp -d)"
+  "$C" --headless=new --hide-scrollbars --force-device-scale-factor=1 --user-data-dir="$TMP/p1" \
+    --window-size=1200,630 --screenshot=docs/theme/static/img/social-card.png "file://$PWD/docs/social/card.html"
+  "$C" --headless=new --hide-scrollbars --force-device-scale-factor=1 --user-data-dir="$TMP/p2" \
+    --window-size=1280,640 --screenshot=docs/social/github-social-preview.png "file://$PWD/docs/social/card.html"
+  rm -rf "$TMP"
 
   social-card.png is the site's og:image; github-social-preview.png is for the repo's
   Settings › General › Social preview (upload by hand).
@@ -26,13 +28,13 @@
     font-family: "DM Sans", sans-serif; color: #1b1d24; -webkit-font-smoothing: antialiased;
   }
   .stage { position: relative; width: 1200px; height: 630px; }
-  .copy { position: absolute; left: 76px; top: 64px; width: 540px; }
+  .copy { position: absolute; left: 72px; top: 64px; width: 556px; }
   .wordmark { font-size: 30px; font-weight: 700; letter-spacing: -0.025em; }
   .wordmark span { color: #4b6bfb; }
-  h1 { margin: 58px 0 0; font-size: 58px; line-height: 1.07; font-weight: 700; letter-spacing: -0.032em; }
-  h1 .soft { display: block; font-weight: 300; color: #5b606f; }
-  .sub { margin: 28px 0 0; font-size: 23px; line-height: 1.45; font-weight: 300; color: #5b606f; }
-  .url { position: absolute; left: 76px; bottom: 54px; font-size: 19px; color: #868b9b; }
+  h1 { margin: 54px 0 0; font-size: 46px; line-height: 1.1; font-weight: 700; letter-spacing: -0.03em; }
+  h1 .soft { display: block; margin-top: 6px; font-size: 42px; font-weight: 300; color: #5b606f; }
+  .sub { margin: 26px 0 0; font-size: 21px; line-height: 1.45; font-weight: 300; color: #5b606f; }
+  .url { position: absolute; left: 72px; bottom: 52px; font-size: 19px; color: #868b9b; }
 
   .ide {
     position: absolute; left: 668px; top: 92px; width: 640px; height: 620px;
@@ -48,7 +50,7 @@
   .tab { display: flex; align-items: center; gap: 8px; padding: 0 16px; font-size: 15px; color: #d7dae5; background: #1c1e26; border-right: 1px solid #2a2d38; }
   .tab::before { content: ""; width: 10px; height: 10px; border-radius: 2px; background: linear-gradient(135deg, #5b8def 50%, #f2c94c 50%); }
   .tabs .who { margin-left: auto; align-self: center; padding-right: 18px; font-size: 15px; color: #93a6ff; }
-  pre { margin: 0; padding: 16px 0; font: 18px/1.75 "Monaspace Neon", monospace; color: #d7dae5; }
+  pre { margin: 0; padding: 16px 0; font: 16.5px/1.75 "Monaspace Neon", monospace; color: #d7dae5; }
   .ln { display: block; padding-left: 18px; white-space: pre; }
   .ln.cur { background: rgba(255, 255, 255, 0.04); }
   .n { display: inline-block; width: 30px; margin-right: 16px; text-align: right; color: #4d5264; }
@@ -67,17 +69,17 @@
 <div class="stage">
   <div class="copy">
     <div class="wordmark">mlx<span>-dspark</span></div>
-    <h1>Up to 4× faster<br>local models.<span class="soft">Every token<br>exactly the same.</span></h1>
-    <p class="sub">Lossless speculative decoding<br>for Apple Silicon, on MLX.</p>
+    <h1>Ornith-1.5-9B<br>on 16 GB Mac.<span class="soft">2.45× faster decode.<br>16.7 s cold prefill.</span></h1>
+    <p class="sub">4-bit DFlash, BF16 KV, and 68-shape<br>ANE+GPU co-prefill on MLX.</p>
   </div>
-  <div class="url">arahim.dev/mlx-dspark</div>
+  <div class="url">github.com/Axvx1212/mlx-dspark</div>
 
   <div class="ide" aria-hidden="true">
-    <div class="bar"><i></i><i></i><i></i><span>Racing <b>Qwen3.8-27B 8-bit</b></span></div>
+    <div class="bar"><i></i><i></i><i></i><span>Running <b>Ornith-1.5-9B 4-bit</b></span></div>
     <div class="tabs"><span class="tab">is_prime.py</span></div>
     <pre><span class="ln"><span class="n">1</span><span class="k">def</span> <span class="f">is_prime</span><span class="o">(</span>n<span class="o">:</span> <span class="b">int</span><span class="o">)</span> <span class="o">-&gt;</span> <span class="b">bool</span><span class="o">:</span></span><span class="ln"><span class="n">2</span>    <span class="s">"""Check whether a number is prime."""</span></span><span class="ln"><span class="n">3</span>    <span class="k">if</span> n <span class="o">&lt;</span> <span class="m">2</span><span class="o">:</span></span><span class="ln"><span class="n">4</span>        <span class="k">return</span> <span class="b">False</span></span><span class="ln cur"><span class="n">5</span>    <span class="k">for</span> i <span class="k">in</span> <span class="b">range</span><span class="o">(</span><span class="m">3</span><span class="o">,</span><span class="caret"></span><span class="d"> <span class="b">int</span></span><span class="d"><span class="o">(</span>n</span><span class="d"><span class="o">**</span><span class="m">0.5</span><span class="o">)</span></span><span class="d"> <span class="o">+</span></span><span class="d"> <span class="m">1</span><span class="o">,</span></span></span><span class="ln"><span class="n">6</span></span><span class="ln"><span class="n">7</span></span></pre>
   </div>
-  <div class="verdict"><span>✓</span><span>Identical output, <b>3.93×</b> faster</span></div>
+  <div class="verdict"><span>✓</span><span><b>49.0 tok/s</b> mean · 7.83 GB peak</span></div>
 </div>
 <script>
   // same card at any canvas size: the 1200×630 stage stays centred

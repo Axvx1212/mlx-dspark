@@ -1,0 +1,648 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MLXMonitor live demo</title>
+<style>
+  :root {
+    --frame-bg: #121720;
+    --menubar-bg: rgba(20, 25, 34, 0.90);
+    --menubar-border: rgba(255, 255, 255, 0.08);
+    --ink: #f3f4f6;
+    --ink-soft: #cbd5e1;
+    --muted: #8b949e;
+    --card-bg: rgba(25, 30, 39, 0.92);
+    --card-border: rgba(255, 255, 255, 0.11);
+    --card-spec: rgba(255, 255, 255, 0.12);
+    --divider: rgba(255, 255, 255, 0.09);
+    --recessed: rgba(255, 255, 255, 0.045);
+    --accent: #4493f8;
+    --amber: #e3b341;
+    --ok: #3fb950;
+    --pill-idle-bg: rgba(255, 255, 255, 0.10);
+    --pill-idle-fg: #e6edf3;
+    --pill-pf-bg: rgba(210, 153, 34, 0.18);
+    --pill-pf-fg: #e3b341;
+    --pill-dec-bg: rgba(68, 147, 248, 0.20);
+    --pill-dec-fg: #79b8ff;
+    --track: rgba(255, 255, 255, 0.11);
+    --pip-on: #e6edf3;
+    --pip-off: rgba(255, 255, 255, 0.13);
+    --spark: #79b8ff;
+    --spark-fill: rgba(68, 147, 248, 0.12);
+    --mem-mlx: #e6edf3;
+    --mem-os: #6e7681;
+    --seg-bg: rgba(255, 255, 255, 0.08);
+    --seg-active: rgba(255, 255, 255, 0.18);
+    --btn-bg: rgba(255, 255, 255, 0.08);
+    --btn-border: rgba(255, 255, 255, 0.15);
+    --tab-active-bg: rgba(255, 255, 255, 0.15);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 500px;
+    height: 580px;
+    overflow: hidden;
+    background: #0d1117;
+    color: var(--ink);
+    font: 13px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "SF Mono", ui-monospace, Menlo, monospace; }
+  .shell {
+    width: 500px;
+    height: 580px;
+    display: flex;
+    flex-direction: column;
+    background: var(--frame-bg);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+    overflow: hidden;
+  }
+  .menubar {
+    height: 36px;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--menubar-bg);
+    border-bottom: 1px solid var(--menubar-border);
+    font-size: 12.5px;
+    flex-shrink: 0;
+  }
+  .mb-left, .mb-right {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+  .mb-brand { font-weight: 600; letter-spacing: -0.01em; }
+  .mb-local { color: var(--muted); }
+  .mb-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 11.2px;
+    font-weight: 600;
+    background: var(--pill-idle-bg);
+    color: var(--pill-idle-fg);
+  }
+  .mb-pill.pf { background: var(--pill-pf-bg); color: var(--pill-pf-fg); }
+  .mb-pill.dec { background: var(--pill-dec-bg); color: var(--pill-dec-fg); }
+  .mb-dot { font-size: 9px; line-height: 1; }
+  .mb-time { font-size: 12px; color: var(--ink-soft); font-weight: 500; }
+
+  .stage {
+    flex: 1;
+    padding: 18px 20px 14px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .cards {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .card {
+    border-radius: 17px;
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    box-shadow: inset 0 1px 0 var(--card-spec), 0 18px 34px -14px rgba(0, 0, 0, 0.65);
+    overflow: hidden;
+  }
+  .pad { padding: 15px 17px; }
+  .worker-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .worker-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .status-dot { font-size: 10px; line-height: 1; color: var(--muted); }
+  .status-dot.pf { color: var(--amber); }
+  .status-dot.dec { color: var(--accent); }
+  .model-name {
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    white-space: nowrap;
+  }
+  .port { font-size: 11.5px; color: var(--muted); }
+  .rate { font-size: 14px; font-weight: 650; white-space: nowrap; }
+  .worker-sub {
+    margin-top: 5px;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .spark-wrap {
+    margin: 12px 0 11px;
+    height: 36px;
+  }
+  .spark-wrap svg { display: block; width: 100%; height: 36px; }
+
+  .pf-bar-wrap { margin-top: 14px; margin-bottom: 4px; }
+  .pf-track {
+    position: relative;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--track);
+    overflow: hidden;
+  }
+  .pf-fill {
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #2f81f7 0%, #79b8ff 100%);
+  }
+  .pf-meta {
+    margin-top: 7px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .pf-meta strong { color: var(--ink); font-weight: 600; }
+
+  .draft-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .draft-label {
+    font-family: "SF Mono", ui-monospace, Menlo, monospace;
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .pips {
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 4px;
+  }
+  .pip {
+    position: relative;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--pip-off);
+    overflow: hidden;
+  }
+  .pip-fill {
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    border-radius: 999px;
+    background: var(--pip-on);
+  }
+  .draft-val { font-size: 11px; color: var(--ink-soft); white-space: nowrap; }
+
+  .actions {
+    margin-top: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .btn-parallel {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 11px;
+    border-radius: 999px;
+    background: var(--btn-bg);
+    border: 1px solid var(--btn-border);
+    font-size: 11.5px;
+    font-weight: 550;
+  }
+  .icons { display: flex; align-items: center; gap: 12px; color: var(--ink-soft); }
+  .icons svg { width: 14px; height: 14px; display: block; }
+
+  .spec-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 11px 16px;
+    padding: 13px 17px 14px;
+    border-top: 1px solid var(--divider);
+  }
+  .spec-k {
+    font-family: "SF Mono", ui-monospace, Menlo, monospace;
+    font-size: 9.5px;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    font-weight: 600;
+    margin-bottom: 2px;
+  }
+  .spec-v { font-size: 10.9px; color: var(--ink); white-space: nowrap; }
+
+  .drawer {
+    padding: 12px 17px 13px;
+    background: var(--recessed);
+    border-top: 1px solid var(--divider);
+    border-bottom: 1px solid var(--divider);
+  }
+  .tabs-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 9px;
+  }
+  .tabs { display: flex; align-items: center; gap: 5px; }
+  .tab {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted);
+    padding: 2px 9px;
+    border-radius: 999px;
+  }
+  .tab.active {
+    background: var(--tab-active-bg);
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .copied-pill {
+    font-size: 10.5px;
+    color: var(--ok);
+    font-weight: 600;
+  }
+  .cmd {
+    font-size: 10.8px;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+  .cache-strip {
+    padding: 9px 17px;
+    font-size: 10px;
+    color: var(--ink-soft);
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .cache-dot { color: var(--ok); font-size: 8px; line-height: 1; }
+
+  .hw-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  .hw-title { font-size: 13.5px; font-weight: 650; }
+  .hw-stat { font-size: 11px; font-weight: 550; color: var(--muted); }
+  .hw-stat.pf { color: var(--amber); }
+  .hw-stat.dec { color: var(--accent); }
+  .hw-bar {
+    margin: 10px 0 13px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--track);
+    overflow: hidden;
+  }
+  .hw-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--muted);
+  }
+  .hw-bar-fill.pf { background: var(--amber); }
+  .hw-bar-fill.dec { background: var(--accent); }
+
+  .mem-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 6px;
+  }
+  .mem-title { font-size: 12.5px; font-weight: 600; }
+  .mem-val { font-size: 11.2px; font-weight: 550; }
+  .mem-val span { color: var(--muted); font-weight: 400; }
+  .mem-bar {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--track);
+    display: flex;
+    overflow: hidden;
+    gap: 1px;
+  }
+  .seg-mlx { background: var(--mem-mlx); height: 100%; }
+  .seg-os { background: var(--mem-os); height: 100%; }
+  .mem-sub { margin-top: 6px; font-size: 10.8px; color: var(--muted); }
+
+  .card-foot {
+    padding: 10px 15px;
+    border-top: 1px solid var(--divider);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .seg {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 7px;
+    background: var(--seg-bg);
+    font-size: 11px;
+  }
+  .seg span { padding: 2px 10px; border-radius: 5px; color: var(--muted); }
+  .seg span.active { background: var(--seg-active); color: var(--ink); font-weight: 600; }
+  .foot-links { display: flex; gap: 13px; font-size: 11.5px; color: var(--ink-soft); }
+
+  .scene-foot {
+    text-align: center;
+    font-size: 11px;
+    color: var(--muted);
+    letter-spacing: 0.01em;
+    padding-bottom: 2px;
+  }
+</style>
+</head>
+<body>
+<div class="shell" id="app"></div>
+<script>
+const APPLE_SVG = `<svg width="11" height="13" viewBox="0 0 14 17" fill="currentColor" aria-hidden="true"><path d="M11.6 9.0c0-1.9 1.6-2.9 1.6-2.9-.9-1.3-2.3-1.5-2.8-1.5-1.2-.1-2.3.7-2.9.7-.6 0-1.5-.7-2.5-.7-1.3 0-2.5.8-3.1 1.9-1.3 2.3-.3 5.7 1 7.6.6.9 1.4 1.9 2.4 1.9 1 0 1.3-.6 2.5-.6 1.1 0 1.5.6 2.5.6 1 0 1.7-.9 2.3-1.8.7-1.1 1-2.1 1.1-2.2 0 0-2.1-.8-2.1-3zM9.6 3.3c.5-.7.9-1.6.8-2.5-.8 0-1.7.5-2.3 1.2-.5.6-.9 1.5-.8 2.4.9.1 1.8-.4 2.3-1.1z"/></svg>`;
+const WIFI_SVG = `<svg width="14" height="11" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M1.5 4.2a9.6 9.6 0 0 1 13 0"/><path d="M4.2 7a5.8 5.8 0 0 1 7.6 0"/><circle cx="8" cy="10" r="1" fill="currentColor" stroke="none"/></svg>`;
+const ICONS_SVG = `<div class="icons" aria-hidden="true">
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="5.5" y="5.5" width="7.5" height="8" rx="1.5"/><path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v6A1.5 1.5 0 0 0 4 11.5h1.5"/></svg>
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h5.5l3 3v8A1.5 1.5 0 0 1 11 15H4a1.5 1.5 0 0 1-1.5-1.5v-9.5A1.5 1.5 0 0 1 4 2.5z"/><path d="M5.5 8h4.5M5.5 11h3"/></svg>
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5l4.5 5h-9z"/><path d="M3.5 11.5h9"/></svg>
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8a4.5 4.5 0 1 1-1.3-3.2"/><path d="M12.5 2.5v2.8H9.7"/></svg>
+</div>`;
+
+function buildPips(value) {
+  let html = "";
+  for (let i = 0; i < 7; i++) {
+    const frac = Math.max(0, Math.min(1, value - i));
+    const fill = frac > 0 ? `<div class="pip-fill" style="width:${(frac * 100).toFixed(0)}%"></div>` : "";
+    html += `<div class="pip">${fill}</div>`;
+  }
+  return html;
+}
+
+function buildSpark(points, progressIdx) {
+  const w = 426, h = 36;
+  const maxIdx = points.length - 1;
+  const active = points.slice(0, progressIdx + 1);
+  const coords = active.map((v, i) => {
+    const x = 4 + (i / maxIdx) * (w - 9);
+    const y = h - 4 - ((v / 80) * (h - 10));
+    return [x, y];
+  });
+  const line = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const last = coords[coords.length - 1];
+  const area = `${line} L${last[0].toFixed(1)},${h} L4,${h} Z`;
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
+    <line x1="0" y1="${h - 1}" x2="${w}" y2="${h - 1}" stroke="currentColor" stroke-opacity="0.09" stroke-width="1"/>
+    <path d="${area}" fill="var(--spark-fill)"/>
+    <path d="${line}" fill="none" stroke="var(--spark)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="3.2" fill="var(--spark)"/>
+  </svg>`;
+}
+
+const DECODE_SERIES = [0, 18, 34, 44, 49, 53, 56, 59, 62, 65, 68];
+
+const FRAMES = [
+  // Scene 1: Idle (2 frames)
+  { scene: "idle", dotOpacity: 1.0, time: "Fri 12:18", caption: "MLXMonitor · Idle ready (5.8 GB unified memory)", dur: 1100 },
+  { scene: "idle", dotOpacity: 0.45, time: "Fri 12:18", caption: "MLXMonitor · Idle ready (5.8 GB unified memory)", dur: 900 },
+  // Scene 2: Cold 7.5k ANE+GPU prefill (5 frames)
+  { scene: "prefill", pct: 22, tok: "1,648", left: "13.0 s", gpu: 76, time: "Fri 12:18", caption: "Cold 7.5k ANE+GPU co-prefill (448 t/s)", dur: 480 },
+  { scene: "prefill", pct: 40, tok: "2,997", left: "10.0 s", gpu: 82, time: "Fri 12:18", caption: "Cold 7.5k ANE+GPU co-prefill (448 t/s)", dur: 460 },
+  { scene: "prefill", pct: 58, tok: "4,346", left: "7.0 s", gpu: 88, time: "Fri 12:18", caption: "Cold 7.5k ANE+GPU co-prefill (448 t/s)", dur: 480 },
+  { scene: "prefill", pct: 78, tok: "5,845", left: "3.7 s", gpu: 91, time: "Fri 12:19", caption: "Cold 7.5k ANE+GPU co-prefill (448 t/s)", dur: 460 },
+  { scene: "prefill", pct: 92, tok: "6,894", left: "1.3 s", gpu: 94, time: "Fri 12:19", caption: "Cold 7.5k ANE+GPU co-prefill (448 t/s)", dur: 540 },
+  // Scene 3: Live DFlash decode (5 frames)
+  { scene: "decode", pill: "49 t/s", rate: "49.0 t/s", draft: 4.4, idx: 4, gpu: 64, time: "Fri 12:19", caption: "Live DFlash decode (4-bit drafter, cap 7)", dur: 500 },
+  { scene: "decode", pill: "56 t/s", rate: "56.0 t/s", draft: 5.0, idx: 6, gpu: 68, time: "Fri 12:19", caption: "Live DFlash decode (4-bit drafter, cap 7)", dur: 480 },
+  { scene: "decode", pill: "60 t/s", rate: "60.2 t/s", draft: 5.4, idx: 7, gpu: 71, time: "Fri 12:19", caption: "Live DFlash decode (4-bit drafter, cap 7)", dur: 480 },
+  { scene: "decode", pill: "64 t/s", rate: "64.0 t/s", draft: 5.6, idx: 9, gpu: 73, time: "Fri 12:19", caption: "Live DFlash decode (4-bit drafter, cap 7)", dur: 480 },
+  { scene: "decode", pill: "68 t/s", rate: "68.0 t/s", draft: 6.0, idx: 10, gpu: 75, time: "Fri 12:19", caption: "Live DFlash decode (4-bit drafter, cap 7)", dur: 650 },
+  // Scene 4: Query snippet drawer open (2 frames)
+  { scene: "snippet", copied: false, time: "Fri 12:19", caption: "Query snippet drawer (Claude Code via :18128)", dur: 1200 },
+  { scene: "snippet", copied: true, time: "Fri 12:19", caption: "Query snippet drawer (Claude Code via :18128)", dur: 1200 }
+];
+
+window.__FRAMES__ = FRAMES;
+
+function renderFrame(index) {
+  const f = FRAMES[Math.max(0, Math.min(FRAMES.length - 1, index))];
+  let pillCls = "", pillText = "MLX 5.8G", dotStyle = "", workerBody = "", specOrExtra = "";
+  let hwStatCls = "", hwStat = "Standby", hwFillCls = "", hwPct = 8;
+  let memText = "5.8 GB / 16 GB", memTag = " · Ready", mlxPct = 36.25, osPct = 0;
+  let memSub = "MLX 5.8G · Free 10.2G · BF16 KV ready";
+  let compactActive = false;
+
+  if (f.scene === "idle") {
+    dotStyle = `style="opacity:${f.dotOpacity}"`;
+    workerBody = `
+      <div class="worker-head">
+        <div class="worker-title">
+          <span class="status-dot" ${dotStyle}>●</span>
+          <span class="model-name">Ornith-1.5-9B-MLX-4bit</span>
+          <span class="port mono">:18129</span>
+        </div>
+        <div class="rate mono" style="color:var(--muted)">Ready</div>
+      </div>
+      <div class="worker-sub mono">Ready · 4-bit DFlash · BF16 KV · 68 ANE shapes</div>
+      <div class="spark-wrap">
+        <svg viewBox="0 0 426 36" preserveAspectRatio="none" aria-hidden="true">
+          <line x1="0" y1="30" x2="426" y2="30" stroke="currentColor" stroke-opacity="0.16" stroke-width="1.5" stroke-dasharray="3 4"/>
+        </svg>
+      </div>
+      <div class="draft-row">
+        <span class="draft-label">DRAFT</span>
+        <div class="pips">${buildPips(0)}</div>
+        <span class="draft-val mono">0.0 / 7</span>
+      </div>
+      <div class="actions"><span class="btn-parallel">+ Parallel</span>${ICONS_SVG}</div>
+    `;
+    specOrExtra = `
+      <div class="spec-grid">
+        <div><div class="spec-k">DRAFTER</div><div class="spec-v mono">Ornith DFlash 4-bit · cap 7</div></div>
+        <div><div class="spec-k">CONTEXT</div><div class="spec-v mono">64K ctx · BF16 KV</div></div>
+        <div><div class="spec-k">PREFILL</div><div class="spec-v mono">ANE+GPU · 68 shapes</div></div>
+        <div><div class="spec-k">CACHE</div><div class="spec-v mono">6 slots · 8K rungs · SSD</div></div>
+      </div>
+    `;
+  } else if (f.scene === "prefill") {
+    pillCls = "pf";
+    pillText = `pf ${f.pct}%`;
+    hwStatCls = "pf"; hwStat = "ANE+GPU · Prefill"; hwFillCls = "pf"; hwPct = f.gpu;
+    memText = "7.1 GB / 16 GB"; memTag = " · Normal"; mlxPct = 36.25; osPct = 8.125;
+    memSub = "MLX 5.8G · OS 1.3G · Free 8.9G";
+    workerBody = `
+      <div class="worker-head">
+        <div class="worker-title">
+          <span class="status-dot pf">●</span>
+          <span class="model-name">Ornith-1.5-9B-MLX-4bit</span>
+          <span class="port mono">:18129</span>
+        </div>
+        <div class="rate mono">448 t/s</div>
+      </div>
+      <div class="worker-sub mono">ANE+GPU co-prefill · 68 shapes · 7.5Kt</div>
+      <div class="pf-bar-wrap">
+        <div class="pf-track"><div class="pf-fill" style="width:${f.pct}%"></div></div>
+        <div class="pf-meta mono">
+          <span>Prefilling ${f.tok} / 7,493 tok</span>
+          <span><strong>${f.pct}%</strong> · ${f.left} left</span>
+        </div>
+      </div>
+      <div class="actions"><span class="btn-parallel">+ Parallel</span>${ICONS_SVG}</div>
+    `;
+    specOrExtra = `
+      <div class="spec-grid">
+        <div><div class="spec-k">DRAFTER</div><div class="spec-v mono">Ornith DFlash 4-bit · cap 7</div></div>
+        <div><div class="spec-k">CONTEXT</div><div class="spec-v mono">64K ctx · BF16 KV</div></div>
+        <div><div class="spec-k">PREFILL</div><div class="spec-v mono">ANE+GPU · 68 shapes</div></div>
+        <div><div class="spec-k">CACHE</div><div class="spec-v mono">6 slots · 8K rungs · SSD</div></div>
+      </div>
+    `;
+  } else if (f.scene === "decode") {
+    pillCls = "dec";
+    pillText = f.pill;
+    hwStatCls = "dec"; hwStat = "Decode · Active"; hwFillCls = "dec"; hwPct = f.gpu;
+    memText = "7.8 GB / 16 GB"; memTag = " · Normal"; mlxPct = 36.25; osPct = 12.5;
+    memSub = "MLX 5.8G · OS 2.0G · Free 8.2G";
+    workerBody = `
+      <div class="worker-head">
+        <div class="worker-title">
+          <span class="status-dot dec">●</span>
+          <span class="model-name">Ornith-1.5-9B-MLX-4bit</span>
+          <span class="port mono">:18129</span>
+        </div>
+        <div class="rate mono">${f.rate}</div>
+      </div>
+      <div class="worker-sub mono">dflash · 1 stream · ${f.draft.toFixed(1)} tok/rd · 5.8G</div>
+      <div class="spark-wrap">${buildSpark(DECODE_SERIES, f.idx)}</div>
+      <div class="draft-row">
+        <span class="draft-label">DRAFT</span>
+        <div class="pips">${buildPips(f.draft)}</div>
+        <span class="draft-val mono">${f.draft.toFixed(1)} / 7</span>
+      </div>
+      <div class="actions"><span class="btn-parallel">+ Parallel</span>${ICONS_SVG}</div>
+    `;
+    specOrExtra = `
+      <div class="spec-grid">
+        <div><div class="spec-k">DRAFTER</div><div class="spec-v mono">Ornith DFlash 4-bit · cap 7</div></div>
+        <div><div class="spec-k">CONTEXT</div><div class="spec-v mono">64K ctx · BF16 KV</div></div>
+        <div><div class="spec-k">PREFILL</div><div class="spec-v mono">ANE+GPU · 68 shapes</div></div>
+        <div><div class="spec-k">PEAK / CACHE</div><div class="spec-v mono">7.8 GB · 7.5Kt · SSD spill</div></div>
+      </div>
+    `;
+  } else {
+    pillCls = "dec";
+    pillText = "68 t/s";
+    compactActive = true;
+    hwStatCls = "dec"; hwStat = "Decode · Active"; hwFillCls = "dec"; hwPct = 74;
+    memText = "7.8 GB / 16 GB"; memTag = " · Normal"; mlxPct = 36.25; osPct = 12.5;
+    memSub = "MLX 5.8G · OS 2.0G · Free 8.2G";
+    workerBody = `
+      <div class="worker-head">
+        <div class="worker-title">
+          <span class="status-dot dec">●</span>
+          <span class="model-name">Ornith-1.5-9B-MLX-4bit</span>
+          <span class="port mono">:18129</span>
+        </div>
+        <div class="rate mono">68.0 t/s</div>
+      </div>
+      <div class="worker-sub mono">dflash · 1 stream · 6.0 tok/rd · 5.8G</div>
+      <div class="spark-wrap">${buildSpark(DECODE_SERIES, 10)}</div>
+      <div class="draft-row">
+        <span class="draft-label">DRAFT</span>
+        <div class="pips">${buildPips(6.0)}</div>
+        <span class="draft-val mono">6.0 / 7</span>
+      </div>
+    `;
+    specOrExtra = `
+      <div class="drawer">
+        <div class="tabs-row">
+          <div class="tabs">
+            <span class="tab">curl</span>
+            <span class="tab">Python</span>
+            <span class="tab">URL</span>
+            <span class="tab active">Claude</span>
+          </div>
+          ${f.copied ? `<span class="copied-pill">✓ Copied</span>` : `<span style="color:var(--muted);font-size:11px">Copy</span>`}
+        </div>
+        <div class="cmd mono">ANTHROPIC_BASE_URL=http://127.0.0.1:18128 claude</div>
+      </div>
+      <div class="cache-strip mono">
+        <span class="cache-dot">●</span>
+        <span>Prefix Cache · 6 slots · 8K rungs · SSD spill · 240 MB BF16</span>
+      </div>
+    `;
+  }
+
+  document.getElementById("app").innerHTML = `
+    <div class="menubar">
+      <div class="mb-left">
+        ${APPLE_SVG}
+        <span class="mb-brand">MLXMonitor</span>
+        <span class="mb-local">Local</span>
+      </div>
+      <div class="mb-right">
+        <span class="mb-pill ${pillCls} mono"><span class="mb-dot" ${dotStyle}>●</span>${pillText}</span>
+        ${WIFI_SVG}
+        <span class="mb-time">${f.time}</span>
+      </div>
+    </div>
+    <div class="stage">
+      <div class="cards">
+        <div class="card">
+          <div class="pad">${workerBody}</div>
+          ${specOrExtra}
+        </div>
+        <div class="card">
+          <div class="pad">
+            <div class="hw-head">
+              <div class="hw-title">M4 GPU (8-core)</div>
+              <div class="hw-stat ${hwStatCls} mono">${hwStat}</div>
+            </div>
+            <div class="hw-bar"><div class="hw-bar-fill ${hwFillCls}" style="width:${hwPct}%"></div></div>
+            <div class="mem-head">
+              <div class="mem-title">Unified Memory</div>
+              <div class="mem-val mono">${memText}<span>${memTag}</span></div>
+            </div>
+            <div class="mem-bar">
+              <div class="seg-mlx" style="width:${mlxPct}%"></div>
+              ${osPct > 0 ? `<div class="seg-os" style="width:${osPct}%"></div>` : ""}
+            </div>
+            <div class="mem-sub mono">${memSub}</div>
+          </div>
+          <div class="card-foot">
+            <div class="seg">
+              <span class="${compactActive ? "active" : ""}">Compact</span>
+              <span class="${compactActive ? "" : "active"}">Detailed</span>
+            </div>
+            <div class="foot-links">
+              <span>Pin</span>
+              <span>Restart</span>
+              <span>Quit</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="scene-foot mono">${f.caption}</div>
+    </div>
+  `;
+}
+
+const match = location.hash.match(/f=(\d+)/);
+if (match) {
+  renderFrame(parseInt(match[1], 10));
+} else {
+  let idx = 0;
+  function step() {
+    renderFrame(idx);
+    const delay = FRAMES[idx].dur;
+    idx = (idx + 1) % FRAMES.length;
+    setTimeout(step, delay);
+  }
+  step();
+}
+</script>
+</body>
+</html>

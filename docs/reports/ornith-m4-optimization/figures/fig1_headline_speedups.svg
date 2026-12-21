@@ -1,0 +1,3355 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="698.23225pt" height="337.77pt" viewBox="0 0 698.23225 337.77" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-22T01:10:35.047049</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 337.77 
+L 698.23225 337.77 
+L 698.23225 0 
+L 0 0 
+z
+" style="fill: #f8f4e9"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 102.25225 298.69 
+L 372.824587 298.69 
+L 372.824587 59.29 
+L 102.25225 59.29 
+z
+" style="fill: #f8f4e9"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1">
+      <path d="M 102.25225 298.69 
+L 102.25225 59.29 
+" clip-path="url(#p2b58051a30)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_2">
+      <defs>
+       <path id="mdf5e39a6d0" d="M 0 0 
+L 0 3.5 
+" style="stroke: #544562; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="102.25225" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_1">
+      <!-- 0 -->
+      <g style="fill: #544562" transform="translate(99.631859 311.9375) scale(0.085 -0.085)">
+       <defs>
+        <path id="Newsreader16pt-Regular-c9" d="M 1984 352 
+Q 2330 352 2560 550 
+Q 2790 749 2905 1142 
+Q 3021 1536 3021 2122 
+Q 3021 2614 2953 2984 
+Q 2886 3354 2753 3600 
+Q 2621 3846 2424 3969 
+Q 2227 4093 1965 4093 
+Q 1619 4093 1388 3894 
+Q 1158 3696 1043 3304 
+Q 928 2912 928 2323 
+Q 928 1834 995 1464 
+Q 1062 1094 1193 848 
+Q 1325 602 1523 477 
+Q 1722 352 1984 352 
+z
+M 1994 4509 
+Q 2512 4509 2885 4241 
+Q 3258 3974 3459 3475 
+Q 3661 2976 3661 2282 
+Q 3661 1558 3464 1032 
+Q 3267 506 2888 221 
+Q 2509 -64 1955 -64 
+Q 1440 -64 1065 205 
+Q 691 474 489 973 
+Q 288 1472 288 2163 
+Q 288 2890 485 3416 
+Q 682 3942 1062 4225 
+Q 1443 4509 1994 4509 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-c9"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_3">
+      <path d="M 132.999106 298.69 
+L 132.999106 59.29 
+" clip-path="url(#p2b58051a30)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_4">
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="132.999106" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_2">
+      <!-- 10 -->
+      <g style="fill: #544562" transform="translate(127.758325 311.9375) scale(0.085 -0.085)">
+       <defs>
+        <path id="Newsreader16pt-Regular-ca" d="M 1933 451 
+L 1933 4141 
+L 2118 3866 
+L 653 3366 
+L 528 3715 
+L 2189 4509 
+L 2538 4509 
+L 2538 451 
+L 3536 272 
+L 3536 0 
+L 883 0 
+L 883 272 
+L 1933 451 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-ca"/>
+       <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_5">
+      <path d="M 163.745963 298.69 
+L 163.745963 59.29 
+" clip-path="url(#p2b58051a30)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_6">
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="163.745963" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_3">
+      <!-- 20 -->
+      <g style="fill: #544562" transform="translate(158.505182 311.9375) scale(0.085 -0.085)">
+       <defs>
+        <path id="Newsreader16pt-Regular-cb" d="M 2868 464 
+L 3277 1312 
+L 3600 1312 
+L 3370 -173 
+L 3082 -173 
+L 2871 0 
+L 429 0 
+L 429 326 
+L 1770 1725 
+Q 2096 2064 2274 2318 
+Q 2452 2573 2524 2776 
+Q 2596 2979 2596 3162 
+Q 2596 3546 2389 3755 
+Q 2183 3965 1792 3965 
+Q 1514 3965 1303 3872 
+Q 1092 3779 936 3561 
+Q 781 3344 669 2960 
+L 317 3030 
+Q 484 3782 896 4145 
+Q 1309 4509 1972 4509 
+Q 2349 4509 2634 4365 
+Q 2919 4221 3079 3952 
+Q 3239 3683 3239 3306 
+Q 3239 3101 3197 2917 
+Q 3156 2733 3045 2539 
+Q 2935 2346 2733 2112 
+Q 2532 1878 2215 1574 
+L 752 208 
+L 845 557 
+L 3143 557 
+L 2868 464 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-cb"/>
+       <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_7">
+      <path d="M 194.492819 298.69 
+L 194.492819 59.29 
+" clip-path="url(#p2b58051a30)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_8">
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="194.492819" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_4">
+      <!-- 30 -->
+      <g style="fill: #544562" transform="translate(189.252038 311.9375) scale(0.085 -0.085)">
+       <defs>
+        <path id="Newsreader16pt-Regular-cc" d="M 1520 2080 
+L 1462 2445 
+Q 1900 2528 2148 2656 
+Q 2396 2784 2498 2958 
+Q 2601 3133 2601 3350 
+Q 2601 3638 2433 3827 
+Q 2265 4016 1872 4016 
+Q 1494 4016 1233 3821 
+Q 972 3626 835 3181 
+L 502 3264 
+Q 592 3670 801 3948 
+Q 1011 4227 1323 4368 
+Q 1635 4509 2028 4509 
+Q 2412 4509 2671 4387 
+Q 2931 4266 3063 4053 
+Q 3196 3840 3196 3565 
+Q 3196 3296 3066 3073 
+Q 2937 2851 2681 2697 
+Q 2425 2544 2048 2483 
+L 2160 2515 
+Q 2582 2531 2870 2403 
+Q 3158 2275 3305 2024 
+Q 3452 1773 3452 1421 
+Q 3452 989 3217 654 
+Q 2982 320 2539 128 
+Q 2096 -64 1475 -64 
+Q 1094 -64 868 5 
+Q 643 74 543 187 
+Q 444 301 444 435 
+Q 444 595 545 702 
+Q 646 810 761 810 
+Q 809 810 887 758 
+Q 966 707 1063 633 
+Q 1161 560 1268 485 
+Q 1376 410 1483 358 
+Q 1590 307 1689 307 
+Q 2054 307 2313 432 
+Q 2572 557 2713 789 
+Q 2854 1021 2854 1347 
+Q 2854 1635 2739 1824 
+Q 2624 2013 2387 2089 
+Q 2150 2166 1788 2115 
+L 1520 2080 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-cc"/>
+       <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_5">
+     <g id="line2d_9">
+      <path d="M 225.239676 298.69 
+L 225.239676 59.29 
+" clip-path="url(#p2b58051a30)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_10">
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="225.239676" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_5">
+      <!-- 40 -->
+      <g style="fill: #544562" transform="translate(219.998895 311.9375) scale(0.085 -0.085)">
+       <defs>
+        <path id="Newsreader16pt-Regular-cd" d="M 2764 4467 
+L 2764 419 
+L 3449 250 
+L 3449 0 
+L 1427 0 
+L 1427 250 
+L 2156 419 
+L 2156 4112 
+L 2390 4176 
+L 515 1683 
+L 412 1869 
+L 3187 1869 
+L 3849 1958 
+L 3660 1350 
+L 102 1350 
+L 102 1750 
+L 2070 4467 
+L 2764 4467 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-cd"/>
+       <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_6">
+     <g id="line2d_11">
+      <path d="M 255.986532 298.69 
+L 255.986532 59.29 
+" clip-path="url(#p2b58051a30)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_12">
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="255.986532" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_6">
+      <!-- 50 -->
+      <g style="fill: #544562" transform="translate(250.745751 311.9375) scale(0.085 -0.085)">
+       <defs>
+        <path id="Newsreader16pt-Regular-ce" d="M 1363 -64 
+Q 1002 -64 786 6 
+Q 570 77 474 190 
+Q 378 304 378 435 
+Q 378 602 478 709 
+Q 579 816 688 816 
+Q 736 816 814 766 
+Q 893 717 989 643 
+Q 1085 570 1192 494 
+Q 1299 419 1404 369 
+Q 1510 320 1606 320 
+Q 1962 320 2224 438 
+Q 2486 557 2632 787 
+Q 2778 1018 2778 1350 
+Q 2778 1562 2693 1738 
+Q 2608 1914 2393 2050 
+Q 2179 2186 1787 2272 
+Q 1395 2358 781 2394 
+L 1354 4445 
+L 2643 4445 
+L 3536 4573 
+L 3315 3888 
+L 1408 3888 
+L 1667 4070 
+L 1206 2669 
+L 1056 2973 
+Q 1587 2934 1972 2848 
+Q 2358 2762 2616 2634 
+Q 2874 2506 3026 2334 
+Q 3178 2163 3242 1955 
+Q 3306 1747 3306 1501 
+Q 3306 1155 3173 867 
+Q 3040 579 2787 371 
+Q 2534 163 2176 49 
+Q 1818 -64 1363 -64 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-ce"/>
+       <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_7">
+     <g id="line2d_13">
+      <path d="M 286.733389 298.69 
+L 286.733389 59.29 
+" clip-path="url(#p2b58051a30)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_14">
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="286.733389" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_7">
+      <!-- 60 -->
+      <g style="fill: #544562" transform="translate(281.492608 311.9375) scale(0.085 -0.085)">
+       <defs>
+        <path id="Newsreader16pt-Regular-cf" d="M 3050 4602 
+L 3184 4294 
+Q 2695 4138 2338 3958 
+Q 1981 3779 1736 3563 
+Q 1491 3347 1345 3081 
+Q 1200 2816 1136 2491 
+Q 1072 2166 1072 1770 
+Q 1072 1318 1182 998 
+Q 1293 678 1510 507 
+Q 1728 336 2058 336 
+Q 2355 336 2563 453 
+Q 2771 570 2878 786 
+Q 2986 1002 2986 1296 
+Q 2986 1776 2757 2003 
+Q 2528 2230 2122 2230 
+Q 1952 2230 1790 2190 
+Q 1629 2150 1488 2070 
+Q 1347 1990 1233 1876 
+Q 1120 1763 1040 1613 
+L 925 1654 
+Q 1040 1914 1195 2107 
+Q 1351 2301 1535 2429 
+Q 1719 2557 1925 2621 
+Q 2131 2685 2355 2685 
+Q 2707 2685 2981 2549 
+Q 3255 2413 3411 2139 
+Q 3568 1866 3568 1450 
+Q 3568 1002 3381 661 
+Q 3194 320 2850 128 
+Q 2506 -64 2029 -64 
+Q 1514 -64 1165 168 
+Q 816 400 640 809 
+Q 464 1219 464 1747 
+Q 464 2147 544 2499 
+Q 624 2851 806 3155 
+Q 989 3459 1288 3720 
+Q 1587 3981 2022 4201 
+Q 2458 4422 3050 4602 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-cf"/>
+       <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_8">
+     <g id="line2d_15">
+      <path d="M 317.480245 298.69 
+L 317.480245 59.29 
+" clip-path="url(#p2b58051a30)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_16">
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="317.480245" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_8">
+      <!-- 70 -->
+      <g style="fill: #544562" transform="translate(312.239464 311.9375) scale(0.085 -0.085)">
+       <defs>
+        <path id="Newsreader16pt-Regular-d0" d="M 816 3888 
+L 1104 4051 
+L 800 3082 
+L 484 3082 
+L 496 4614 
+L 714 4614 
+L 996 4445 
+L 3661 4445 
+L 3661 4384 
+L 1978 0 
+L 1280 0 
+L 3172 4048 
+L 3277 3888 
+L 816 3888 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-d0"/>
+       <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_9">
+     <g id="line2d_17">
+      <path d="M 348.227102 298.69 
+L 348.227102 59.29 
+" clip-path="url(#p2b58051a30)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_18">
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="348.227102" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_9">
+      <!-- 80 -->
+      <g style="fill: #544562" transform="translate(342.986321 311.9375) scale(0.085 -0.085)">
+       <defs>
+        <path id="Newsreader16pt-Regular-d1" d="M 2061 4509 
+Q 2528 4509 2825 4374 
+Q 3123 4240 3264 4001 
+Q 3405 3763 3405 3456 
+Q 3405 3024 3085 2736 
+Q 2765 2448 2099 2397 
+L 1952 2467 
+Q 2426 2595 2635 2820 
+Q 2845 3046 2845 3402 
+Q 2845 3613 2763 3773 
+Q 2682 3933 2502 4025 
+Q 2323 4118 2029 4118 
+Q 1606 4118 1377 3920 
+Q 1149 3722 1149 3414 
+Q 1149 3152 1278 2993 
+Q 1408 2835 1621 2742 
+Q 1834 2650 2090 2578 
+Q 2346 2506 2598 2421 
+Q 2851 2336 3064 2197 
+Q 3277 2058 3406 1826 
+Q 3536 1594 3536 1226 
+Q 3536 822 3342 534 
+Q 3149 246 2797 91 
+Q 2445 -64 1968 -64 
+Q 1456 -64 1102 77 
+Q 749 218 566 477 
+Q 384 736 384 1098 
+Q 384 1350 483 1553 
+Q 582 1757 766 1907 
+Q 950 2058 1211 2149 
+Q 1472 2240 1792 2266 
+L 1907 2176 
+Q 1562 2090 1357 1958 
+Q 1152 1827 1064 1635 
+Q 976 1443 976 1178 
+Q 976 909 1097 717 
+Q 1219 525 1443 422 
+Q 1667 320 1978 320 
+Q 2314 320 2528 422 
+Q 2742 525 2844 707 
+Q 2947 890 2947 1136 
+Q 2947 1392 2819 1547 
+Q 2691 1702 2478 1800 
+Q 2266 1898 2013 1973 
+Q 1760 2048 1505 2139 
+Q 1251 2230 1040 2369 
+Q 829 2509 699 2736 
+Q 570 2963 570 3318 
+Q 570 3651 742 3920 
+Q 915 4189 1248 4349 
+Q 1581 4509 2061 4509 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-d1"/>
+       <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="text_10">
+     <!-- Decode throughput (tokens per second) -->
+     <g style="fill: #352541" transform="translate(147.795333 325.1725) scale(0.095 -0.095)">
+      <defs>
+       <path id="Newsreader16pt-Regular-8" d="M 4150 2278 
+Q 4150 3162 3660 3587 
+Q 3171 4013 2192 4013 
+L 1174 4013 
+L 1174 4445 
+L 2387 4445 
+Q 3197 4445 3737 4206 
+Q 4278 3968 4548 3496 
+Q 4819 3024 4819 2326 
+Q 4819 1578 4510 1058 
+Q 4202 538 3650 269 
+Q 3098 0 2371 0 
+L 1174 0 
+L 1174 432 
+L 2326 432 
+Q 2906 432 3314 622 
+Q 3722 813 3936 1219 
+Q 4150 1626 4150 2278 
+z
+M 326 0 
+L 326 269 
+L 912 419 
+L 912 4026 
+L 326 4179 
+L 326 4445 
+L 1549 4445 
+L 1549 0 
+L 326 0 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-43" d="M 1773 3158 
+Q 2221 3158 2504 2972 
+Q 2787 2787 2926 2433 
+Q 3066 2080 3078 1571 
+L 784 1571 
+L 771 1933 
+L 2662 1958 
+L 2467 1869 
+Q 2454 2182 2368 2382 
+Q 2282 2582 2125 2678 
+Q 1968 2774 1747 2774 
+Q 1475 2774 1280 2656 
+Q 1085 2538 981 2294 
+Q 877 2051 877 1670 
+Q 877 1251 1014 977 
+Q 1152 704 1424 569 
+Q 1696 435 2093 435 
+Q 2275 435 2440 470 
+Q 2605 506 2755 565 
+Q 2906 624 3040 691 
+L 3066 438 
+Q 2874 278 2659 166 
+Q 2445 54 2232 -5 
+Q 2019 -64 1818 -64 
+Q 1360 -64 1019 123 
+Q 678 310 489 660 
+Q 301 1011 301 1504 
+Q 301 1994 481 2366 
+Q 662 2739 993 2948 
+Q 1325 3158 1773 3158 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-41" d="M 2077 3158 
+Q 2429 3158 2630 3080 
+Q 2832 3002 2915 2890 
+Q 2998 2778 2998 2669 
+Q 2998 2560 2950 2469 
+Q 2902 2378 2816 2323 
+Q 2730 2269 2614 2269 
+Q 2570 2269 2494 2318 
+Q 2419 2368 2328 2441 
+Q 2237 2515 2142 2588 
+Q 2048 2662 1958 2712 
+Q 1869 2762 1795 2762 
+Q 1523 2762 1316 2643 
+Q 1110 2525 992 2288 
+Q 874 2051 874 1696 
+Q 874 1286 1006 1006 
+Q 1139 726 1392 580 
+Q 1645 435 2003 435 
+Q 2224 435 2454 500 
+Q 2685 566 2928 691 
+L 2954 438 
+Q 2765 278 2563 164 
+Q 2362 51 2158 -6 
+Q 1955 -64 1757 -64 
+Q 1325 -64 997 121 
+Q 669 307 483 656 
+Q 298 1005 298 1491 
+Q 298 1875 419 2182 
+Q 541 2490 769 2707 
+Q 998 2925 1328 3041 
+Q 1658 3158 2077 3158 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-4d" d="M 1869 339 
+Q 2186 339 2410 459 
+Q 2634 579 2750 830 
+Q 2867 1082 2867 1469 
+Q 2867 1894 2760 2179 
+Q 2653 2464 2441 2609 
+Q 2230 2755 1910 2755 
+Q 1594 2755 1371 2635 
+Q 1149 2515 1030 2264 
+Q 912 2013 912 1622 
+Q 912 1203 1019 915 
+Q 1126 627 1339 483 
+Q 1552 339 1869 339 
+z
+M 1866 -64 
+Q 1386 -64 1032 134 
+Q 678 333 488 694 
+Q 298 1056 298 1536 
+Q 298 2022 498 2387 
+Q 698 2752 1061 2955 
+Q 1424 3158 1914 3158 
+Q 2397 3158 2749 2958 
+Q 3101 2758 3291 2400 
+Q 3482 2042 3482 1558 
+Q 3482 1072 3282 707 
+Q 3082 342 2718 139 
+Q 2355 -64 1866 -64 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-42" d="M 2794 2061 
+Q 2794 2387 2606 2580 
+Q 2419 2774 1978 2774 
+Q 1642 2774 1410 2627 
+Q 1178 2480 1059 2208 
+Q 941 1936 941 1555 
+Q 941 1181 1061 929 
+Q 1181 678 1411 555 
+Q 1642 432 1968 432 
+Q 2250 432 2514 510 
+Q 2778 589 3040 742 
+L 3040 595 
+Q 2723 378 2512 245 
+Q 2301 112 2157 46 
+Q 2013 -19 1905 -41 
+Q 1798 -64 1696 -64 
+Q 1238 -64 928 117 
+Q 618 298 459 630 
+Q 301 963 301 1414 
+Q 301 1818 432 2139 
+Q 563 2461 798 2688 
+Q 1034 2915 1346 3036 
+Q 1658 3158 2022 3158 
+Q 2227 3158 2404 3126 
+Q 2582 3094 2758 3027 
+Q 2934 2960 3130 2845 
+L 2794 2682 
+L 2794 4010 
+Q 2755 4035 2646 4081 
+Q 2538 4128 2411 4177 
+Q 2285 4227 2192 4259 
+L 2192 4448 
+L 3315 4678 
+L 3424 4678 
+L 3373 4067 
+L 3373 659 
+Q 3402 640 3467 605 
+Q 3533 570 3614 528 
+Q 3696 486 3773 452 
+Q 3850 419 3901 400 
+L 3901 278 
+L 3072 -61 
+L 2970 -61 
+L 2794 570 
+L 2794 2061 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-3" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-52" d="M 1238 922 
+Q 1238 659 1384 547 
+Q 1530 435 1830 435 
+Q 1962 435 2117 462 
+Q 2272 490 2445 538 
+L 2445 307 
+Q 2214 166 2041 86 
+Q 1869 6 1733 -27 
+Q 1597 -61 1472 -61 
+Q 1245 -61 1059 19 
+Q 874 99 768 260 
+Q 662 422 662 662 
+L 662 2618 
+L 138 2810 
+L 138 2973 
+Q 291 3030 404 3083 
+Q 518 3136 608 3193 
+Q 698 3251 768 3316 
+Q 838 3382 902 3467 
+Q 966 3552 1037 3661 
+L 1238 3661 
+L 1238 2986 
+L 1238 922 
+z
+M 1018 2666 
+L 1030 3094 
+L 2374 3094 
+L 2358 2666 
+L 1018 2666 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-46" d="M 2333 243 
+L 2835 381 
+L 2835 1994 
+Q 2835 2198 2761 2332 
+Q 2688 2467 2528 2532 
+Q 2368 2598 2112 2598 
+Q 1875 2598 1640 2537 
+Q 1405 2477 1245 2387 
+L 1171 2506 
+Q 1427 2717 1603 2846 
+Q 1779 2976 1912 3043 
+Q 2045 3110 2171 3134 
+Q 2298 3158 2454 3158 
+Q 2950 3158 3182 2899 
+Q 3414 2640 3414 2115 
+L 3414 381 
+L 3936 243 
+L 3936 0 
+L 2333 0 
+L 2333 243 
+z
+M 1766 0 
+L 170 0 
+L 170 243 
+L 688 381 
+L 688 3981 
+Q 646 4010 544 4054 
+Q 442 4099 312 4152 
+Q 182 4205 58 4250 
+L 58 4442 
+L 1206 4678 
+L 1318 4678 
+L 1264 4070 
+L 1264 381 
+L 1766 243 
+L 1766 0 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-50" d="M 2371 3146 
+Q 2525 3146 2616 3059 
+Q 2707 2973 2707 2819 
+Q 2707 2637 2640 2534 
+Q 2573 2432 2477 2432 
+Q 2352 2432 2227 2446 
+Q 2102 2461 1976 2475 
+Q 1850 2490 1725 2490 
+Q 1648 2490 1569 2475 
+Q 1491 2461 1408 2429 
+Q 1325 2397 1242 2342 
+L 1152 2454 
+Q 1395 2662 1577 2796 
+Q 1760 2931 1901 3008 
+Q 2042 3085 2154 3115 
+Q 2266 3146 2371 3146 
+z
+M 1350 2506 
+L 1350 381 
+L 1917 243 
+L 1917 0 
+L 253 0 
+L 253 243 
+L 771 381 
+L 771 2362 
+Q 730 2394 648 2443 
+Q 566 2493 456 2553 
+Q 346 2614 227 2675 
+L 227 2790 
+L 1117 3168 
+L 1219 3168 
+L 1350 2506 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-53" d="M 1229 1056 
+Q 1229 854 1291 731 
+Q 1354 608 1502 552 
+Q 1651 496 1898 496 
+Q 2109 496 2326 552 
+Q 2544 608 2694 691 
+L 2768 550 
+Q 2525 352 2360 229 
+Q 2195 106 2072 42 
+Q 1949 -22 1832 -43 
+Q 1715 -64 1565 -64 
+Q 1091 -64 870 184 
+Q 650 432 650 922 
+L 650 2637 
+L 106 2845 
+L 106 3094 
+L 1283 3130 
+L 1229 2678 
+L 1229 1056 
+z
+M 2838 -61 
+L 2662 515 
+L 2662 2637 
+L 2134 2845 
+L 2134 3094 
+L 3293 3130 
+L 3242 2678 
+L 3242 659 
+Q 3270 640 3336 605 
+Q 3402 570 3483 528 
+Q 3565 486 3641 452 
+Q 3718 419 3770 400 
+L 3770 278 
+L 2941 -61 
+L 2838 -61 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-45" d="M 1632 -1558 
+Q 1232 -1558 941 -1504 
+Q 650 -1450 464 -1349 
+Q 278 -1248 190 -1101 
+Q 102 -954 102 -768 
+Q 102 -637 171 -515 
+Q 240 -394 389 -296 
+Q 538 -198 773 -132 
+Q 1008 -67 1341 -45 
+L 1574 -42 
+L 1574 -109 
+Q 1248 -131 1064 -208 
+Q 880 -285 805 -403 
+Q 730 -522 730 -669 
+Q 730 -848 824 -965 
+Q 918 -1082 1124 -1138 
+Q 1331 -1194 1661 -1194 
+Q 2051 -1194 2308 -1126 
+Q 2566 -1059 2692 -929 
+Q 2819 -800 2819 -621 
+Q 2819 -502 2774 -416 
+Q 2730 -330 2606 -270 
+Q 2483 -211 2251 -180 
+Q 2019 -150 1645 -144 
+Q 1270 -138 1024 -90 
+Q 778 -42 638 41 
+Q 499 125 440 240 
+Q 381 355 381 493 
+Q 381 704 590 859 
+Q 800 1014 1254 1066 
+L 1296 995 
+Q 1114 976 1026 912 
+Q 938 848 938 714 
+Q 938 634 970 574 
+Q 1002 515 1104 475 
+Q 1206 435 1417 414 
+Q 1629 394 1990 384 
+Q 2349 374 2614 324 
+Q 2880 275 3053 174 
+Q 3226 74 3310 -88 
+Q 3395 -250 3395 -480 
+Q 3395 -797 3192 -1040 
+Q 2989 -1283 2593 -1420 
+Q 2198 -1558 1632 -1558 
+z
+M 1619 944 
+Q 1222 944 931 1080 
+Q 640 1216 480 1464 
+Q 320 1712 320 2048 
+Q 320 2390 480 2640 
+Q 640 2890 931 3024 
+Q 1222 3158 1619 3158 
+Q 1914 3158 2149 3081 
+Q 2384 3005 2553 2859 
+Q 2723 2714 2812 2510 
+Q 2902 2307 2902 2051 
+Q 2902 1712 2744 1462 
+Q 2586 1213 2298 1078 
+Q 2010 944 1619 944 
+z
+M 1645 1306 
+Q 1942 1306 2137 1483 
+Q 2333 1661 2333 2029 
+Q 2333 2410 2152 2605 
+Q 1971 2800 1606 2800 
+Q 1302 2800 1100 2622 
+Q 899 2445 899 2077 
+Q 899 1699 1084 1502 
+Q 1270 1306 1645 1306 
+z
+M 2128 2816 
+L 1968 3101 
+Q 2182 3088 2395 3096 
+Q 2608 3104 2797 3118 
+Q 2986 3133 3133 3145 
+Q 3280 3158 3366 3158 
+Q 3434 3158 3469 3104 
+Q 3504 3050 3504 2931 
+Q 3504 2787 3459 2696 
+Q 3414 2605 3354 2605 
+Q 3290 2605 3208 2625 
+Q 3126 2646 2998 2680 
+Q 2870 2714 2660 2750 
+Q 2451 2787 2128 2816 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-4e" d="M 3126 1517 
+Q 3126 2090 2849 2374 
+Q 2573 2659 2096 2659 
+Q 1910 2659 1729 2630 
+Q 1549 2602 1379 2544 
+Q 1210 2486 1053 2400 
+L 1053 2701 
+Q 1283 2829 1472 2917 
+Q 1661 3005 1814 3057 
+Q 1968 3110 2094 3134 
+Q 2221 3158 2326 3158 
+Q 2794 3158 3114 2976 
+Q 3434 2794 3598 2462 
+Q 3763 2131 3763 1680 
+Q 3763 1139 3553 748 
+Q 3344 358 2987 147 
+Q 2630 -64 2189 -64 
+Q 1936 -64 1725 32 
+Q 1514 128 1363 288 
+Q 1213 448 1142 640 
+L 1270 640 
+L 1270 -1117 
+L 1859 -1248 
+L 1859 -1494 
+L 163 -1494 
+L 163 -1248 
+L 694 -1114 
+L 694 2362 
+Q 653 2394 569 2443 
+Q 486 2493 377 2553 
+Q 269 2614 150 2675 
+L 150 2790 
+L 1018 3168 
+L 1120 3168 
+L 1270 2662 
+L 1270 1037 
+Q 1270 813 1384 653 
+Q 1498 493 1693 408 
+Q 1888 323 2134 323 
+Q 2448 323 2669 468 
+Q 2890 614 3008 881 
+Q 3126 1149 3126 1517 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-b4" d="M 925 1936 
+Q 925 1587 973 1268 
+Q 1021 950 1133 644 
+Q 1245 339 1433 36 
+Q 1622 -266 1901 -582 
+L 1674 -810 
+Q 1283 -429 1022 -91 
+Q 762 246 605 571 
+Q 448 896 381 1230 
+Q 314 1565 314 1936 
+Q 314 2307 381 2640 
+Q 448 2973 605 3297 
+Q 762 3622 1022 3960 
+Q 1283 4298 1674 4678 
+L 1901 4454 
+Q 1622 4138 1433 3834 
+Q 1245 3530 1133 3226 
+Q 1021 2922 973 2602 
+Q 925 2282 925 1936 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-49" d="M 2032 1702 
+L 2096 1923 
+L 3469 394 
+L 3891 243 
+L 3891 0 
+L 2637 0 
+L 2637 243 
+L 2758 358 
+L 1715 1536 
+L 1146 1536 
+L 1146 1933 
+L 1818 1933 
+L 2653 2730 
+L 2198 2854 
+L 2198 3094 
+L 3667 3094 
+L 3667 2854 
+L 3229 2736 
+L 2032 1702 
+z
+M 1264 381 
+L 1766 243 
+L 1766 0 
+L 170 0 
+L 170 243 
+L 688 381 
+L 688 3981 
+Q 646 4010 544 4054 
+Q 442 4099 312 4152 
+Q 182 4205 58 4250 
+L 58 4442 
+L 1206 4678 
+L 1318 4678 
+L 1264 4070 
+L 1264 381 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-4c" d="M 1350 2506 
+L 1350 381 
+L 1853 243 
+L 1853 0 
+L 253 0 
+L 253 243 
+L 771 381 
+L 771 2362 
+Q 720 2400 582 2481 
+Q 445 2563 227 2675 
+L 227 2790 
+L 1094 3168 
+L 1200 3168 
+L 1350 2506 
+z
+M 2419 243 
+L 2922 381 
+L 2922 1994 
+Q 2922 2198 2846 2332 
+Q 2771 2467 2611 2532 
+Q 2451 2598 2198 2598 
+Q 1958 2598 1724 2537 
+Q 1491 2477 1331 2387 
+L 1254 2506 
+Q 1514 2717 1688 2846 
+Q 1862 2976 1995 3043 
+Q 2128 3110 2256 3134 
+Q 2384 3158 2541 3158 
+Q 3037 3158 3269 2899 
+Q 3501 2640 3501 2115 
+L 3501 381 
+L 4022 243 
+L 4022 0 
+L 2419 0 
+L 2419 243 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-51" d="M 1651 3158 
+Q 1872 3158 2075 3121 
+Q 2278 3085 2531 2998 
+L 2611 2179 
+L 2272 2179 
+L 1926 2966 
+L 2336 2643 
+Q 2141 2730 1955 2771 
+Q 1770 2813 1606 2813 
+Q 1258 2813 1078 2704 
+Q 899 2595 899 2394 
+Q 899 2192 1017 2089 
+Q 1136 1987 1331 1936 
+Q 1526 1885 1754 1837 
+Q 1926 1802 2099 1750 
+Q 2272 1699 2416 1603 
+Q 2560 1507 2646 1344 
+Q 2733 1181 2733 922 
+Q 2733 602 2574 384 
+Q 2416 166 2109 56 
+Q 1802 -54 1357 -54 
+Q 1123 -54 872 -17 
+Q 621 19 438 93 
+L 301 966 
+L 653 966 
+L 1053 99 
+L 662 406 
+Q 781 362 896 336 
+Q 1011 310 1123 302 
+Q 1235 294 1341 294 
+Q 1773 294 1990 422 
+Q 2208 550 2208 806 
+Q 2208 982 2115 1083 
+Q 2022 1184 1872 1237 
+Q 1722 1290 1542 1323 
+Q 1363 1357 1194 1395 
+Q 966 1453 780 1544 
+Q 595 1635 486 1809 
+Q 378 1984 378 2282 
+Q 378 2563 534 2758 
+Q 691 2954 977 3056 
+Q 1264 3158 1651 3158 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-b5" d="M 1174 1936 
+Q 1174 2285 1124 2603 
+Q 1075 2922 963 3226 
+Q 851 3530 662 3834 
+Q 474 4138 195 4454 
+L 426 4682 
+Q 813 4301 1075 3963 
+Q 1338 3626 1493 3301 
+Q 1648 2976 1715 2641 
+Q 1782 2307 1782 1936 
+Q 1782 1565 1715 1232 
+Q 1648 899 1493 574 
+Q 1338 250 1075 -88 
+Q 813 -426 426 -806 
+L 195 -582 
+Q 474 -266 662 38 
+Q 851 342 963 646 
+Q 1075 950 1124 1270 
+Q 1174 1590 1174 1936 
+z
+" transform="scale(0.015625)"/>
+      </defs>
+      <use xlink:href="#Newsreader16pt-Regular-8"/>
+      <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(80.796875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-41" transform="translate(133.59375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(183.53125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(242.578125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(305.578125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(358.375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(383.421875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-46" transform="translate(423.578125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(487.078125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(529.328125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-53" transform="translate(588.375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-45" transform="translate(649.578125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-46" transform="translate(705.328125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(768.828125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-53" transform="translate(832.328125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(893.53125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(933.6875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-b4" transform="translate(958.734375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(989.078125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(1028.578125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-49" transform="translate(1087.625 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(1145.875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4c" transform="translate(1198.671875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(1263.46875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1311.0625 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(1336.109375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(1399.609375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(1452.40625 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1494.359375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(1519.40625 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(1567 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-41" transform="translate(1619.796875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(1669.734375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4c" transform="translate(1728.78125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(1793.578125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(1856.578125 0)"/>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="line2d_19">
+      <defs>
+       <path id="mbba5d5df3e" d="M 0 0 
+L -3.5 0 
+" style="stroke: #544562; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#mbba5d5df3e" x="102.25225" y="274.110788" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_11">
+      <!-- Live short smoke -->
+      <g style="fill: #544562" transform="translate(24.343906 277.271288) scale(0.086 -0.086)">
+       <defs>
+        <path id="Newsreader16pt-Regular-10" d="M 3782 -218 
+L 3488 -218 
+L 3270 0 
+L 1174 0 
+L 1174 432 
+L 3462 432 
+L 3152 224 
+L 3709 1478 
+L 4042 1469 
+L 3782 -218 
+z
+M 1549 4026 
+L 1549 0 
+L 326 0 
+L 326 269 
+L 912 419 
+L 912 4026 
+L 326 4179 
+L 326 4445 
+L 2134 4445 
+L 2134 4179 
+L 1549 4026 
+z
+" transform="scale(0.015625)"/>
+        <path id="Newsreader16pt-Regular-47" d="M 1018 3846 
+Q 810 3846 680 3953 
+Q 550 4061 550 4262 
+Q 550 4464 680 4571 
+Q 810 4678 1018 4678 
+Q 1226 4678 1355 4571 
+Q 1485 4464 1485 4262 
+Q 1485 4061 1355 3953 
+Q 1226 3846 1018 3846 
+z
+M 1395 3158 
+L 1360 2506 
+L 1360 381 
+L 1862 243 
+L 1862 0 
+L 262 0 
+L 262 243 
+L 781 381 
+L 781 2416 
+Q 746 2442 653 2491 
+Q 560 2541 448 2597 
+Q 336 2653 237 2698 
+L 237 2861 
+L 1251 3158 
+L 1395 3158 
+z
+" transform="scale(0.015625)"/>
+        <path id="Newsreader16pt-Regular-54" d="M 3408 2736 
+L 2240 -64 
+L 1786 -64 
+L 499 2691 
+L 38 2854 
+L 38 3094 
+L 1635 3094 
+L 1635 2854 
+L 1155 2714 
+L 2189 451 
+L 2102 451 
+L 2992 2726 
+L 2528 2854 
+L 2528 3094 
+L 3789 3094 
+L 3789 2854 
+L 3408 2736 
+z
+" transform="scale(0.015625)"/>
+        <path id="Newsreader16pt-Regular-4b" d="M 1350 2506 
+L 1350 381 
+L 1843 243 
+L 1843 0 
+L 253 0 
+L 253 243 
+L 771 381 
+L 771 2362 
+Q 720 2400 582 2481 
+Q 445 2563 227 2675 
+L 227 2790 
+L 1094 3168 
+L 1200 3168 
+L 1350 2506 
+z
+M 3360 2275 
+L 3360 381 
+L 3850 243 
+L 3850 0 
+L 2291 0 
+L 2291 243 
+L 2781 381 
+L 2781 2042 
+Q 2781 2237 2710 2360 
+Q 2640 2483 2494 2540 
+Q 2349 2598 2122 2598 
+Q 1907 2598 1691 2545 
+Q 1475 2493 1325 2406 
+L 1254 2547 
+Q 1494 2746 1657 2867 
+Q 1821 2989 1947 3051 
+Q 2074 3114 2192 3136 
+Q 2310 3158 2458 3158 
+Q 2774 3158 2972 3060 
+Q 3171 2963 3265 2768 
+Q 3360 2573 3360 2275 
+z
+M 5370 2182 
+L 5370 381 
+L 5891 243 
+L 5891 0 
+L 4301 0 
+L 4301 243 
+L 4790 381 
+L 4790 2038 
+Q 4790 2237 4718 2358 
+Q 4646 2480 4499 2539 
+Q 4352 2598 4125 2598 
+Q 3907 2598 3689 2544 
+Q 3472 2490 3322 2403 
+L 3251 2541 
+Q 3494 2742 3659 2864 
+Q 3824 2986 3950 3050 
+Q 4077 3114 4195 3136 
+Q 4314 3158 4461 3158 
+Q 4938 3158 5154 2910 
+Q 5370 2662 5370 2182 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-10"/>
+       <use xlink:href="#Newsreader16pt-Regular-47" transform="translate(65.75 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-54" transform="translate(96.796875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(155.25 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(208.046875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(233.09375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-46" transform="translate(280.6875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(344.1875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(403.234375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(447.53125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(487.6875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(512.734375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4b" transform="translate(560.328125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(654.421875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-49" transform="translate(713.46875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(771.71875 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="line2d_20">
+      <g>
+       <use xlink:href="#mbba5d5df3e" x="102.25225" y="236.062473" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_12">
+      <!-- Live Turn 2 warm -->
+      <g style="fill: #544562" transform="translate(21.758531 239.227004) scale(0.086 -0.086)">
+       <defs>
+        <path id="Newsreader16pt-Regular-18" d="M 2029 4243 
+L 2662 4243 
+L 2662 419 
+L 3293 269 
+L 3293 0 
+L 1398 0 
+L 1398 269 
+L 2029 419 
+L 2029 4243 
+z
+M 3955 4013 
+L 736 4013 
+L 954 4115 
+L 544 3072 
+L 179 3082 
+L 384 4710 
+L 640 4710 
+L 963 4381 
+L 602 4445 
+L 4090 4445 
+L 3728 4381 
+L 4051 4710 
+L 4307 4710 
+L 4512 3082 
+L 4147 3072 
+L 3738 4115 
+L 3955 4013 
+z
+" transform="scale(0.015625)"/>
+        <path id="Newsreader16pt-Regular-55" d="M 4406 2726 
+L 3936 2854 
+L 3936 3094 
+L 5168 3094 
+L 5168 2854 
+L 4797 2736 
+L 4013 -64 
+L 3555 -64 
+L 2589 2675 
+L 2794 2691 
+L 1773 -64 
+L 1315 -64 
+L 531 2691 
+L 70 2854 
+L 70 3094 
+L 1606 3094 
+L 1606 2854 
+L 1133 2714 
+L 1779 390 
+L 1590 390 
+L 2586 3158 
+L 3021 3158 
+L 3968 461 
+L 3811 461 
+L 4406 2726 
+z
+" transform="scale(0.015625)"/>
+        <path id="Newsreader16pt-Regular-3f" d="M 2563 1987 
+L 2480 1632 
+Q 1990 1555 1691 1475 
+Q 1392 1395 1235 1305 
+Q 1078 1216 1024 1109 
+Q 970 1002 970 864 
+Q 970 637 1110 520 
+Q 1251 403 1510 403 
+Q 1709 403 1869 478 
+Q 2029 554 2123 683 
+Q 2218 813 2218 970 
+L 2218 2125 
+Q 2218 2448 2074 2605 
+Q 1930 2762 1568 2762 
+Q 1398 2762 1246 2739 
+Q 1094 2717 963 2675 
+L 1178 2880 
+Q 1155 2762 1129 2666 
+Q 1104 2570 1077 2491 
+Q 1050 2413 1011 2346 
+Q 960 2243 877 2212 
+Q 794 2182 678 2182 
+Q 515 2182 428 2248 
+Q 342 2314 342 2410 
+Q 342 2515 449 2641 
+Q 557 2768 750 2885 
+Q 944 3002 1200 3075 
+Q 1456 3149 1757 3149 
+Q 2138 3149 2365 3038 
+Q 2592 2928 2693 2726 
+Q 2794 2525 2794 2243 
+L 2794 746 
+Q 2794 627 2830 553 
+Q 2867 480 2940 445 
+Q 3014 410 3120 410 
+Q 3194 410 3277 427 
+Q 3360 445 3446 474 
+L 3446 230 
+Q 3302 86 3134 17 
+Q 2966 -51 2816 -51 
+Q 2630 -51 2497 37 
+Q 2365 125 2294 304 
+Q 2224 483 2218 752 
+L 2240 762 
+Q 2202 512 2072 326 
+Q 1942 141 1737 38 
+Q 1533 -64 1267 -64 
+Q 832 -64 585 149 
+Q 339 362 339 755 
+Q 339 979 428 1158 
+Q 518 1338 755 1485 
+Q 992 1632 1430 1753 
+Q 1869 1875 2563 1987 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-10"/>
+       <use xlink:href="#Newsreader16pt-Regular-47" transform="translate(65.75 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-54" transform="translate(96.796875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(155.25 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(208.046875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-18" transform="translate(230.1875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-53" transform="translate(300.890625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(362.09375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4c" transform="translate(406.390625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(471.1875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-cb" transform="translate(496.234375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(557.890625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-55" transform="translate(580.734375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(662.03125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(716.1875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4b" transform="translate(760.484375 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_3">
+     <g id="line2d_21">
+      <g>
+       <use xlink:href="#mbba5d5df3e" x="102.25225" y="198.014158" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_13">
+      <!-- Copy-edit greedy -->
+      <g style="fill: #544562" transform="translate(24.10875 201.174658) scale(0.086 -0.086)">
+       <defs>
+        <path id="Newsreader16pt-Regular-7" d="M 2893 374 
+Q 3174 374 3460 427 
+Q 3747 480 4006 579 
+L 3654 285 
+L 4096 1325 
+L 4442 1325 
+L 4320 202 
+Q 4083 86 3694 11 
+Q 3306 -64 2867 -64 
+Q 2272 -64 1805 81 
+Q 1338 227 1013 513 
+Q 688 800 521 1222 
+Q 355 1645 358 2195 
+Q 365 2928 665 3445 
+Q 966 3962 1532 4235 
+Q 2099 4509 2902 4509 
+Q 3197 4509 3446 4465 
+Q 3696 4422 3962 4346 
+L 3760 4326 
+L 4074 4656 
+L 4342 4656 
+L 4403 3050 
+L 4026 3040 
+L 3686 4035 
+L 3843 3818 
+Q 3568 3958 3341 4009 
+Q 3114 4061 2832 4061 
+Q 2371 4061 2033 3950 
+Q 1696 3840 1475 3622 
+Q 1254 3405 1145 3088 
+Q 1037 2771 1024 2358 
+Q 1014 1872 1144 1501 
+Q 1274 1130 1523 878 
+Q 1773 627 2121 500 
+Q 2470 374 2893 374 
+z
+" transform="scale(0.015625)"/>
+        <path id="Newsreader16pt-Regular-57" d="M 2272 448 
+L 1878 -83 
+L 538 2691 
+L 77 2854 
+L 77 3094 
+L 1670 3094 
+L 1670 2854 
+L 1190 2714 
+L 2272 448 
+z
+M 886 -1558 
+Q 640 -1558 505 -1444 
+Q 371 -1331 371 -1123 
+Q 371 -1034 403 -965 
+Q 435 -896 484 -856 
+Q 534 -816 579 -816 
+Q 627 -816 720 -838 
+Q 813 -861 917 -883 
+Q 1021 -906 1104 -906 
+Q 1229 -906 1329 -845 
+Q 1430 -784 1526 -645 
+Q 1622 -506 1725 -278 
+L 1936 221 
+L 2022 429 
+L 2906 2726 
+L 2442 2854 
+L 2442 3094 
+L 3712 3094 
+L 3712 2854 
+L 3334 2736 
+L 1933 -624 
+Q 1792 -963 1645 -1168 
+Q 1498 -1373 1315 -1465 
+Q 1133 -1558 886 -1558 
+z
+" transform="scale(0.015625)"/>
+        <path id="Newsreader16pt-Regular-99" d="M 451 1830 
+L 2022 1830 
+L 2022 1328 
+L 451 1328 
+L 451 1830 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-7"/>
+       <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(74.796875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(133.84375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-57" transform="translate(195.046875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-99" transform="translate(251.046875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(289.703125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(342.5 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-47" transform="translate(405.5 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(437.453125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(477.609375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-45" transform="translate(502.65625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(558.40625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(600.65625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(653.453125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(706.25 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-57" transform="translate(767.5 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_4">
+     <g id="line2d_22">
+      <g>
+       <use xlink:href="#mbba5d5df3e" x="102.25225" y="159.965842" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_14">
+      <!-- Copy-edit sampled -->
+      <g style="fill: #544562" transform="translate(17.130656 163.126342) scale(0.086 -0.086)">
+       <defs>
+        <path id="Newsreader16pt-Regular-4a" d="M 1274 381 
+L 1776 243 
+L 1776 0 
+L 179 0 
+L 179 243 
+L 698 381 
+L 698 3981 
+Q 656 4010 553 4054 
+Q 451 4099 321 4152 
+Q 192 4205 67 4250 
+L 67 4442 
+L 1216 4678 
+L 1328 4678 
+L 1274 4070 
+L 1274 381 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-7"/>
+       <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(74.796875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(133.84375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-57" transform="translate(195.046875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-99" transform="translate(251.046875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(289.703125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(342.5 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-47" transform="translate(405.5 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(437.453125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(477.609375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(502.65625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(550.25 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4b" transform="translate(604.40625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(698.5 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(762 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(792.59375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(845.390625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_5">
+     <g id="line2d_23">
+      <g>
+       <use xlink:href="#mbba5d5df3e" x="102.25225" y="121.917527" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_15">
+      <!-- Short sampled mean -->
+      <g style="fill: #544562" transform="translate(10.08 125.078027) scale(0.086 -0.086)">
+       <defs>
+        <path id="Newsreader16pt-Regular-17" d="M 3226 4237 
+L 2758 4330 
+L 3075 4656 
+L 3347 4656 
+L 3414 3117 
+L 3030 3110 
+L 2675 4064 
+L 2848 3869 
+Q 2653 4000 2453 4053 
+Q 2253 4106 2016 4106 
+Q 1565 4106 1305 3942 
+Q 1046 3779 1046 3424 
+Q 1046 3210 1137 3072 
+Q 1229 2934 1389 2844 
+Q 1549 2755 1757 2697 
+Q 1965 2640 2198 2582 
+Q 2432 2525 2672 2448 
+Q 2912 2371 3115 2235 
+Q 3318 2099 3441 1867 
+Q 3565 1635 3565 1270 
+Q 3565 806 3347 512 
+Q 3130 218 2731 77 
+Q 2333 -64 1782 -64 
+Q 1424 -64 1142 -29 
+Q 861 6 570 112 
+L 349 1360 
+L 742 1360 
+L 1347 134 
+L 720 605 
+Q 995 470 1225 411 
+Q 1456 352 1766 352 
+Q 2163 352 2428 433 
+Q 2694 515 2827 691 
+Q 2960 867 2960 1155 
+Q 2960 1395 2851 1547 
+Q 2742 1699 2556 1792 
+Q 2371 1885 2145 1947 
+Q 1920 2010 1686 2070 
+Q 1453 2134 1233 2217 
+Q 1014 2301 840 2435 
+Q 666 2570 563 2781 
+Q 461 2992 461 3309 
+Q 461 3699 649 3966 
+Q 838 4234 1198 4371 
+Q 1558 4509 2067 4509 
+Q 2390 4509 2665 4445 
+Q 2941 4381 3226 4237 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-17"/>
+       <use xlink:href="#Newsreader16pt-Regular-46" transform="translate(61.703125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(125.203125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(184.25 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(228.546875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(268.703125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(293.75 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(341.34375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4b" transform="translate(395.5 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(489.59375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(553.09375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(583.6875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(636.484375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(699.484375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4b" transform="translate(724.53125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(818.625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(871.421875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4c" transform="translate(925.578125 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_6">
+     <g id="line2d_24">
+      <g>
+       <use xlink:href="#mbba5d5df3e" x="102.25225" y="83.869212" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_16">
+      <!-- Short greedy mean -->
+      <g style="fill: #544562" transform="translate(17.259656 87.029712) scale(0.086 -0.086)">
+       <use xlink:href="#Newsreader16pt-Regular-17"/>
+       <use xlink:href="#Newsreader16pt-Regular-46" transform="translate(61.703125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(125.203125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(184.25 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(228.546875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(268.703125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-45" transform="translate(293.75 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(349.5 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(391.75 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(444.546875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(497.34375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-57" transform="translate(558.59375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(616 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4b" transform="translate(641.046875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(735.140625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(787.9375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4c" transform="translate(842.09375 0)"/>
+      </g>
+     </g>
+    </g>
+   </g>
+   <g id="patch_3">
+    <path d="M 102.25225 287.808182 
+L 161.901152 287.808182 
+L 161.901152 274.110788 
+L 102.25225 274.110788 
+z
+" clip-path="url(#p2b58051a30)" style="fill: #9d938b"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 102.25225 249.759866 
+L 158.826466 249.759866 
+L 158.826466 236.062473 
+L 102.25225 236.062473 
+z
+" clip-path="url(#p2b58051a30)" style="fill: #9d938b"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 102.25225 211.711551 
+L 167.312598 211.711551 
+L 167.312598 198.014158 
+L 102.25225 198.014158 
+z
+" clip-path="url(#p2b58051a30)" style="fill: #9d938b"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 102.25225 173.663236 
+L 168.849941 173.663236 
+L 168.849941 159.965842 
+L 102.25225 159.965842 
+z
+" clip-path="url(#p2b58051a30)" style="fill: #9d938b"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 102.25225 135.614921 
+L 164.26866 135.614921 
+L 164.26866 121.917527 
+L 102.25225 121.917527 
+z
+" clip-path="url(#p2b58051a30)" style="fill: #9d938b"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 102.25225 97.566605 
+L 163.838204 97.566605 
+L 163.838204 83.869212 
+L 102.25225 83.869212 
+z
+" clip-path="url(#p2b58051a30)" style="fill: #9d938b"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 102.25225 274.110788 
+L 319.325057 274.110788 
+L 319.325057 260.413395 
+L 102.25225 260.413395 
+z
+" clip-path="url(#p2b58051a30)" style="fill: #245a48"/>
+   </g>
+   <g id="patch_10">
+    <path d="M 102.25225 236.062473 
+L 225.854613 236.062473 
+L 225.854613 222.365079 
+L 102.25225 222.365079 
+z
+" clip-path="url(#p2b58051a30)" style="fill: #245a48"/>
+   </g>
+   <g id="patch_11">
+    <path d="M 102.25225 198.014158 
+L 203.962851 198.014158 
+L 203.962851 184.316764 
+L 102.25225 184.316764 
+z
+" clip-path="url(#p2b58051a30)" style="fill: #245a48"/>
+   </g>
+   <g id="patch_12">
+    <path d="M 102.25225 159.965842 
+L 220.074204 159.965842 
+L 220.074204 146.268449 
+L 102.25225 146.268449 
+z
+" clip-path="url(#p2b58051a30)" style="fill: #245a48"/>
+   </g>
+   <g id="patch_13">
+    <path d="M 102.25225 121.917527 
+L 240.797585 121.917527 
+L 240.797585 108.220134 
+L 102.25225 108.220134 
+z
+" clip-path="url(#p2b58051a30)" style="fill: #245a48"/>
+   </g>
+   <g id="patch_14">
+    <path d="M 102.25225 83.869212 
+L 252.850353 83.869212 
+L 252.850353 70.171818 
+L 102.25225 70.171818 
+z
+" clip-path="url(#p2b58051a30)" style="fill: #245a48"/>
+   </g>
+   <g id="patch_15">
+    <path d="M 102.25225 298.69 
+L 102.25225 59.29 
+" style="fill: none; stroke: #d6cebe; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_16">
+    <path d="M 102.25225 298.69 
+L 372.824587 298.69 
+" style="fill: none; stroke: #d6cebe; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_17">
+    <!-- 70.6 (3.64x) -->
+    <g style="fill: #245a48" transform="translate(323.01468 269.142092) scale(0.08 -0.08)">
+     <defs>
+      <path id="Newsreader16pt-Regular-98" d="M 899 1072 
+Q 1158 1072 1316 918 
+Q 1475 765 1475 506 
+Q 1475 246 1316 91 
+Q 1158 -64 899 -64 
+Q 637 -64 478 91 
+Q 320 246 320 506 
+Q 320 765 478 918 
+Q 637 1072 899 1072 
+z
+" transform="scale(0.015625)"/>
+      <path id="Newsreader16pt-Regular-56" d="M 3546 400 
+L 3917 259 
+L 3917 0 
+L 2182 0 
+L 2182 259 
+L 2454 358 
+L 1670 1331 
+L 1587 1430 
+L 515 2720 
+L 144 2861 
+L 144 3120 
+L 1882 3120 
+L 1882 2861 
+L 1606 2762 
+L 2301 1901 
+L 2384 1805 
+L 3546 400 
+z
+M 1933 1411 
+L 1066 365 
+L 1446 259 
+L 1446 0 
+L 102 0 
+L 102 259 
+L 454 374 
+L 1555 1648 
+L 2019 1754 
+L 2829 2758 
+L 2451 2861 
+L 2451 3120 
+L 3773 3120 
+L 3773 2861 
+L 3424 2749 
+L 2384 1514 
+L 1933 1411 
+z
+" transform="scale(0.015625)"/>
+     </defs>
+     <use xlink:href="#Newsreader16pt-Regular-d0"/>
+     <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(66.59375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(133.1875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(161.234375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(227.828125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b4" transform="translate(251.875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cc" transform="translate(286.03125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(352.625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(380.671875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cd" transform="translate(447.265625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-56" transform="translate(513.859375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(575.8125 0)"/>
+    </g>
+   </g>
+   <g id="text_18">
+    <!-- 19.4 -->
+    <g style="fill: #544562" transform="translate(165.590774 282.745485) scale(0.076 -0.076)">
+     <defs>
+      <path id="Newsreader16pt-Regular-d2" d="M 909 -157 
+L 774 150 
+Q 1254 330 1609 517 
+Q 1965 704 2206 918 
+Q 2448 1133 2595 1390 
+Q 2742 1648 2806 1965 
+Q 2870 2282 2870 2678 
+Q 2870 3136 2758 3457 
+Q 2646 3779 2427 3947 
+Q 2208 4115 1885 4115 
+Q 1587 4115 1382 4003 
+Q 1177 3891 1070 3686 
+Q 963 3482 963 3197 
+Q 963 2880 1073 2677 
+Q 1184 2474 1379 2378 
+Q 1574 2282 1830 2282 
+Q 1997 2282 2153 2318 
+Q 2310 2355 2451 2430 
+Q 2592 2506 2707 2618 
+Q 2822 2730 2902 2877 
+L 3017 2835 
+Q 2899 2570 2742 2379 
+Q 2585 2189 2403 2067 
+Q 2221 1946 2017 1888 
+Q 1814 1830 1600 1830 
+Q 1232 1830 956 1974 
+Q 681 2118 529 2401 
+Q 377 2685 377 3101 
+Q 377 3523 566 3840 
+Q 755 4157 1104 4333 
+Q 1453 4509 1926 4509 
+Q 2448 4509 2793 4277 
+Q 3139 4045 3310 3637 
+Q 3481 3229 3481 2701 
+Q 3481 2307 3399 1964 
+Q 3318 1622 3135 1324 
+Q 2953 1027 2655 768 
+Q 2358 509 1926 278 
+Q 1494 48 909 -157 
+z
+" transform="scale(0.015625)"/>
+     </defs>
+     <use xlink:href="#Newsreader16pt-Regular-ca"/>
+     <use xlink:href="#Newsreader16pt-Regular-d2" transform="translate(61.65625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(123.3125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cd" transform="translate(149.265625 0)"/>
+    </g>
+   </g>
+   <g id="text_19">
+    <!-- 40.2 (2.18x) -->
+    <g style="fill: #245a48" transform="translate(229.544236 231.093776) scale(0.08 -0.08)">
+     <use xlink:href="#Newsreader16pt-Regular-cd"/>
+     <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(66.59375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(133.1875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cb" transform="translate(161.234375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(227.828125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b4" transform="translate(251.875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cb" transform="translate(286.03125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(352.625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(380.671875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-d1" transform="translate(447.265625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-56" transform="translate(513.859375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(575.8125 0)"/>
+    </g>
+   </g>
+   <g id="text_20">
+    <!-- 18.4 -->
+    <g style="fill: #544562" transform="translate(162.516089 244.69717) scale(0.076 -0.076)">
+     <use xlink:href="#Newsreader16pt-Regular-ca"/>
+     <use xlink:href="#Newsreader16pt-Regular-d1" transform="translate(61.65625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(123.3125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cd" transform="translate(149.265625 0)"/>
+    </g>
+   </g>
+   <g id="text_21">
+    <!-- 33.1 (1.56x) -->
+    <g style="fill: #245a48" transform="translate(207.652474 193.045461) scale(0.08 -0.08)">
+     <use xlink:href="#Newsreader16pt-Regular-cc"/>
+     <use xlink:href="#Newsreader16pt-Regular-cc" transform="translate(66.59375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(133.1875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(161.234375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(227.828125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b4" transform="translate(251.875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(286.03125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(352.625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-ce" transform="translate(380.671875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(447.265625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-56" transform="translate(513.859375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(575.8125 0)"/>
+    </g>
+   </g>
+   <g id="text_22">
+    <!-- 21.2 -->
+    <g style="fill: #544562" transform="translate(171.002221 206.648854) scale(0.076 -0.076)">
+     <use xlink:href="#Newsreader16pt-Regular-cb"/>
+     <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(61.65625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(123.3125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cb" transform="translate(149.265625 0)"/>
+    </g>
+   </g>
+   <g id="text_23">
+    <!-- 38.3 (1.77x) -->
+    <g style="fill: #245a48" transform="translate(223.763827 154.997146) scale(0.08 -0.08)">
+     <use xlink:href="#Newsreader16pt-Regular-cc"/>
+     <use xlink:href="#Newsreader16pt-Regular-d1" transform="translate(66.59375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(133.1875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cc" transform="translate(161.234375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(227.828125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b4" transform="translate(251.875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(286.03125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(352.625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-d0" transform="translate(380.671875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-d0" transform="translate(447.265625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-56" transform="translate(513.859375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(575.8125 0)"/>
+    </g>
+   </g>
+   <g id="text_24">
+    <!-- 21.7 -->
+    <g style="fill: #544562" transform="translate(172.539564 168.600539) scale(0.076 -0.076)">
+     <use xlink:href="#Newsreader16pt-Regular-cb"/>
+     <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(61.65625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(123.3125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-d0" transform="translate(149.265625 0)"/>
+    </g>
+   </g>
+   <g id="text_25">
+    <!-- 45.1 (2.23x) -->
+    <g style="fill: #245a48" transform="translate(244.487208 116.94883) scale(0.08 -0.08)">
+     <use xlink:href="#Newsreader16pt-Regular-cd"/>
+     <use xlink:href="#Newsreader16pt-Regular-ce" transform="translate(66.59375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(133.1875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(161.234375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(227.828125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b4" transform="translate(251.875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cb" transform="translate(286.03125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(352.625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cb" transform="translate(380.671875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cc" transform="translate(447.265625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-56" transform="translate(513.859375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(575.8125 0)"/>
+    </g>
+   </g>
+   <g id="text_26">
+    <!-- 20.2 -->
+    <g style="fill: #544562" transform="translate(167.958282 130.552224) scale(0.076 -0.076)">
+     <use xlink:href="#Newsreader16pt-Regular-cb"/>
+     <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(123.3125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cb" transform="translate(149.265625 0)"/>
+    </g>
+   </g>
+   <g id="text_27">
+    <!-- 49.0 (2.45x) -->
+    <g style="fill: #245a48" transform="translate(256.539976 78.900515) scale(0.08 -0.08)">
+     <use xlink:href="#Newsreader16pt-Regular-cd"/>
+     <use xlink:href="#Newsreader16pt-Regular-d2" transform="translate(66.59375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(133.1875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(161.234375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(227.828125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b4" transform="translate(251.875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cb" transform="translate(286.03125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(352.625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cd" transform="translate(380.671875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-ce" transform="translate(447.265625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-56" transform="translate(513.859375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(575.8125 0)"/>
+    </g>
+   </g>
+   <g id="text_28">
+    <!-- 20.0 -->
+    <g style="fill: #544562" transform="translate(167.527826 92.503908) scale(0.076 -0.076)">
+     <use xlink:href="#Newsreader16pt-Regular-cb"/>
+     <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(123.3125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(149.265625 0)"/>
+    </g>
+   </g>
+   <g id="text_29">
+    <!-- A. Decode throughput across six workloads -->
+    <g style="fill: #352541" transform="translate(102.25225 49.29) scale(0.102 -0.102)">
+     <defs>
+      <path id="Newsreader16pt-Regular-5" d="M 1318 1405 
+L 1318 1952 
+L 3600 1952 
+L 3600 1405 
+L 1318 1405 
+z
+M 4810 464 
+L 5363 298 
+L 5363 0 
+L 3149 0 
+L 3149 298 
+L 3702 445 
+L 2326 3942 
+L 2474 3942 
+L 1194 448 
+L 1731 298 
+L 1731 0 
+L 19 0 
+L 19 298 
+L 541 445 
+L 2118 4483 
+L 3171 4483 
+L 4810 464 
+z
+" transform="scale(0.015625)"/>
+     </defs>
+     <use xlink:href="#Newsreader16pt-Regular-5"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(83.75 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(110 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-8" transform="translate(134.046875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(217.75 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-41" transform="translate(273.09375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(326 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(387.046875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(452.796875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(508.140625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(531.6875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-46" transform="translate(576.6875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(643.640625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(691.296875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-53" transform="translate(752.34375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-45" transform="translate(817.84375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-46" transform="translate(876.390625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(943.34375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-53" transform="translate(1009.4375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(1074.9375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1119.9375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(1143.984375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-41" transform="translate(1201.78125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(1254.9375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(1302.59375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(1363.640625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(1413.640625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1464.1875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(1488.234375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-47" transform="translate(1538.78125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-56" transform="translate(1573.9375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1635.890625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-55" transform="translate(1657.9375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(1744 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(1805.046875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-49" transform="translate(1853.703125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(1920.25 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(1954 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(2015.046875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(2072.84375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(2138.59375 0)"/>
+    </g>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="patch_17">
+    <path d="M 466.371646 298.69 
+L 688.15225 298.69 
+L 688.15225 59.29 
+L 466.371646 59.29 
+z
+" style="fill: #f8f4e9"/>
+   </g>
+   <g id="matplotlib.axis_3">
+    <g id="xtick_10">
+     <g id="line2d_25">
+      <path d="M 466.371646 298.69 
+L 466.371646 59.29 
+" clip-path="url(#p11a09e972b)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_26">
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="466.371646" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_30">
+      <!-- 0 -->
+      <g style="fill: #544562" transform="translate(463.751255 311.9375) scale(0.085 -0.085)">
+       <use xlink:href="#Newsreader16pt-Regular-c9"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_11">
+     <g id="line2d_27">
+      <path d="M 502.142711 298.69 
+L 502.142711 59.29 
+" clip-path="url(#p11a09e972b)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_28">
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="502.142711" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_31">
+      <!-- 10 -->
+      <g style="fill: #544562" transform="translate(496.90193 311.9375) scale(0.085 -0.085)">
+       <use xlink:href="#Newsreader16pt-Regular-ca"/>
+       <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_12">
+     <g id="line2d_29">
+      <path d="M 537.913776 298.69 
+L 537.913776 59.29 
+" clip-path="url(#p11a09e972b)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_30">
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="537.913776" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_32">
+      <!-- 20 -->
+      <g style="fill: #544562" transform="translate(532.672995 311.9375) scale(0.085 -0.085)">
+       <use xlink:href="#Newsreader16pt-Regular-cb"/>
+       <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_13">
+     <g id="line2d_31">
+      <path d="M 573.684841 298.69 
+L 573.684841 59.29 
+" clip-path="url(#p11a09e972b)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_32">
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="573.684841" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_33">
+      <!-- 30 -->
+      <g style="fill: #544562" transform="translate(568.44406 311.9375) scale(0.085 -0.085)">
+       <use xlink:href="#Newsreader16pt-Regular-cc"/>
+       <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_14">
+     <g id="line2d_33">
+      <path d="M 609.455907 298.69 
+L 609.455907 59.29 
+" clip-path="url(#p11a09e972b)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_34">
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="609.455907" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_34">
+      <!-- 40 -->
+      <g style="fill: #544562" transform="translate(604.215125 311.9375) scale(0.085 -0.085)">
+       <use xlink:href="#Newsreader16pt-Regular-cd"/>
+       <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_15">
+     <g id="line2d_35">
+      <path d="M 645.226972 298.69 
+L 645.226972 59.29 
+" clip-path="url(#p11a09e972b)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_36">
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="645.226972" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_35">
+      <!-- 50 -->
+      <g style="fill: #544562" transform="translate(639.986191 311.9375) scale(0.085 -0.085)">
+       <use xlink:href="#Newsreader16pt-Regular-ce"/>
+       <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_16">
+     <g id="line2d_37">
+      <path d="M 680.998037 298.69 
+L 680.998037 59.29 
+" clip-path="url(#p11a09e972b)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_38">
+      <g>
+       <use xlink:href="#mdf5e39a6d0" x="680.998037" y="298.69" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_36">
+      <!-- 60 -->
+      <g style="fill: #544562" transform="translate(675.757256 311.9375) scale(0.085 -0.085)">
+       <use xlink:href="#Newsreader16pt-Regular-cf"/>
+       <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="text_37">
+     <!-- Cold prefill time (seconds, lower is faster) -->
+     <g style="fill: #352541" transform="translate(483.64687 325.1725) scale(0.095 -0.095)">
+      <defs>
+       <path id="Newsreader16pt-Regular-fe" d="M 2592 2666 
+L 931 2666 
+L 787 2589 
+L 192 2755 
+L 192 2925 
+L 838 3146 
+L 1059 3094 
+L 2694 3094 
+L 3274 3158 
+L 3418 3158 
+L 3379 2506 
+L 3379 381 
+L 3882 243 
+L 3882 0 
+L 2285 0 
+L 2285 243 
+L 2803 381 
+L 2803 2707 
+L 2592 2666 
+z
+M 1366 381 
+L 1904 243 
+L 1904 0 
+L 269 0 
+L 269 243 
+L 787 381 
+L 787 3280 
+Q 787 3635 905 3899 
+Q 1024 4163 1235 4336 
+Q 1446 4509 1729 4593 
+Q 2013 4678 2346 4678 
+Q 2691 4678 2904 4620 
+Q 3117 4563 3216 4460 
+Q 3315 4358 3315 4224 
+Q 3315 4115 3264 4033 
+Q 3213 3952 3123 3907 
+Q 3034 3862 2918 3862 
+Q 2848 3862 2776 3928 
+Q 2704 3994 2614 4078 
+Q 2525 4163 2409 4227 
+Q 2294 4291 2147 4291 
+Q 1914 4291 1738 4212 
+Q 1562 4134 1464 3963 
+Q 1366 3792 1366 3520 
+L 1366 381 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-94" d="M 182 -925 
+Q 509 -675 637 -483 
+Q 765 -291 765 -112 
+Q 765 -6 704 69 
+Q 643 144 563 201 
+Q 483 259 422 308 
+Q 362 358 362 416 
+Q 362 621 482 742 
+Q 602 864 819 864 
+Q 1046 864 1174 734 
+Q 1302 605 1302 333 
+Q 1302 150 1252 -24 
+Q 1203 -198 1094 -374 
+Q 986 -550 803 -736 
+Q 621 -922 352 -1130 
+L 182 -925 
+z
+" transform="scale(0.015625)"/>
+       <path id="Newsreader16pt-Regular-44" d="M 931 2666 
+L 787 2589 
+L 192 2755 
+L 192 2925 
+L 838 3146 
+L 954 3094 
+L 2483 3094 
+L 2464 2666 
+L 931 2666 
+z
+M 1366 381 
+L 1949 243 
+L 1949 0 
+L 269 0 
+L 269 243 
+L 787 381 
+L 787 3280 
+Q 787 3635 905 3899 
+Q 1024 4163 1235 4336 
+Q 1446 4509 1729 4593 
+Q 2013 4678 2346 4678 
+Q 2605 4678 2781 4646 
+Q 2957 4614 3062 4553 
+Q 3168 4493 3214 4411 
+Q 3261 4330 3261 4234 
+Q 3261 4070 3157 3976 
+Q 3053 3882 2893 3882 
+Q 2829 3882 2766 3942 
+Q 2704 4003 2625 4086 
+Q 2547 4170 2432 4230 
+Q 2317 4291 2147 4291 
+Q 1901 4291 1726 4211 
+Q 1552 4131 1459 3960 
+Q 1366 3789 1366 3520 
+L 1366 381 
+z
+" transform="scale(0.015625)"/>
+      </defs>
+      <use xlink:href="#Newsreader16pt-Regular-7"/>
+      <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(74.796875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(133.84375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(164.4375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(227.4375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(252.484375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(315.984375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(358.234375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-fe" transform="translate(411.03125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(474.53125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(505.125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(535.71875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(560.765625 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-47" transform="translate(600.921875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4b" transform="translate(632.875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(726.96875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(779.765625 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-b4" transform="translate(804.8125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(836.8125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(884.40625 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-41" transform="translate(937.203125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(987.140625 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4c" transform="translate(1046.1875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(1110.984375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(1173.984375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-94" transform="translate(1221.234375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1244.78125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(1269.828125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(1300.421875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-55" transform="translate(1357.71875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(1438.46875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(1491.265625 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1533.21875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-47" transform="translate(1558.265625 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(1590.21875 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1637.8125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-44" transform="translate(1662.859375 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(1702.40625 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(1756.5625 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(1804.15625 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(1843.65625 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(1896.453125 0)"/>
+      <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(1938.09375 0)"/>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_4">
+    <g id="ytick_7">
+     <g id="line2d_39">
+      <g>
+       <use xlink:href="#mbba5d5df3e" x="466.371646" y="274.027713" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_38">
+      <!-- Default stack -->
+      <g style="fill: #544562" transform="translate(405.808521 272.914713) scale(0.084 -0.084)">
+       <use xlink:href="#Newsreader16pt-Regular-8"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(80.796875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-44" transform="translate(133.59375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(173.140625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-53" transform="translate(227.296875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(288.5 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(319.09375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(359.25 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(384.296875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(431.890625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(471.703125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-41" transform="translate(525.859375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-49" transform="translate(576.203125 0)"/>
+      </g>
+      <!-- (68 shapes, BF16) -->
+      <g style="fill: #544562" transform="translate(387.992646 281.314713) scale(0.084 -0.084)">
+       <defs>
+        <path id="Newsreader16pt-Regular-6" d="M 1277 4013 
+L 1277 4445 
+L 2528 4445 
+Q 3030 4445 3332 4312 
+Q 3635 4179 3769 3944 
+Q 3904 3709 3904 3398 
+Q 3904 2963 3648 2691 
+Q 3392 2419 2915 2374 
+L 2918 2432 
+Q 3498 2400 3811 2105 
+Q 4125 1811 4125 1341 
+Q 4125 931 3961 630 
+Q 3798 330 3441 165 
+Q 3085 0 2496 0 
+L 1277 0 
+L 1277 432 
+L 2480 432 
+Q 2810 432 3030 517 
+Q 3251 602 3361 797 
+Q 3472 992 3472 1318 
+Q 3472 1571 3376 1756 
+Q 3280 1942 3065 2044 
+Q 2851 2147 2506 2147 
+L 1267 2147 
+L 1280 2579 
+L 2496 2579 
+Q 2870 2579 3076 2755 
+Q 3283 2931 3283 3322 
+Q 3283 3546 3196 3698 
+Q 3110 3850 2921 3931 
+Q 2733 4013 2422 4013 
+L 1277 4013 
+z
+M 342 0 
+L 342 269 
+L 909 419 
+L 909 4026 
+L 342 4179 
+L 342 4445 
+L 1542 4445 
+L 1542 0 
+L 342 0 
+z
+" transform="scale(0.015625)"/>
+        <path id="Newsreader16pt-Regular-a" d="M 3152 2966 
+L 3152 2122 
+L 3152 1277 
+L 2794 1277 
+L 2733 1910 
+L 1181 1910 
+L 1181 2342 
+L 2733 2342 
+L 2794 2966 
+L 3152 2966 
+z
+M 3664 4646 
+L 3914 4646 
+L 3984 3194 
+L 3635 3184 
+L 3286 4214 
+L 3597 4013 
+L 1142 4013 
+L 1142 4445 
+L 3382 4445 
+L 3664 4646 
+z
+M 1549 4445 
+L 1549 419 
+L 2134 269 
+L 2134 0 
+L 326 0 
+L 326 269 
+L 912 419 
+L 912 4026 
+L 326 4179 
+L 326 4445 
+L 1549 4445 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-b4"/>
+       <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(32.75 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-d1" transform="translate(94.40625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(156.0625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(181.109375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-46" transform="translate(228.703125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(292.203125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(346.359375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(409.859375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(462.65625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-94" transform="translate(509.90625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(533.453125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-6" transform="translate(558.5 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-a" transform="translate(628.140625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(693.6875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(755.34375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(817 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_8">
+     <g id="line2d_40">
+      <g>
+       <use xlink:href="#mbba5d5df3e" x="466.371646" y="226.508857" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_39">
+      <!-- v1 ANE+GPU -->
+      <g style="fill: #544562" transform="translate(403.913271 225.395857) scale(0.084 -0.084)">
+       <defs>
+        <path id="Newsreader16pt-Regular-12" d="M 909 419 
+L 909 4010 
+L 336 4179 
+L 336 4445 
+L 1718 4445 
+L 4214 458 
+L 4013 291 
+L 4013 4026 
+L 3392 4179 
+L 3392 4445 
+L 5050 4445 
+L 5050 4179 
+L 4480 4026 
+L 4480 -19 
+L 3818 -19 
+L 1254 4042 
+L 1376 4080 
+L 1376 419 
+L 1997 269 
+L 1997 0 
+L 339 0 
+L 339 269 
+L 909 419 
+z
+" transform="scale(0.015625)"/>
+        <path id="Newsreader16pt-Regular-9" d="M 3165 3142 
+L 3165 2317 
+L 3165 1494 
+L 2806 1494 
+L 2749 2106 
+L 1174 2106 
+L 1174 2538 
+L 2749 2538 
+L 2806 3142 
+L 3165 3142 
+z
+M 4083 3248 
+L 3734 3238 
+L 3386 4214 
+L 3613 4013 
+L 1174 4013 
+L 1174 4445 
+L 3478 4445 
+L 3760 4646 
+L 4016 4646 
+L 4083 3248 
+z
+M 3382 227 
+L 3898 1328 
+L 4227 1315 
+L 3987 -218 
+L 3699 -218 
+L 3488 0 
+L 1174 0 
+L 1174 432 
+L 3574 432 
+L 3382 227 
+z
+M 326 0 
+L 326 269 
+L 912 419 
+L 912 4026 
+L 326 4179 
+L 326 4445 
+L 1549 4445 
+L 1549 0 
+L 326 0 
+z
+" transform="scale(0.015625)"/>
+        <path id="Newsreader16pt-Regular-ee" d="M 1536 2874 
+L 1965 2874 
+L 1965 262 
+L 1536 262 
+L 1536 2874 
+z
+M 3056 1782 
+L 3056 1354 
+L 445 1354 
+L 445 1782 
+L 3056 1782 
+z
+" transform="scale(0.015625)"/>
+        <path id="Newsreader16pt-Regular-b" d="M 4442 646 
+L 4758 547 
+L 4758 339 
+Q 4518 214 4201 123 
+Q 3885 32 3539 -16 
+Q 3194 -64 2867 -64 
+Q 2275 -64 1806 81 
+Q 1338 227 1014 513 
+Q 691 800 523 1222 
+Q 355 1645 358 2195 
+Q 365 2928 667 3446 
+Q 970 3965 1536 4238 
+Q 2102 4512 2906 4512 
+Q 3213 4512 3464 4465 
+Q 3715 4419 3974 4342 
+L 3760 4326 
+L 4077 4656 
+L 4346 4656 
+L 4410 3094 
+L 4032 3085 
+L 3677 4058 
+L 3901 3782 
+Q 3626 3936 3384 3998 
+Q 3142 4061 2838 4061 
+Q 2374 4061 2036 3950 
+Q 1699 3840 1476 3622 
+Q 1254 3405 1145 3089 
+Q 1037 2774 1024 2358 
+Q 1011 1709 1240 1267 
+Q 1469 826 1893 600 
+Q 2317 374 2877 374 
+Q 3085 374 3299 406 
+Q 3514 438 3709 507 
+Q 3904 576 4042 682 
+L 3808 154 
+L 3808 1658 
+L 3104 1814 
+L 3104 2083 
+L 4912 2083 
+L 4912 1814 
+L 4442 1664 
+L 4442 646 
+z
+" transform="scale(0.015625)"/>
+        <path id="Newsreader16pt-Regular-14" d="M 3379 3139 
+Q 3379 3430 3267 3624 
+Q 3155 3818 2883 3915 
+Q 2611 4013 2125 4013 
+L 1040 4013 
+L 1053 4445 
+L 2355 4445 
+Q 2976 4445 3344 4283 
+Q 3712 4122 3875 3834 
+Q 4038 3546 4038 3162 
+Q 4038 2781 3875 2477 
+Q 3712 2173 3358 1998 
+Q 3005 1824 2429 1824 
+L 1053 1824 
+L 1040 2256 
+L 2432 2256 
+Q 2723 2256 2934 2350 
+Q 3146 2445 3262 2640 
+Q 3379 2835 3379 3139 
+z
+M 1549 4445 
+L 1549 419 
+L 2134 269 
+L 2134 0 
+L 326 0 
+L 326 269 
+L 912 419 
+L 912 4026 
+L 326 4179 
+L 326 4445 
+L 1549 4445 
+z
+" transform="scale(0.015625)"/>
+        <path id="Newsreader16pt-Regular-19" d="M 4000 1594 
+L 4000 4026 
+L 3414 4179 
+L 3414 4445 
+L 5053 4445 
+L 5053 4179 
+L 4464 4026 
+L 4464 1635 
+Q 4464 1082 4256 702 
+Q 4048 323 3651 129 
+Q 3254 -64 2685 -64 
+Q 2064 -64 1643 128 
+Q 1222 320 1009 710 
+Q 797 1101 797 1693 
+L 797 4026 
+L 208 4179 
+L 208 4445 
+L 2019 4445 
+L 2019 4179 
+L 1430 4026 
+L 1430 1683 
+Q 1430 1254 1576 979 
+Q 1722 704 2011 571 
+Q 2301 438 2736 438 
+Q 3149 438 3430 561 
+Q 3712 685 3856 941 
+Q 4000 1197 4000 1594 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#Newsreader16pt-Regular-54"/>
+       <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(61.546875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(123.203125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-5" transform="translate(144.5 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-12" transform="translate(222.40625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-9" transform="translate(305.5625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-ee" transform="translate(375.8125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-b" transform="translate(430.46875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-14" transform="translate(511.3125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-19" transform="translate(577.96875 0)"/>
+      </g>
+      <!-- (12 shapes, kv8) -->
+      <g style="fill: #544562" transform="translate(394.317583 233.795857) scale(0.084 -0.084)">
+       <use xlink:href="#Newsreader16pt-Regular-b4"/>
+       <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(32.75 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-cb" transform="translate(94.40625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(156.0625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(181.109375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-46" transform="translate(228.703125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(292.203125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(346.359375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(409.859375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(462.65625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-94" transform="translate(509.90625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(533.453125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-49" transform="translate(558.5 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-54" transform="translate(618.5 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-d1" transform="translate(680.046875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(741.703125 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_9">
+     <g id="line2d_41">
+      <g>
+       <use xlink:href="#mbba5d5df3e" x="466.371646" y="178.99" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_40">
+      <!-- GPU lookup -->
+      <g style="fill: #544562" transform="translate(409.925833 177.877) scale(0.084 -0.084)">
+       <use xlink:href="#Newsreader16pt-Regular-b"/>
+       <use xlink:href="#Newsreader16pt-Regular-14" transform="translate(80.84375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-19" transform="translate(147.5 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(229.75 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(254.796875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(285.390625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(344.4375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-49" transform="translate(403.484375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-53" transform="translate(463.9375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(525.140625 0)"/>
+      </g>
+      <!-- (no drafter) -->
+      <g style="fill: #544562" transform="translate(413.302896 186.277) scale(0.084 -0.084)">
+       <use xlink:href="#Newsreader16pt-Regular-b4"/>
+       <use xlink:href="#Newsreader16pt-Regular-4c" transform="translate(32.203125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(97 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(156.046875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(181.09375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(244.09375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(286.84375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-44" transform="translate(341 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(381.75 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(421.25 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(474.046875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(515.6875 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_10">
+     <g id="line2d_42">
+      <g>
+       <use xlink:href="#mbba5d5df3e" x="466.371646" y="131.471143" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_41">
+      <!-- GPU BF16 ref -->
+      <g style="fill: #544562" transform="translate(402.743833 130.358143) scale(0.084 -0.084)">
+       <use xlink:href="#Newsreader16pt-Regular-b"/>
+       <use xlink:href="#Newsreader16pt-Regular-14" transform="translate(80.84375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-19" transform="translate(147.5 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(229.75 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-6" transform="translate(254.796875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-a" transform="translate(324.4375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(389.984375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(451.640625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(513.296875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(538.34375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(580.59375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-44" transform="translate(633.390625 0)"/>
+      </g>
+      <!-- (ref logits) -->
+      <g style="fill: #544562" transform="translate(418.167021 138.758143) scale(0.084 -0.084)">
+       <use xlink:href="#Newsreader16pt-Regular-b4"/>
+       <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(32.203125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(74.453125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-44" transform="translate(127.25 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(169.59375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(194.640625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(225.234375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-45" transform="translate(284.28125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-47" transform="translate(340.03125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(371.984375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(412.140625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(457.78125 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_11">
+     <g id="line2d_43">
+      <g>
+       <use xlink:href="#mbba5d5df3e" x="466.371646" y="83.952287" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_42">
+      <!-- Legacy dspark -->
+      <g style="fill: #544562" transform="translate(401.201646 82.839287) scale(0.084 -0.084)">
+       <use xlink:href="#Newsreader16pt-Regular-10"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(65.75 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-45" transform="translate(118.546875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(173.25 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-41" transform="translate(227.40625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-57" transform="translate(277.25 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(334.65625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(359.703125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(422.703125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(470.296875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(533.796875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(587.953125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-49" transform="translate(631.046875 0)"/>
+      </g>
+      <!-- (6.6 GB drafter) -->
+      <g style="fill: #544562" transform="translate(396.359833 91.239287) scale(0.084 -0.084)">
+       <use xlink:href="#Newsreader16pt-Regular-b4"/>
+       <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(32.75 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(94.40625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(120.359375 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(182.015625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-b" transform="translate(207.0625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-6" transform="translate(287.90625 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(357.75 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(382.796875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(445.796875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(488.546875 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-44" transform="translate(542.703125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(583.453125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(622.953125 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(675.75 0)"/>
+       <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(717.390625 0)"/>
+      </g>
+     </g>
+    </g>
+   </g>
+   <g id="patch_18">
+    <path d="M 466.371646 287.808182 
+L 526.145096 287.808182 
+L 526.145096 260.247245 
+L 466.371646 260.247245 
+z
+" clip-path="url(#p11a09e972b)" style="fill: #245a48; stroke: #d6cebe; stroke-width: 0.5; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_19">
+    <path d="M 466.371646 240.289325 
+L 558.052886 240.289325 
+L 558.052886 212.728388 
+L 466.371646 212.728388 
+z
+" clip-path="url(#p11a09e972b)" style="fill: #eda77d; stroke: #d6cebe; stroke-width: 0.5; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_20">
+    <path d="M 466.371646 192.770468 
+L 607.130787 192.770468 
+L 607.130787 165.209532 
+L 466.371646 165.209532 
+z
+" clip-path="url(#p11a09e972b)" style="fill: #9d938b; stroke: #d6cebe; stroke-width: 0.5; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_21">
+    <path d="M 466.371646 145.251612 
+L 625.874826 145.251612 
+L 625.874826 117.690675 
+L 466.371646 117.690675 
+z
+" clip-path="url(#p11a09e972b)" style="fill: #9d938b; stroke: #d6cebe; stroke-width: 0.5; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_22">
+    <path d="M 466.371646 97.732755 
+L 632.098991 97.732755 
+L 632.098991 70.171818 
+L 466.371646 70.171818 
+z
+" clip-path="url(#p11a09e972b)" style="fill: #9d938b; stroke: #d6cebe; stroke-width: 0.5; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_23">
+    <path d="M 466.371646 298.69 
+L 466.371646 59.29 
+" style="fill: none; stroke: #d6cebe; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_24">
+    <path d="M 466.371646 298.69 
+L 688.15225 298.69 
+" style="fill: none; stroke: #d6cebe; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_43">
+    <!-- 16.71 s (2.67x vs GPU) -->
+    <g style="fill: #245a48" transform="translate(529.364492 275.907713) scale(0.08 -0.08)">
+     <use xlink:href="#Newsreader16pt-Regular-ca"/>
+     <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(66.59375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(133.1875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-d0" transform="translate(161.234375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(227.828125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(294.421875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(318.46875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(369.015625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b4" transform="translate(393.0625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cb" transform="translate(427.21875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(493.8125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(521.859375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-d0" transform="translate(588.453125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-56" transform="translate(655.046875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(717 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-54" transform="translate(738.84375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(801.140625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(851.6875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b" transform="translate(875.734375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-14" transform="translate(958.4375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-19" transform="translate(1030.4375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(1114.78125 0)"/>
+    </g>
+   </g>
+   <g id="text_44">
+    <!-- 25.63 s (1.74x) -->
+    <g style="fill: #352541" transform="translate(561.272282 228.388857) scale(0.08 -0.08)">
+     <use xlink:href="#Newsreader16pt-Regular-cb"/>
+     <use xlink:href="#Newsreader16pt-Regular-ce" transform="translate(61.65625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(123.3125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(149.265625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cc" transform="translate(210.921875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(272.578125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(297.625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(345.21875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b4" transform="translate(370.265625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(403.015625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(464.671875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-d0" transform="translate(490.625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cd" transform="translate(552.28125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-56" transform="translate(613.9375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(671.9375 0)"/>
+    </g>
+   </g>
+   <g id="text_45">
+    <!-- 39.35 s -->
+    <g style="fill: #352541" transform="translate(610.350183 180.87) scale(0.08 -0.08)">
+     <use xlink:href="#Newsreader16pt-Regular-cc"/>
+     <use xlink:href="#Newsreader16pt-Regular-d2" transform="translate(61.65625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(123.3125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cc" transform="translate(149.265625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-ce" transform="translate(210.921875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(272.578125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(297.625 0)"/>
+    </g>
+   </g>
+   <g id="text_46">
+    <!-- 44.59 s -->
+    <g style="fill: #352541" transform="translate(629.094221 133.351143) scale(0.08 -0.08)">
+     <use xlink:href="#Newsreader16pt-Regular-cd"/>
+     <use xlink:href="#Newsreader16pt-Regular-cd" transform="translate(61.65625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(123.3125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-ce" transform="translate(149.265625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-d2" transform="translate(210.921875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(272.578125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(297.625 0)"/>
+    </g>
+   </g>
+   <g id="text_47">
+    <!-- 46.33 s -->
+    <g style="fill: #352541" transform="translate(635.318387 85.832287) scale(0.08 -0.08)">
+     <use xlink:href="#Newsreader16pt-Regular-cd"/>
+     <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(61.65625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(123.3125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cc" transform="translate(149.265625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cc" transform="translate(210.921875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(272.578125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(297.625 0)"/>
+    </g>
+   </g>
+   <g id="text_48">
+    <!-- B. Cold 7,493-token prefill progression -->
+    <g style="fill: #352541" transform="translate(466.371646 49.29) scale(0.102 -0.102)">
+     <use xlink:href="#Newsreader16pt-Regular-6"/>
+     <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(75.546875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(101.796875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-7" transform="translate(125.84375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(201.984375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(263.03125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-42" transform="translate(296.78125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(362.53125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-d0" transform="translate(386.578125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-94" transform="translate(453.171875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cd" transform="translate(481.46875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-d2" transform="translate(548.0625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cc" transform="translate(614.65625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-99" transform="translate(681.25 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(719.75 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(764.09375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-49" transform="translate(825.140625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(888.84375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4c" transform="translate(944.1875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1012.53125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(1036.578125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(1102.671875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(1150.328125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-fe" transform="translate(1205.671875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(1275.875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(1309.625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1343.375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(1367.421875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(1433.515625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(1481.171875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-45" transform="translate(1542.21875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(1600.765625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(1648.421875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(1703.765625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(1753.765625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-47" transform="translate(1804.3125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(1839.46875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4c" transform="translate(1900.515625 0)"/>
+    </g>
+   </g>
+  </g>
+  <g id="legend_1">
+   <g id="patch_25">
+    <path d="M 64.4575 23.76 
+L 419.767 23.76 
+Q 421.287 23.76 421.287 22.24 
+L 421.287 11.6 
+Q 421.287 10.08 419.767 10.08 
+L 64.4575 10.08 
+Q 62.9375 10.08 62.9375 11.6 
+L 62.9375 22.24 
+Q 62.9375 23.76 64.4575 23.76 
+z
+" style="fill: #efe9d8; opacity: 0.8; stroke: #d6cebe; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_26">
+    <path d="M 65.9775 18.706 
+L 81.1775 18.706 
+L 81.1775 13.386 
+L 65.9775 13.386 
+z
+" style="fill: #9d938b"/>
+   </g>
+   <g id="text_49">
+    <!-- Previous (lookup, 8-bit KV, 12 shapes) -->
+    <g style="fill: #352541" transform="translate(87.2575 18.706) scale(0.076 -0.076)">
+     <defs>
+      <path id="Newsreader16pt-Regular-40" d="M 941 557 
+L 1187 557 
+L 717 -16 
+L 397 -3 
+L 566 858 
+L 566 3981 
+Q 525 4010 424 4054 
+Q 323 4099 192 4152 
+Q 61 4205 -64 4250 
+L -64 4442 
+L 1088 4678 
+L 1197 4678 
+L 1146 4070 
+L 1146 1117 
+Q 1146 861 1245 683 
+Q 1344 506 1537 414 
+Q 1731 323 2010 323 
+Q 2320 323 2541 468 
+Q 2762 614 2880 892 
+Q 2998 1171 2998 1578 
+Q 2998 1933 2878 2174 
+Q 2758 2416 2529 2537 
+Q 2301 2659 1971 2659 
+Q 1776 2659 1587 2627 
+Q 1398 2595 1224 2534 
+Q 1050 2474 886 2381 
+L 886 2685 
+Q 1142 2816 1345 2907 
+Q 1549 2998 1707 3052 
+Q 1866 3107 1990 3132 
+Q 2115 3158 2218 3158 
+Q 2672 3158 2989 2977 
+Q 3306 2797 3472 2465 
+Q 3638 2134 3638 1680 
+Q 3638 1274 3523 950 
+Q 3408 627 3197 398 
+Q 2986 170 2694 50 
+Q 2403 -70 2051 -70 
+Q 1802 -70 1598 -3 
+Q 1395 64 1232 201 
+Q 1069 339 941 557 
+z
+" transform="scale(0.015625)"/>
+      <path id="Newsreader16pt-Regular-f" d="M 4534 394 
+L 5034 269 
+L 5034 0 
+L 3574 0 
+L 3574 182 
+L 3738 323 
+L 2086 2083 
+L 1347 2083 
+L 1347 2512 
+L 2131 2512 
+L 3648 4045 
+L 3142 4179 
+L 3142 4445 
+L 4730 4445 
+L 4730 4179 
+L 4208 4026 
+L 2406 2256 
+L 2490 2538 
+L 4534 394 
+z
+M 1549 4026 
+L 1549 419 
+L 2134 269 
+L 2134 0 
+L 326 0 
+L 326 269 
+L 912 419 
+L 912 4026 
+L 326 4179 
+L 326 4445 
+L 2134 4445 
+L 2134 4179 
+L 1549 4026 
+z
+" transform="scale(0.015625)"/>
+      <path id="Newsreader16pt-Regular-1a" d="M 541 4026 
+L -13 4179 
+L -13 4445 
+L 1824 4445 
+L 1824 4179 
+L 1242 4026 
+L 2723 320 
+L 2547 320 
+L 3837 4026 
+L 3267 4179 
+L 3267 4445 
+L 4851 4445 
+L 4851 4179 
+L 4330 4026 
+L 2819 -64 
+L 2208 -64 
+L 541 4026 
+z
+" transform="scale(0.015625)"/>
+     </defs>
+     <use xlink:href="#Newsreader16pt-Regular-14"/>
+     <use xlink:href="#Newsreader16pt-Regular-50" transform="translate(66.65625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(108.90625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-54" transform="translate(160.046875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-47" transform="translate(221.59375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(253.546875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-53" transform="translate(312.59375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(373.796875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(421.390625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b4" transform="translate(446.4375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(479.1875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(509.78125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4d" transform="translate(568.828125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-49" transform="translate(627.875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-53" transform="translate(688.328125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(749.53125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-94" transform="translate(812.578125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(836.125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-d1" transform="translate(861.171875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-99" transform="translate(922.828125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-40" transform="translate(961.484375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-47" transform="translate(1023.03125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(1054.984375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1095.140625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-f" transform="translate(1120.1875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-1a" transform="translate(1198.140625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-94" transform="translate(1266.140625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1289.6875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(1314.734375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cb" transform="translate(1376.390625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1438.046875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(1463.09375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-46" transform="translate(1510.6875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(1574.1875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(1628.34375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(1691.84375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(1744.640625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(1790.28125 0)"/>
+    </g>
+   </g>
+   <g id="patch_27">
+    <path d="M 241.007875 18.706 
+L 256.207875 18.706 
+L 256.207875 13.386 
+L 241.007875 13.386 
+z
+" style="fill: #245a48"/>
+   </g>
+   <g id="text_50">
+    <!-- Default (4-bit DFlash, BF16 KV, 68 shapes) -->
+    <g style="fill: #352541" transform="translate(262.287875 18.706) scale(0.076 -0.076)">
+     <use xlink:href="#Newsreader16pt-Regular-8"/>
+     <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(80.796875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-44" transform="translate(133.59375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(173.140625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-53" transform="translate(227.296875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(288.5 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(319.09375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(359.25 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b4" transform="translate(384.296875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cd" transform="translate(417.046875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-99" transform="translate(478.703125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-40" transform="translate(517.359375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-47" transform="translate(578.90625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-52" transform="translate(610.859375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(651.015625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-8" transform="translate(676.0625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-a" transform="translate(755.71875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4a" transform="translate(821.265625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(851.859375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(906.015625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-46" transform="translate(953.609375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-94" transform="translate(1017.109375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1040.65625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-6" transform="translate(1065.703125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-a" transform="translate(1135.34375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(1200.890625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(1262.546875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1324.203125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-f" transform="translate(1349.25 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-1a" transform="translate(1427.203125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-94" transform="translate(1495.203125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1518.75 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(1543.796875 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-d1" transform="translate(1605.453125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3" transform="translate(1667.109375 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(1692.15625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-46" transform="translate(1739.75 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-3f" transform="translate(1803.25 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-4e" transform="translate(1857.40625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-43" transform="translate(1920.90625 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-51" transform="translate(1973.703125 0)"/>
+     <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(2019.34375 0)"/>
+    </g>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p2b58051a30">
+   <rect x="102.25225" y="59.29" width="270.572337" height="239.4"/>
+  </clipPath>
+  <clipPath id="p11a09e972b">
+   <rect x="466.371646" y="59.29" width="221.780604" height="239.4"/>
+  </clipPath>
+ </defs>
+</svg>

@@ -1,0 +1,796 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MLXMonitor on 16 GB M4 Air</title>
+<script>document.documentElement.dataset.theme = location.hash === "#dark" ? "dark" : "light";</script>
+<style>
+  :root {
+    --canvas: #ffffff;
+    --caption: #57606a;
+    --frame-bg: linear-gradient(155deg, #e7ecf2 0%, #dce3ec 48%, #e4e9f0 100%);
+    --frame-border: rgba(15, 23, 42, 0.12);
+    --frame-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+    --menubar-bg: rgba(248, 250, 252, 0.86);
+    --menubar-border: rgba(15, 23, 42, 0.09);
+    --ink: #111827;
+    --ink-soft: #4b5563;
+    --muted: #6b7280;
+    --card-bg: rgba(255, 255, 255, 0.88);
+    --card-border: rgba(15, 23, 42, 0.10);
+    --card-spec: rgba(255, 255, 255, 0.9);
+    --card-shadow: 0 18px 36px -14px rgba(15, 23, 42, 0.18), 0 4px 12px -4px rgba(15, 23, 42, 0.08);
+    --divider: rgba(15, 23, 42, 0.09);
+    --recessed: rgba(15, 23, 42, 0.04);
+    --pill-bg: rgba(9, 105, 218, 0.12);
+    --pill-text: #0969da;
+    --pf-pill-bg: rgba(217, 119, 6, 0.13);
+    --pf-pill-text: #b45309;
+    --accent: #0969da;
+    --accent-bar: #0969da;
+    --accent-soft: rgba(9, 105, 218, 0.14);
+    --amber: #d97706;
+    --track: rgba(15, 23, 42, 0.10);
+    --pip-on: #1f2937;
+    --pip-off: rgba(15, 23, 42, 0.12);
+    --spark: #1f2937;
+    --spark-fill: rgba(31, 41, 55, 0.07);
+    --mem-mlx: #1f2937;
+    --mem-os: #9ca3af;
+    --btn-bg: rgba(15, 23, 42, 0.06);
+    --btn-border: rgba(15, 23, 42, 0.14);
+    --seg-bg: rgba(15, 23, 42, 0.07);
+    --seg-active: #ffffff;
+    --seg-shadow: 0 1px 3px rgba(15, 23, 42, 0.14);
+    --ok: #1a7f37;
+    --tab-active-bg: rgba(15, 23, 42, 0.10);
+  }
+  html[data-theme="dark"] {
+    --canvas: #0d1117;
+    --caption: #8d96a0;
+    --frame-bg: linear-gradient(155deg, #161d28 0%, #11161f 52%, #181f2b 100%);
+    --frame-border: rgba(255, 255, 255, 0.10);
+    --frame-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+    --menubar-bg: rgba(22, 27, 36, 0.88);
+    --menubar-border: rgba(255, 255, 255, 0.08);
+    --ink: #f3f4f6;
+    --ink-soft: #cbd5e1;
+    --muted: #8b949e;
+    --card-bg: rgba(26, 31, 40, 0.88);
+    --card-border: rgba(255, 255, 255, 0.11);
+    --card-spec: rgba(255, 255, 255, 0.12);
+    --card-shadow: 0 22px 44px -14px rgba(0, 0, 0, 0.65), 0 4px 12px rgba(0, 0, 0, 0.35);
+    --divider: rgba(255, 255, 255, 0.09);
+    --recessed: rgba(255, 255, 255, 0.045);
+    --pill-bg: rgba(68, 147, 248, 0.18);
+    --pill-text: #79b8ff;
+    --pf-pill-bg: rgba(210, 153, 34, 0.18);
+    --pf-pill-text: #e3b341;
+    --accent: #4493f8;
+    --accent-bar: #4493f8;
+    --accent-soft: rgba(68, 147, 248, 0.20);
+    --amber: #e3b341;
+    --track: rgba(255, 255, 255, 0.11);
+    --pip-on: #e6edf3;
+    --pip-off: rgba(255, 255, 255, 0.13);
+    --spark: #e6edf3;
+    --spark-fill: rgba(230, 237, 243, 0.08);
+    --mem-mlx: #e6edf3;
+    --mem-os: #6e7681;
+    --btn-bg: rgba(255, 255, 255, 0.08);
+    --btn-border: rgba(255, 255, 255, 0.15);
+    --seg-bg: rgba(255, 255, 255, 0.08);
+    --seg-active: rgba(255, 255, 255, 0.18);
+    --seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --ok: #3fb950;
+    --tab-active-bg: rgba(255, 255, 255, 0.14);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 1240px;
+    background: var(--canvas);
+    color: var(--ink);
+    font: 13px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    padding: 24px 28px 28px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "SF Mono", ui-monospace, Menlo, monospace; }
+  .cols {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 24px;
+    align-items: stretch;
+  }
+  .col {
+    display: flex;
+    flex-direction: column;
+  }
+  .caption {
+    font-family: "SF Mono", ui-monospace, Menlo, monospace;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    color: var(--caption);
+    margin-bottom: 10px;
+    padding-left: 2px;
+  }
+  .frame {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    border-radius: 14px;
+    overflow: hidden;
+    background: var(--frame-bg);
+    border: 1px solid var(--frame-border);
+    box-shadow: var(--frame-shadow);
+  }
+  .menubar {
+    height: 36px;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--menubar-bg);
+    border-bottom: 1px solid var(--menubar-border);
+    font-size: 12.5px;
+  }
+  .mb-left, .mb-right {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .mb-brand { font-weight: 600; color: var(--ink); letter-spacing: -0.01em; }
+  .mb-local { color: var(--muted); font-weight: 400; }
+  .mb-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    background: var(--pill-bg);
+    color: var(--pill-text);
+  }
+  .mb-pill.pf {
+    background: var(--pf-pill-bg);
+    color: var(--pf-pill-text);
+  }
+  .mb-dot {
+    font-size: 9px;
+    line-height: 1;
+  }
+  .mb-time {
+    color: var(--ink-soft);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .stage {
+    flex: 1;
+    padding: 22px 28px 26px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 16px;
+  }
+  .card {
+    border-radius: 18px;
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    box-shadow: inset 0 1px 0 var(--card-spec), var(--card-shadow);
+    overflow: hidden;
+  }
+  .pad {
+    padding: 16px 18px;
+  }
+  .worker-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .worker-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .status-dot {
+    color: var(--accent);
+    font-size: 10px;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+  .status-dot.pf {
+    color: var(--amber);
+  }
+  .model-name {
+    font-size: 14.5px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+  .port {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .rate {
+    font-size: 14.5px;
+    font-weight: 650;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+  .worker-sub {
+    margin-top: 5px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .spark-wrap {
+    margin: 12px 0 12px;
+    height: 36px;
+  }
+  .spark-wrap svg {
+    display: block;
+    width: 100%;
+    height: 36px;
+  }
+  .draft-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .draft-label {
+    font-family: "SF Mono", ui-monospace, Menlo, monospace;
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+  .pips {
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 4px;
+  }
+  .pip {
+    position: relative;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--pip-off);
+    overflow: hidden;
+  }
+  .pip-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    border-radius: 999px;
+    background: var(--pip-on);
+  }
+  .draft-val {
+    font-size: 11.5px;
+    color: var(--ink-soft);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .actions {
+    margin-top: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .btn-parallel {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: var(--btn-bg);
+    border: 1px solid var(--btn-border);
+    font-size: 12px;
+    font-weight: 550;
+    color: var(--ink);
+  }
+  .icons {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    color: var(--ink-soft);
+  }
+  .icons svg {
+    display: block;
+    width: 15px;
+    height: 15px;
+  }
+  .spec-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 20px;
+    padding: 14px 18px 16px;
+    border-top: 1px solid var(--divider);
+  }
+  .spec-k {
+    font-family: "SF Mono", ui-monospace, Menlo, monospace;
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    font-weight: 600;
+    margin-bottom: 3px;
+  }
+  .spec-v {
+    font-size: 11.8px;
+    color: var(--ink);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  /* Prefill progress bar */
+  .pf-bar-wrap {
+    margin-top: 14px;
+  }
+  .pf-track {
+    position: relative;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--track);
+    overflow: hidden;
+  }
+  .pf-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--accent-bar) 0%, #3b82f6 100%);
+  }
+  .pf-meta {
+    margin-top: 7px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .pf-meta strong {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  /* Snippet drawer */
+  .drawer {
+    padding: 13px 18px 15px;
+    background: var(--recessed);
+    border-top: 1px solid var(--divider);
+    border-bottom: 1px solid var(--divider);
+  }
+  .tabs-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tab {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--muted);
+    padding: 3px 10px;
+    border-radius: 999px;
+  }
+  .tab.active {
+    background: var(--tab-active-bg);
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .close-x {
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+  }
+  .cmd {
+    font-size: 11.5px;
+    color: var(--ink);
+    white-space: nowrap;
+    letter-spacing: -0.01em;
+  }
+
+  /* Prefix cache strip */
+  .cache-strip {
+    padding: 11px 18px;
+    font-size: 10.7px;
+    color: var(--ink-soft);
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .cache-dot {
+    color: var(--ok);
+    font-size: 8.5px;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
+  /* Hardware card */
+  .hw-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .hw-title {
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+  .hw-stat {
+    font-size: 11.5px;
+    font-weight: 550;
+    color: var(--amber);
+  }
+  .hw-stat.decode {
+    color: var(--accent);
+  }
+  .hw-trace {
+    margin: 12px 0 14px;
+    height: 36px;
+  }
+  .hw-trace svg {
+    display: block;
+    width: 100%;
+    height: 36px;
+  }
+  .hw-bar {
+    margin: 10px 0 16px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--track);
+    overflow: hidden;
+  }
+  .hw-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--amber);
+  }
+  .mem-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 7px;
+  }
+  .mem-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .mem-val {
+    font-size: 11.8px;
+    color: var(--ink);
+    font-weight: 550;
+  }
+  .mem-val span {
+    color: var(--muted);
+    font-weight: 450;
+  }
+  .mem-bar {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--track);
+    display: flex;
+    overflow: hidden;
+    gap: 1px;
+  }
+  .seg-mlx {
+    background: var(--mem-mlx);
+    height: 100%;
+  }
+  .seg-os {
+    background: var(--mem-os);
+    height: 100%;
+  }
+  .mem-sub {
+    margin-top: 7px;
+    font-size: 11.2px;
+    color: var(--muted);
+  }
+
+  /* Footer */
+  .card-foot {
+    padding: 11px 16px;
+    border-top: 1px solid var(--divider);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .seg {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--seg-bg);
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+  .seg span {
+    padding: 3px 11px;
+    border-radius: 6px;
+    color: var(--muted);
+  }
+  .seg span.active {
+    background: var(--seg-active);
+    color: var(--ink);
+    font-weight: 600;
+    box-shadow: var(--seg-shadow);
+  }
+  .foot-links {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--ink-soft);
+    font-weight: 500;
+  }
+</style>
+</head>
+<body>
+<div class="cols">
+
+  <!-- LEFT PANEL -->
+  <div class="col">
+    <div class="caption">LIVE DFLASH INFERENCE, DETAILED HUD</div>
+    <div class="frame">
+      <div class="menubar">
+        <div class="mb-left">
+          <svg width="12" height="14" viewBox="0 0 14 17" fill="currentColor" aria-hidden="true">
+            <path d="M11.6 9.0c0-1.9 1.6-2.9 1.6-2.9-.9-1.3-2.3-1.5-2.8-1.5-1.2-.1-2.3.7-2.9.7-.6 0-1.5-.7-2.5-.7-1.3 0-2.5.8-3.1 1.9-1.3 2.3-.3 5.7 1 7.6.6.9 1.4 1.9 2.4 1.9 1 0 1.3-.6 2.5-.6 1.1 0 1.5.6 2.5.6 1 0 1.7-.9 2.3-1.8.7-1.1 1-2.1 1.1-2.2 0 0-2.1-.8-2.1-3zM9.6 3.3c.5-.7.9-1.6.8-2.5-.8 0-1.7.5-2.3 1.2-.5.6-.9 1.5-.8 2.4.9.1 1.8-.4 2.3-1.1z"/>
+          </svg>
+          <span class="mb-brand">MLXMonitor</span>
+          <span class="mb-local">Local</span>
+        </div>
+        <div class="mb-right">
+          <span class="mb-pill mono"><span class="mb-dot">●</span>49 t/s</span>
+          <svg width="15" height="11" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <path d="M1.5 4.2a9.6 9.6 0 0 1 13 0"/>
+            <path d="M4.2 7a5.8 5.8 0 0 1 7.6 0"/>
+            <circle cx="8" cy="10" r="1" fill="currentColor" stroke="none"/>
+          </svg>
+          <span class="mb-time">Fri 12:18</span>
+        </div>
+      </div>
+
+      <div class="stage">
+        <div class="card">
+          <div class="pad">
+            <div class="worker-head">
+              <div class="worker-title">
+                <span class="status-dot">●</span>
+                <span class="model-name">Ornith-1.5-9B-MLX-4bit</span>
+                <span class="port mono">:18129</span>
+              </div>
+              <div class="rate mono">49.0 t/s</div>
+            </div>
+            <div class="worker-sub mono">dflash · 1 stream · 4.4 tok/rd · 5.8G</div>
+
+            <div class="spark-wrap">
+              <svg viewBox="0 0 500 36" preserveAspectRatio="none" aria-hidden="true">
+                <line x1="0" y1="35" x2="500" y2="35" stroke="currentColor" stroke-opacity="0.08" stroke-width="1"/>
+                <path d="M0,33 C18,31 32,20 55,17 C78,14 96,15 120,14 C148,13 168,11 196,12 C222,13 246,10 274,11 C304,12 326,9 354,10 C384,11 408,13 434,11 C462,9 480,10 500,10 L500,36 L0,36 Z" fill="var(--spark-fill)"/>
+                <path d="M0,33 C18,31 32,20 55,17 C78,14 96,15 120,14 C148,13 168,11 196,12 C222,13 246,10 274,11 C304,12 326,9 354,10 C384,11 408,13 434,11 C462,9 480,10 500,10" fill="none" stroke="var(--spark)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
+
+            <div class="draft-row">
+              <span class="draft-label">DRAFT</span>
+              <div class="pips">
+                <div class="pip"><div class="pip-fill" style="width:100%"></div></div>
+                <div class="pip"><div class="pip-fill" style="width:100%"></div></div>
+                <div class="pip"><div class="pip-fill" style="width:100%"></div></div>
+                <div class="pip"><div class="pip-fill" style="width:100%"></div></div>
+                <div class="pip"><div class="pip-fill" style="width:40%"></div></div>
+                <div class="pip"></div>
+                <div class="pip"></div>
+              </div>
+              <span class="draft-val mono">4.4 / 7</span>
+            </div>
+
+            <div class="actions">
+              <span class="btn-parallel">+ Parallel</span>
+              <div class="icons" aria-hidden="true">
+                <!-- copy -->
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">
+                  <rect x="5.5" y="5.5" width="7.5" height="8" rx="1.5"/>
+                  <path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v6A1.5 1.5 0 0 0 4 11.5h1.5"/>
+                </svg>
+                <!-- log -->
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4 2.5h5.5l3 3v8A1.5 1.5 0 0 1 11 15H4a1.5 1.5 0 0 1-1.5-1.5v-9.5A1.5 1.5 0 0 1 4 2.5z"/>
+                  <path d="M5.5 8h4.5M5.5 11h3"/>
+                </svg>
+                <!-- eject -->
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M8 3.5l4.5 5h-9z"/>
+                  <path d="M3.5 11.5h9"/>
+                </svg>
+                <!-- restart -->
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12.5 8a4.5 4.5 0 1 1-1.3-3.2"/>
+                  <path d="M12.5 2.5v2.8H9.7"/>
+                </svg>
+              </div>
+            </div>
+          </div>
+
+          <div class="spec-grid">
+            <div>
+              <div class="spec-k">DRAFTER</div>
+              <div class="spec-v mono">Ornith DFlash 4-bit · cap 7</div>
+            </div>
+            <div>
+              <div class="spec-k">CONTEXT</div>
+              <div class="spec-v mono">64K ctx · BF16 KV</div>
+            </div>
+            <div>
+              <div class="spec-k">PREFILL</div>
+              <div class="spec-v mono">ANE+GPU · 68 shapes</div>
+            </div>
+            <div>
+              <div class="spec-k">PEAK / CACHE</div>
+              <div class="spec-v mono">7.8 GB · 7.5Kt · SSD spill</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="pad">
+            <div class="hw-head">
+              <div class="hw-title">M4 GPU (8-core)</div>
+              <div class="hw-stat decode mono">Decode · Active</div>
+            </div>
+            <div class="hw-trace">
+              <svg viewBox="0 0 500 36" preserveAspectRatio="none" aria-hidden="true">
+                <line x1="0" y1="35" x2="500" y2="35" stroke="currentColor" stroke-opacity="0.08" stroke-width="1"/>
+                <path d="M0,31 C22,29 38,14 66,11 C94,8 122,10 156,9 C190,8 220,10 256,9 C292,8 326,10 364,9 C404,8 446,9 500,8 L500,36 L0,36 Z" fill="var(--spark-fill)"/>
+                <path d="M0,31 C22,29 38,14 66,11 C94,8 122,10 156,9 C190,8 220,10 256,9 C292,8 326,10 364,9 C404,8 446,9 500,8" fill="none" stroke="var(--spark)" stroke-width="1.6" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <div class="mem-head">
+              <div class="mem-title">Unified Memory</div>
+              <div class="mem-val mono">7.8 GB / 16 GB <span>· Normal</span></div>
+            </div>
+            <div class="mem-bar">
+              <div class="seg-mlx" style="width:36.25%"></div>
+              <div class="seg-os" style="width:12.5%"></div>
+            </div>
+            <div class="mem-sub mono">MLX 5.8G · OS 2.0G · Free 8.2G</div>
+          </div>
+          <div class="card-foot">
+            <div class="seg">
+              <span>Compact</span>
+              <span class="active">Detailed</span>
+            </div>
+            <div class="foot-links">
+              <span>Pin</span>
+              <span>Restart</span>
+              <span>Quit</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- RIGHT PANEL -->
+  <div class="col">
+    <div class="caption">ANE+GPU CO-PREFILL AND QUERY SNIPPETS</div>
+    <div class="frame">
+      <div class="menubar">
+        <div class="mb-left">
+          <svg width="12" height="14" viewBox="0 0 14 17" fill="currentColor" aria-hidden="true">
+            <path d="M11.6 9.0c0-1.9 1.6-2.9 1.6-2.9-.9-1.3-2.3-1.5-2.8-1.5-1.2-.1-2.3.7-2.9.7-.6 0-1.5-.7-2.5-.7-1.3 0-2.5.8-3.1 1.9-1.3 2.3-.3 5.7 1 7.6.6.9 1.4 1.9 2.4 1.9 1 0 1.3-.6 2.5-.6 1.1 0 1.5.6 2.5.6 1 0 1.7-.9 2.3-1.8.7-1.1 1-2.1 1.1-2.2 0 0-2.1-.8-2.1-3zM9.6 3.3c.5-.7.9-1.6.8-2.5-.8 0-1.7.5-2.3 1.2-.5.6-.9 1.5-.8 2.4.9.1 1.8-.4 2.3-1.1z"/>
+          </svg>
+          <span class="mb-brand">MLXMonitor</span>
+          <span class="mb-local">Local</span>
+        </div>
+        <div class="mb-right">
+          <span class="mb-pill pf mono"><span class="mb-dot">●</span>pf 78%</span>
+          <svg width="15" height="11" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <path d="M1.5 4.2a9.6 9.6 0 0 1 13 0"/>
+            <path d="M4.2 7a5.8 5.8 0 0 1 7.6 0"/>
+            <circle cx="8" cy="10" r="1" fill="currentColor" stroke="none"/>
+          </svg>
+          <span class="mb-time">Fri 12:19</span>
+        </div>
+      </div>
+
+      <div class="stage">
+        <div class="card">
+          <div class="pad">
+            <div class="worker-head">
+              <div class="worker-title">
+                <span class="status-dot pf">●</span>
+                <span class="model-name">Ornith-1.5-9B-MLX-4bit</span>
+                <span class="port mono">:18129</span>
+              </div>
+              <div class="rate mono">448 t/s</div>
+            </div>
+            <div class="worker-sub mono">ANE+GPU co-prefill · 68 shapes · 7.5Kt</div>
+
+            <div class="pf-bar-wrap">
+              <div class="pf-track">
+                <div class="pf-fill" style="width:78%"></div>
+              </div>
+              <div class="pf-meta mono">
+                <span>Prefilling 5,845 / 7,493 tok</span>
+                <span><strong>78%</strong> · 3.7 s left</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="drawer">
+            <div class="tabs-row">
+              <div class="tabs">
+                <span class="tab">curl</span>
+                <span class="tab">Python</span>
+                <span class="tab">URL</span>
+                <span class="tab active">Claude</span>
+              </div>
+              <span class="close-x" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                  <path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/>
+                </svg>
+              </span>
+            </div>
+            <div class="cmd mono">ANTHROPIC_BASE_URL=http://127.0.0.1:18128 claude</div>
+          </div>
+
+          <div class="cache-strip mono">
+            <span class="cache-dot">●</span>
+            <span>Prefix Cache · 6 slots · 8K rungs · SSD spill ready · 240 MB BF16 KV</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="pad">
+            <div class="hw-head">
+              <div class="hw-title">M4 GPU (8-core)</div>
+              <div class="hw-stat mono">ANE+GPU · Prefill</div>
+            </div>
+            <div class="hw-bar">
+              <div class="hw-bar-fill" style="width:82%"></div>
+            </div>
+            <div class="mem-head">
+              <div class="mem-title">Unified Memory</div>
+              <div class="mem-val mono">7.1 GB / 16 GB <span>· Normal</span></div>
+            </div>
+            <div class="mem-bar">
+              <div class="seg-mlx" style="width:36.25%"></div>
+              <div class="seg-os" style="width:8.125%"></div>
+            </div>
+            <div class="mem-sub mono">MLX 5.8G · OS 1.3G · Free 8.9G</div>
+          </div>
+          <div class="card-foot">
+            <div class="seg">
+              <span class="active">Compact</span>
+              <span>Detailed</span>
+            </div>
+            <div class="foot-links">
+              <span>Pin</span>
+              <span>Restart</span>
+              <span>Quit</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>

@@ -5,49 +5,50 @@
 <link rel="stylesheet" href="theme.css">
 <script>document.documentElement.dataset.theme = location.hash === "#dark" ? "dark" : "light";</script>
 <style>
-  .grid { display: grid; grid-template-columns: 230px 1fr 84px 150px 170px; column-gap: 16px; align-items: center; }
+  .grid { display: grid; grid-template-columns: 236px 1fr 82px 146px 190px; column-gap: 16px; align-items: center; }
   .cols { padding: 16px 6px 8px; border-bottom: 1px solid var(--rule); }
   .cols .r { text-align: right; }
-  .row { padding: 14px 6px; border-bottom: 1px solid var(--rule); }
+  .row { padding: 13px 6px; border-bottom: 1px solid var(--rule); }
   .row.hi { background: var(--accent-soft); }
-  .name { font-size: 14px; font-weight: 600; }
+  .name { font-size: 13.5px; font-weight: 600; }
   .row.hi .name, .row.hi .ttft { color: var(--accent); }
-  .meta { color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+  .meta { color: var(--muted); font-size: 11px; margin-top: 2px; }
   .track { position: relative; height: 10px; }
   .bar { position: absolute; left: 0; top: 0; height: 10px; background: var(--bar); border-radius: 1px; }
   .row.hi .bar { background: var(--accent); }
   .tick { position: absolute; top: -12px; bottom: -12px; width: 1px; background: var(--rule); }
   .ticklbl { position: absolute; top: -30px; transform: translateX(-50%); color: var(--muted); font-size: 10.5px; }
-  .ttft { text-align: right; font-size: 15px; font-weight: 600; }
+  .ttft { text-align: right; font-size: 14.5px; font-weight: 600; }
   .ram { display: flex; align-items: center; gap: 8px; }
-  .ramtrack { position: relative; width: 70px; height: 6px; background: var(--faint); border: 1px solid var(--rule); border-radius: 1px; }
+  .ramtrack { position: relative; width: 66px; height: 6px; background: var(--faint); border: 1px solid var(--rule); border-radius: 1px; }
   .ramfill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--bar); }
   .row.hi .ramfill { background: var(--accent); }
-  .note { font-size: 11.5px; }
+  .note { font-size: 11px; }
   .note .w { color: var(--warn); }
+  .note .ok { color: var(--accent); font-weight: 600; }
 </style>
 </head>
 <body>
   <div class="head">
-    <h1>Ornith-1.5-9B Agent Prefill on a 16 GB MacBook Air M4</h1>
-    <div class="legend">bar: cold time to first token &nbsp;·&nbsp; gauge: peak RAM of 16 GB</div>
+    <h1>Ornith-1.5-9B agent prefill on a 16 GB MacBook Air M4</h1>
+    <div class="legend">bar shows cold time to first token, gauge shows peak RAM of 16 GB</div>
   </div>
-  <div class="sub">Cold first turn of a 7,493-token Pi agent prompt · 10-core CPU, 8-core GPU, 16-core ANE · fanless, thermal state nominal throughout</div>
+  <div class="sub">Cold first turn on a 7,493-token coding agent prompt. 10-core CPU, 8-core GPU, 16-core ANE, fanless, cool thermal state 0.</div>
 
   <div class="grid cols">
     <div class="label">Configuration</div>
     <div class="track" id="axis"></div>
     <div class="label r">TTFT (s)</div>
     <div class="label">Peak RAM</div>
-    <div class="label">Decode &amp; cache</div>
+    <div class="label">Decode and cache</div>
   </div>
 
   <div class="grid row">
-    <div><div class="name">dspark mode</div><div class="meta">6.6 GB Ornith DSpark drafter</div></div>
+    <div><div class="name">dspark mode (legacy)</div><div class="meta">6.6 GB Ornith DSpark drafter</div></div>
     <div class="track"><div class="bar" style="width:calc(46.33/50*100%)"></div></div>
     <div class="ttft mono">46.33 s</div>
     <div class="ram"><div class="ramtrack"><div class="ramfill" style="width:calc(13.48/16*100%)"></div></div><span class="mono">13.48 GB</span></div>
-    <div class="note mono">28–44 tok/s · <span class="w">2 sheds</span></div>
+    <div class="note mono">28 to 44 tok/s, <span class="w">2 sheds</span></div>
   </div>
 
   <div class="grid row">
@@ -55,23 +56,30 @@
     <div class="track"><div class="bar" style="width:calc(39.35/50*100%)"></div></div>
     <div class="ttft mono">39.35 s</div>
     <div class="ram"><div class="ramtrack"><div class="ramfill" style="width:calc(8.02/16*100%)"></div></div><span class="mono">8.02 GB</span></div>
-    <div class="note mono">21–25 tok/s · 0 sheds</div>
+    <div class="note mono">21 to 25 tok/s, 0 sheds</div>
+  </div>
+
+  <div class="grid row">
+    <div><div class="name">ANE+GPU lookup (v1)</div><div class="meta">12 compiled shapes, 8-bit KV</div></div>
+    <div class="track"><div class="bar" style="width:calc(25.63/50*100%)"></div></div>
+    <div class="ttft mono">25.63 s</div>
+    <div class="ram"><div class="ramtrack"><div class="ramfill" style="width:calc(6.61/16*100%)"></div></div><span class="mono">6.61 GB</span></div>
+    <div class="note mono">20.0 tok/s mean, 0 sheds</div>
   </div>
 
   <div class="grid row hi">
-    <div><div class="name">ANE+GPU lookup · Default</div><div class="meta">co-prefill · 1.44× faster than GPU</div></div>
-    <div class="track"><div class="bar" style="width:calc(27.28/50*100%)"></div></div>
-    <div class="ttft mono">27.28 s</div>
+    <div><div class="name">ANE+GPU and DFlash (default)</div><div class="meta">68 shapes, BF16 KV, 4-bit DFlash</div></div>
+    <div class="track"><div class="bar" style="width:calc(16.71/50*100%)"></div></div>
+    <div class="ttft mono">16.71 s</div>
     <div class="ram"><div class="ramtrack"><div class="ramfill" style="width:calc(7.83/16*100%)"></div></div><span class="mono">7.83 GB</span></div>
-    <div class="note mono">21–24 tok/s · 0 sheds</div>
+    <div class="note mono">49.0 tok/s mean, <span class="ok">2.45×</span></div>
   </div>
 
   <div class="foot">
-    <span>Source: docs/ANE_PREFILL.md · peak RAM across two turns · runs used a 32k context without KV quantization or SSD spill</span>
-    <span>seconds · lower is faster</span>
+    <span>Source: docs/ANE_PREFILL.md and docs/reports/ornith-m4-optimization/ (GPU BF16 ref 44.59 s)</span>
+    <span>seconds, lower is faster</span>
   </div>
 <script>
-  // Axis ticks every 10 s on the 0–50 s scale, drawn once in the header and as faint rules in each row.
   const axis = document.getElementById("axis");
   for (const s of [0, 10, 20, 30, 40, 50]) {
     const l = document.createElement("div");

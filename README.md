@@ -1,11 +1,12 @@
 <div align="center">
 
-# mlx-dspark · Ornith on a 16 GB Mac
+# mlx-dspark, Ornith on a 16 GB Mac
 
-**A local OpenAI- and Anthropic-compatible coding-agent server for Apple Silicon, tuned for Ornith-1.5-9B on a 16 GB MacBook Air: ANE+GPU co-prefill, an SSD-backed prefix cache, a memory guard that keeps agent sessions warm, and a Liquid Glass menu bar HUD.**
+**A local OpenAI- and Anthropic-compatible coding agent server for Apple Silicon, tuned for Ornith-1.5-9B on a 16 GB MacBook Air with 4-bit DFlash decoding, BF16 KV cache, fused ANE+GPU co-prefill, an SSD-backed prefix cache, a memory guard, and a menu bar monitor.**
 
 <p>
-  <a href="#benchmarks"><img src="https://img.shields.io/badge/Cold_7.5k--token_TTFT-27.3_s_on_16_GB_M4_Air-0969da?style=flat-square&labelColor=1f2328" alt="27.3 s cold TTFT for a 7,493-token prompt on a 16 GB M4 MacBook Air"></a>
+  <a href="#benchmarks"><img src="https://img.shields.io/badge/Cold_7.5k_prefill-16.7_s_on_16_GB_M4_Air-0969da?style=flat-square&labelColor=1f2328" alt="16.7 s cold prefill for a 7,493-token prompt on a 16 GB M4 MacBook Air"></a>
+  <a href="#benchmarks"><img src="https://img.shields.io/badge/Decode_mean-49.0_tok%2Fs_(2.45%C3%97)-0969da?style=flat-square&labelColor=1f2328" alt="49.0 tokens per second mean greedy decode, 2.45 times faster than lookup"></a>
   <a href="#quick-start"><img src="https://img.shields.io/badge/Apple_Silicon-16_GB+-3d444d?style=flat-square&labelColor=1f2328" alt="Apple Silicon, 16 GB or more"></a>
   <a href="#mlxmonitor-ui"><img src="https://img.shields.io/badge/MLXMonitor-macOS_26%2B_SwiftUI-3d444d?style=flat-square&labelColor=1f2328" alt="MLXMonitor macOS 26+ SwiftUI"></a>
   <a href="#connect-a-client"><img src="https://img.shields.io/badge/APIs-OpenAI_%2B_Anthropic-3d444d?style=flat-square&labelColor=1f2328" alt="OpenAI and Anthropic APIs"></a>
@@ -13,11 +14,11 @@
 </p>
 
 <p>
-  <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
-  <a href="#how-it-fits-on-16-gb">How It Fits</a> &nbsp;·&nbsp;
-  <a href="#benchmarks">Benchmarks</a> &nbsp;·&nbsp;
-  <a href="#connect-a-client">Clients</a> &nbsp;·&nbsp;
-  <a href="#mlxmonitor-ui">MLXMonitor</a> &nbsp;·&nbsp;
+  <a href="#quick-start">Quick start</a> &nbsp;&middot;&nbsp;
+  <a href="#how-it-fits-on-16-gb">How it fits</a> &nbsp;&middot;&nbsp;
+  <a href="#benchmarks">Benchmarks</a> &nbsp;&middot;&nbsp;
+  <a href="#connect-a-client">Clients</a> &nbsp;&middot;&nbsp;
+  <a href="#mlxmonitor-ui">MLXMonitor</a> &nbsp;&middot;&nbsp;
   <a href="#troubleshooting">Troubleshooting</a>
 </p>
 
@@ -26,53 +27,54 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ornith-prefill-ladder-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/ornith-prefill-ladder-light.png">
-  <img alt="Ornith-1.5-9B agent prefill on a 16 GB MacBook Air M4: cold time to first token for a 7,493-token prompt is 46.33 s in dspark mode with a 6.6 GB drafter, 39.35 s in GPU lookup mode, and 27.28 s in the default ANE+GPU lookup mode, with peak RAM of 13.48, 8.02 and 7.83 GB" src="docs/assets/ornith-prefill-ladder-light.png" width="920">
+  <img alt="Ornith-1.5-9B cold prefill on a 16 GB MacBook Air M4 for a 7,493-token prompt. Legacy dspark mode takes 46.33 seconds at 13.48 GB peak RAM with 2 sheds. GPU lookup takes 39.35 seconds at 8.02 GB. Version 1 ANE+GPU lookup takes 25.63 seconds at 6.61 GB. The default ANE+GPU with 4-bit DFlash and BF16 KV takes 16.71 seconds at 7.83 GB peak RAM and decodes at 49.0 tokens per second mean." src="docs/assets/ornith-prefill-ladder-light.png" width="920">
 </picture>
 
 </div>
 
 ---
 
-## What This Is
+## What this is
 
-A fork of [`tranquilo12/mlx-dspark`](https://github.com/tranquilo12/mlx-dspark), which is built on [`ARahim3/mlx-dspark`](https://github.com/ARahim3/mlx-dspark). The upstream projects aim for maximum tokens per second on large Macs. This fork runs a coding agent (Pi in T3 Code, Claude Code) on a fanless **16 GB MacBook Air M4**, where the limit is memory, not speed.
+This repository is a fork of [`tranquilo12/mlx-dspark`](https://github.com/tranquilo12/mlx-dspark), which builds on [`ARahim3/mlx-dspark`](https://github.com/ARahim3/mlx-dspark). Upstream targets peak throughput on large Macs. This fork runs a coding agent (Pi in T3 Code, Claude Code) on a fanless **16 GB MacBook Air M4**, where memory capacity limits both decode speed and prompt caching.
 
-The default model is [`ornith-ai/Ornith-1.5-9B-MLX-4bit`](https://huggingface.co/ornith-ai/Ornith-1.5-9B-MLX-4bit). An agent sends about 7,500 tokens of system prompt and tool definitions on every turn, so what matters most is how fast that prompt is processed the first time, and that it stays cached afterwards.
+The default model is [`ornith-ai/Ornith-1.5-9B-MLX-4bit`](https://huggingface.co/ornith-ai/Ornith-1.5-9B-MLX-4bit). A coding agent sends roughly 7,500 tokens of system prompt and tool definitions on each turn. Startup prefill time, cache retention, and speculative decode throughput all determine how fast the session feels.
 
-| Component | What It Does | Source |
+| Component | What it does | Source |
 | :--- | :--- | :--- |
-| **ANE+GPU Co-Prefill** | A zero-copy CoreML bridge runs part of each wide prefill matmul on the Neural Engine while the GPU computes the rest. A one-time probe turns it on only where it is at least `1.15×` faster. Cold 7,493-token TTFT on the 16 GB Air: `39.35 s → 27.28 s` | [`src/mlx_dspark/ane_prefill.py`](src/mlx_dspark/ane_prefill.py) · [`native/ane_prefill/`](native/ane_prefill/) · [`docs/ANE_PREFILL.md`](docs/ANE_PREFILL.md) |
-| **Prefix Cache with SSD Spill** | Keeps up to 6 conversations cached, with checkpoints every 8,192 tokens. Past 512 MB of RAM it spills them to disk and reloads them instead of prefilling again. Each server keeps a private spill directory, and a failed write or reload falls back to RAM or a cache miss without failing the request | [`src/mlx_dspark/prefix_cache.py`](src/mlx_dspark/prefix_cache.py) |
-| **Memory Guard** | Sheds cached state under memory pressure instead of letting macOS swap the model. A WARN shed waits until the prefill finishes and keeps the checkpoint the next turn resumes from. A CRITICAL shed also suspends ANE prefill for the session | [`src/mlx_dspark/memory_guard.py`](src/mlx_dspark/memory_guard.py) |
-| **Pool Router** | One endpoint (`:18128`) for OpenAI and Anthropic clients, with prefix-cache-sticky routing across workers. It keeps T3 Code's (and optionally Pi's) `models.json` in sync with the loaded model | [`apps/MLXMonitor/router/`](apps/MLXMonitor/router/) |
-| **MLXMonitor HUD** | A native SwiftUI + AppKit menu bar app: live tok/s, prefill progress, GPU and RAM telemetry, a model switcher, Claude/agy usage limits, a T3 Code sessions strip, and stats for remote hosts over SSH | [`apps/MLXMonitor/`](apps/MLXMonitor/) |
-| **Installer, Doctor & Upstream Sync** | One-command setup, a live end-to-end check (`mlx-dspark-doctor`), and a daily sync that takes safe upstream commits and skips ones that touch protected files | [`scripts/`](scripts/) |
+| **4-bit DFlash speculative decode** | Pairs the 5.04 GB target with 4-bit `ornith-ai/Ornith-1.5-9B-DFlash` (+0.73 GB) at `cap=7` and BF16 KV (`--kv-bits 0`). Short greedy decode rises from 20.03 to 48.98 tokens per second (2.45×). | [`src/mlx_dspark/load.py`](src/mlx_dspark/load.py), [`src/mlx_dspark/generate.py`](src/mlx_dspark/generate.py) |
+| **ANE+GPU co-prefill (68 shapes)** | A zero-copy CoreML bridge runs fused SwiGLU MLP blocks, overlapped projections, and half of wide causal SDPA on the Neural Engine while Metal handles 4-bit tails and the other half of SDPA. Cold 7,493-token prefill drops from 44.59 s (GPU BF16) and 25.63 s (v1 ANE) to 16.71 s. | [`src/mlx_dspark/ane_prefill.py`](src/mlx_dspark/ane_prefill.py), [`native/ane_prefill/`](native/ane_prefill/), [`docs/ANE_PREFILL.md`](docs/ANE_PREFILL.md) |
+| **Prefix cache with SSD spill** | Keeps up to 6 conversations cached, with checkpoints every 8,192 tokens. Past 512 MB of RAM it spills them to disk and reloads them on demand. Each server owns a private spill directory, and a write or reload error falls back to RAM or a cache miss without failing the request. | [`src/mlx_dspark/prefix_cache.py`](src/mlx_dspark/prefix_cache.py) |
+| **Memory guard** | Sheds cached state under macOS memory pressure before the model swaps to disk. A WARN shed waits for prefill to finish and keeps the checkpoint the next turn resumes from. A CRITICAL shed suspends ANE prefill for the session. | [`src/mlx_dspark/memory_guard.py`](src/mlx_dspark/memory_guard.py) |
+| **Pool router** | Serves one endpoint (`:18128`) for OpenAI and Anthropic clients with prefix-sticky routing across workers. Keeps T3 Code's `models.json` (and optionally Pi's) synced with the loaded model. | [`apps/MLXMonitor/router/`](apps/MLXMonitor/router/) |
+| **MLXMonitor HUD** | Native SwiftUI and AppKit menu bar app with live tok/s, prefill progress, GPU and RAM telemetry, a model switcher, Claude and agy usage limits, a T3 Code sessions view, and SSH stats for remote hosts. | [`apps/MLXMonitor/`](apps/MLXMonitor/) |
+| **Installer, doctor, and upstream sync** | One-command setup, a live end-to-end check (`mlx-dspark-doctor`), and a daily sync job that applies safe upstream commits and skips commits touching protected files. | [`scripts/`](scripts/) |
 
 ---
 
-## Quick Start
+## Quick start
 
 ### Prerequisites
 
 | Requirement | Minimum | Notes |
 | :--- | :--- | :--- |
-| **Hardware** | Apple Silicon, `16 GB` unified memory | Ornith needs `~5.5 GB` active and peaked under `8 GB` across two agent turns |
-| **macOS** | macOS 15+ for the server and router | `MLXMonitor.app` needs macOS 26+; the installer skips it cleanly on older versions |
-| **CLI Tools** | `git`, [`uv`](https://docs.astral.sh/uv/), Xcode Command Line Tools | `clang++` from the Command Line Tools builds the ANE bridge |
+| **Hardware** | Apple Silicon, 16 GB unified memory | Ornith uses 5.37 to 6.87 GB active and peaked at 7.83 GB offline across two agent turns |
+| **macOS** | macOS 15 or newer for the server and router | `MLXMonitor.app` needs macOS 26 or newer. The installer skips it on older releases |
+| **CLI tools** | `git`, [`uv`](https://docs.astral.sh/uv/), Xcode Command Line Tools | `clang++` builds `libane_mm.dylib` during install |
 
-### One Command
+### One command
 
-On a fresh Mac, this checks the hardware, installs `uv` if needed, asks which model to start with (Ornith by default), installs everything, and runs a live check:
+On a fresh Mac, this script checks the hardware, installs `uv` if missing, asks which model to start with (Ornith by default), installs all services, and runs a live check.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Axvx1212/mlx-dspark/main/scripts/quickstart.sh | bash
 ```
 
-Add `-s -- --yes` after `bash` to skip the questions and take the defaults.
+Add `-s -- --yes` after `bash` to skip prompts and take the defaults.
 
-> **Using a coding agent?** Clone the repo and ask it to set things up. [`AGENTS.md`](AGENTS.md) has the install, model-switching and verification steps.
+> **Using a coding agent?** Clone the repo and ask it to run setup. [`AGENTS.md`](AGENTS.md) lists the install, model-switching, and verification commands.
 
-### Manual Install
+### Manual install
 
 ```bash
 git clone https://github.com/Axvx1212/mlx-dspark.git ~/.local/share/inkling-mlx/src/mlx-dspark
@@ -80,42 +82,42 @@ cd ~/.local/share/inkling-mlx/src/mlx-dspark
 ./scripts/install.sh --verify
 ```
 
-This installs:
+The installer sets up five items.
 
-- a Python 3.13 venv at `~/.local/share/inkling-mlx/venv`, with mlx-dspark as an editable install
-- the ANE bridge `libane_mm.dylib`, compiled for this Mac
-- the server (`:18129`), router (`:18128`) and `MLXMonitor.app` LaunchAgents
-- the `mlx-dspark-doctor` and `mlx-dspark-upgrade` commands
-- a daily 04:15 upstream-sync job
+- A Python 3.13 venv at `~/.local/share/inkling-mlx/venv` with `mlx-dspark` installed in editable mode.
+- The ANE bridge `libane_mm.dylib`, compiled for this Mac.
+- LaunchAgents for the worker (`:18129`), router (`:18128`), and `MLXMonitor.app`.
+- The `mlx-dspark-doctor` and `mlx-dspark-upgrade` commands.
+- A daily 04:15 upstream sync job.
 
-The `inkling-mlx` paths and LaunchAgent names date from earlier versions of this project. They are kept so existing installs keep working.
+The `inkling-mlx` paths and LaunchAgent labels come from earlier versions of this repo. They stay unchanged so existing installs keep working.
 
 <details>
 <summary><strong>All <code>install.sh</code> flags</strong></summary>
 
-Each model has its own defaults. Ornith gets the 16 GB setup below; other models get `dflash` mode, `2048`-token checkpoints, `high` reasoning effort and no spill. A flag you pass always wins.
+Each model gets its own defaults. Ornith uses the 16 GB configuration below. Other models use `dflash` mode, 2,048-token checkpoints, `high` reasoning effort, and no spill. Flags passed on the command line always win.
 
-| Flag | Ornith Default | Purpose |
+| Flag | Ornith default | Purpose |
 | :--- | :--- | :--- |
-| `--model <REPO>` | `ornith-ai/Ornith-1.5-9B-MLX-4bit` | Hugging Face repo or local MLX checkpoint (`safetensors`/MLX only, not GGUF) |
-| `--mode <MODE>` | `dflash` | `auto`, `dspark`, `dflash`, `lookup` or `baseline` |
+| `--model <REPO>` | `ornith-ai/Ornith-1.5-9B-MLX-4bit` | Hugging Face repo or local MLX checkpoint (`safetensors` and MLX only, not GGUF) |
+| `--mode <MODE>` | `dflash` | `auto`, `dspark`, `dflash`, `lookup`, or `baseline` |
 | `--context-window <N>` | `65536` | Maximum context in tokens |
-| `--kv-bits <0\|4\|8>` | `0` | Quantize the KV cache (`0` = BF16 fast fused SDPA) |
+| `--kv-bits <0\|4\|8>` | `0` | Quantize the KV cache (`0` keeps BF16 fast fused SDPA) |
 | `--prefix-cache-slots <N>` | `6` | Conversations kept in the prefix cache |
 | `--prefix-cache-rungs <N>` | `8192` | Checkpoint the cache every N prompt tokens |
 | `--prefix-cache-dir <DIR>` | `~/.cache/mlx_dspark/prefix_spill` | Directory for the SSD spill tier |
-| `--prefix-cache-max-ram-mb <MB>` | `512` | Spill once the cache holds more RAM than this |
+| `--prefix-cache-max-ram-mb <MB>` | `512` | Spill once the cache exceeds this RAM limit |
 | `--no-spill` | off | Keep the prefix cache in RAM only |
-| `--reasoning-effort <LVL>` | unset | `low`, `medium` or `high` |
+| `--reasoning-effort <LVL>` | unset | `low`, `medium`, or `high` |
 | `--verify` / `--wait` | off | Wait for download and warmup, then run `mlx-dspark-doctor` |
 | `--wait-timeout <SEC>` | `900` | How long `--verify` waits |
 | `--port <PORT>` / `--host <HOST>` | `18129` / `127.0.0.1` | Server address |
-| `--offline` | off | Set `HF_HUB_OFFLINE=1` once the weights are cached |
-| `--sync-pi-agent` / `--no-sync-pi-agent` | unchanged | Also merge the `inkling-local` provider into `~/.pi/agent/models.json`, or stop. With neither flag, a reinstall keeps the current choice |
-| `--no-router` / `--no-ui` / `--no-auto-upgrade` | off | Skip the router, `MLXMonitor.app` or the daily upgrade job |
-| `--precision <MODE>` | `qvgo8` | Inkling-2-Mini only: Turbo v3 precision |
+| `--offline` | off | Set `HF_HUB_OFFLINE=1` once weights are cached |
+| `--sync-pi-agent` / `--no-sync-pi-agent` | unchanged | Also merge `inkling-local` into `~/.pi/agent/models.json`, or turn that off. With neither flag, reinstall keeps the current choice |
+| `--no-router` / `--no-ui` / `--no-auto-upgrade` | off | Skip the router, `MLXMonitor.app`, or the daily upgrade job |
+| `--precision <MODE>` | `qvgo8` | Inkling-2-Mini only, sets Turbo v3 precision |
 
-Ornith also gets default sampling of temperature `0.6`, top-p `0.95` and top-k `20` for requests that don't set their own.
+Ornith also sets default sampling to temperature 0.6, top-p 0.95, and top-k 20 for requests that do not pass their own values.
 
 </details>
 
@@ -123,11 +125,11 @@ Ornith also gets default sampling of temperature `0.6`, top-p `0.95` and top-k `
 
 ```bash
 mlx-dspark-doctor               # 15-second end-to-end check with a live streamed prompt
-mlx-dspark-doctor --wait 600    # wait for a download or warmup first
+mlx-dspark-doctor --wait 600    # wait for download or warmup first
 mlx-dspark-doctor --json        # machine-readable report
 ```
 
-The doctor checks the hardware and MLX build, the server's `/health`, the router, `MLXMonitor.app`, and one streamed request, reporting tok/s and TTFT.
+`mlx-dspark-doctor` checks the hardware and MLX build, the worker `/health` response, the router, `MLXMonitor.app`, and one streamed chat request. It reports tokens per second and time to first token.
 
 ### Architecture
 
@@ -135,47 +137,75 @@ The doctor checks the hardware and MLX build, the server's `/health`, the router
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-ornith-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-ornith-light.png">
-  <img alt="Local runtime on a 16 GB MacBook Air M4: clients connect to the pool router on :18128, which routes to the mlx-dspark worker on :18129 running Ornith-1.5-9B in lookup mode with ANE+GPU co-prefill and a RAM-to-SSD prefix cache; MLXMonitor.app and the selective upgrader run alongside" src="docs/assets/architecture-ornith-light.png" width="920">
+  <img alt="Local runtime on a 16 GB MacBook Air M4. Clients connect to the pool router on port 18128, which routes to the mlx-dspark worker on port 18129 running Ornith-1.5-9B in 4-bit DFlash mode with BF16 KV cache, 68-shape fused ANE+GPU co-prefill, and a RAM-to-SSD prefix cache. MLXMonitor.app and the selective upgrader run beside it." src="docs/assets/architecture-ornith-light.png" width="920">
 </picture>
 </p>
 
 ---
 
-## How It Fits on 16 GB
+## How it fits on 16 GB
 
-The first version of this setup ran Ornith in `dspark` mode with a 6.6 GB drafter model. On 16 GB that pushed the memory guard into evicting the 7,500-token agent prefix between turns, so a turn could cost a 60-second cold prefill. The current defaults trade some decode speed for keeping that prefix cached:
+An earlier setup paired Ornith with a 6.6 GB `dspark` drafter. On 16 GB that pushed peak RAM to 13.48 GB and caused the memory guard to evict the 7,500-token agent prefix between turns. Switching to `lookup` mode with 8-bit KV fixed memory pressure, yet left decode near 20 tokens per second and cold prefill near 26 seconds. The current defaults keep peak RAM under 8 GB while accelerating both prefill and decode by more than 1.5×.
 
-1. **`lookup` drafting instead of a drafter model.** Drafts come from n-grams already in the context, so there's no second model in memory. This cut startup peak RAM from `13.48 GB` to `5.14 GB`. Decode drops to about `21–24 tok/s`, but repeated code still drafts up to 9 tokens a round.
-2. **ANE+GPU co-prefill** speeds up the cold first turn by `1.44×` over GPU-only prefill.
-3. **An 8-bit KV cache and the SSD spill** stretch how many agent sessions stay warm in the RAM that's left.
+1. **Four-bit DFlash drafting (`cap=7`).** `ornith-ai/Ornith-1.5-9B-DFlash` quantized to 4-bit adds only 0.73 GB over the 5.04 GB target, bringing startup active memory to 5.77 GB. Block truncation stops at 8 verified rows (`cap=7`), right before MLX's `M=9` quantized matmul cliff.
+2. **BF16 KV cache (`--kv-bits 0`).** Ornith has 24 GatedDeltaNet layers and only 8 full-attention layers, so BF16 KV costs just 32 KB per token (240 MB at 7,493 tokens). Turning off `kv_bits=8` avoids `QuantizedKVCache`, which bypassed `mx.fast.scaled_dot_product_attention` and `multirow_attn` and slowed `M=8` verify by 27 to 62 percent between 8k and 28k context.
+3. **Fused ANE+GPU co-prefill (68 shapes).** Compiled CoreML bundles run fused tiled SwiGLU MLP blocks (up to 7.79 TFLOPs), overlapped `in_proj_z` and `q_proj` projections, and half of wide causal SDPA on the Neural Engine. A custom `uint4` Metal kernel (`fast_deq4_fp16`) runs weight dequantization 2.17× faster than `mx.dequantize`, while Metal keeps native 4-bit GPU tails.
+4. **SSD-backed prefix cache and memory guard.** Six conversation slots spill to a private disk directory past 512 MB of RAM and reload without losing exact logits (`spills=2`, `reloads=1`, `reuse=1299/1299` in testing).
 
-The trade-offs are written up in [`docs/ANE_PREFILL.md`](docs/ANE_PREFILL.md):
-
-- Prefill on the ANE runs in FP16, so it is close to but not bit-identical with GPU BF16 (KL `0.000131`, same top-5 tokens).
-- Only the shapes of models with hidden size `4096` and intermediate size `12288` are compiled for the ANE. Other models use GPU prefill.
-- The doc also lists the experiments that were tried and dropped.
+Read the engineering log in [`docs/ANE_PREFILL.md`](docs/ANE_PREFILL.md) or the full Next Chapter report in [`docs/reports/ornith-m4-optimization/ornith-m4-optimization.pdf`](docs/reports/ornith-m4-optimization/ornith-m4-optimization.pdf) (also available as an [HTML5 preview](docs/reports/ornith-m4-optimization/ornith-m4-optimization.html)).
 
 ---
 
 ## Benchmarks
 
-Measured on a fanless **MacBook Air M4** (10-core CPU, 8-core GPU, 16 GB) with `ornith-ai/Ornith-1.5-9B-MLX-4bit`. Each turn sends a 7,000–7,500-token agent system prompt, as Pi does in T3 Code. These runs used a 32k context without KV quantization or SSD spill. Full numbers are in [`docs/ANE_PREFILL.md`](docs/ANE_PREFILL.md).
+Measured on a fanless **MacBook Air M4** (`Mac16,12`, 10-core CPU, 8-core GPU, 16-core ANE, 16 GB unified memory, macOS 27.0.1, `mlx 0.33.0`) with `ornith-ai/Ornith-1.5-9B-MLX-4bit`.
 
-| Metric | `dspark` mode (6.6 GB drafter) | GPU `lookup` mode | **ANE+GPU `lookup` mode** |
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ornith-benchmark-gains-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/ornith-benchmark-gains-light.png">
+  <img alt="Paired horizontal bar chart comparing the previous Ornith lookup configuration against the new 4-bit DFlash and 68-shape ANE+GPU default across six decode workloads and three cold prefill workloads. Every benchmark gained between 1.53 times and 3.64 times." src="docs/assets/ornith-benchmark-gains-light.png" width="920">
+</picture>
+</p>
+
+### Progression on a 7,493-token coding agent prompt
+
+| Metric | Legacy `dspark` (6.6 GB) | GPU `lookup` | v1 ANE+GPU `lookup`, 8-bit KV | Default `dflash` 4-bit, BF16 KV, 68 shapes |
+| :--- | ---: | ---: | ---: | ---: |
+| Cold prefill, 7,493 tokens | 46.33 s | 39.35 s | 25.63 s (292.4 tok/s) | **16.71 s (448.4 tok/s)** |
+| Short greedy decode mean | 28 to 44 tok/s | 21 to 25 tok/s | 20.03 tok/s | **48.98 tok/s (2.45×)** |
+| Startup active RAM | 13.48 GB (peak) | 5.14 GB | 4.69 GB | **5.37 to 5.77 GB** |
+| Peak RAM across two turns | 13.48 GB | 8.02 GB | 6.61 GB standalone, 7.83 GB live | **7.83 GB offline, 8.35 GB live** |
+| Prefill KL vs GPU BF16 | exact | exact | 0.000096 | **0.000143 (0 NaN, top-5 match)** |
+| Memory sheds (offline) | warn, 2 sheds | normal, 0 | normal, 0 | **normal, 0** |
+
+The standalone GPU BF16 reference (`ref_logits_7493.npz`) took 44.59 s (168.0 tok/s). Cool 7,493-token runs with the new default finished in 16.71 s (run 2) and 17.06 s (run 3), which is 1.53× faster than v1 ANE+GPU and 2.67× faster than GPU BF16.
+
+### Full workload breakdown
+
+| Workload | Previous (`lookup`, `kv8`, 12 shapes) | Default (`dflash`, BF16 KV, 68 shapes) | Speedup |
 | :--- | ---: | ---: | ---: |
-| Cold TTFT, 7,493 tokens | `46.33 s` | `39.35 s` | **`27.28 s`** |
-| Startup peak RAM | `13.48 GB` | `5.14 GB` | **`5.14 GB`** |
-| Peak RAM across two turns | `13.48 GB` | `8.02 GB` | **`7.83 GB`** |
-| Memory pressure / cache sheds | warn, 2 sheds | normal, 0 | **normal, 0** |
-| Warm TTFT on a prefix hit | `0.99 s` | `0.88 s` | `1.09 s` |
-| Decode | `28–44 tok/s` | `21–25 tok/s` | `21–24 tok/s` |
-| Thermal state | not recorded | not recorded | nominal throughout |
+| Short greedy mean (chat, code, math) | 20.03 tok/s | **48.98 tok/s** (34.69, 44.71, 67.55) | **2.45×** |
+| Short sampled mean (T 0.6, p 0.95, k 20) | 20.17 tok/s | **45.06 tok/s** (32.25, 47.17, 55.75) | **2.23×** |
+| Copy-edit greedy decode | 21.16 tok/s | **33.08 tok/s** (acc 3.75) | **1.56×** |
+| Copy-edit sampled decode | 21.66 tok/s | **38.32 tok/s** (acc 4.74) | **1.77×** |
+| Cold prefill, 3,216 tokens (cool) | 10.93 s (294.4 tok/s) | **7.13 s (451.3 tok/s)** | **1.53×** |
+| Cold prefill, 7,493 tokens (cool) | 25.63 s (292.4 tok/s) | **16.71 s (448.4 tok/s)** | **1.53×** |
+| Turn 2 warm decode (cool, reuse 7,492) | 21.80 tok/s (acc 1.59) | **33.40 tok/s** (acc 3.57, TTFT 0.65 s) | **1.53×** |
+| Live coding cold prefill (`server.log`) | 14.17 s (227.0 tok/s, 3,216 tok) | **10.65 s (374.2 tok/s, 3,985 tok)** | **1.65×** |
+| Live coding cold decode (`server.log`) | 18.3 tok/s | **34.0 tok/s** | **1.86×** |
+| Live coding Turn 2 warm (`server.log`) | 18.4 tok/s | **40.2 tok/s** | **2.18×** |
+| Live short smoke (`doctor.py`, 48 tok) | 19.4 tok/s | **70.6 tok/s** (6.00 tok/rd, TTFT 129 ms) | **3.64×** |
+
+Round latency with BF16 KV and `cap=7` stays nearly flat across depth at thermal state 0. A draft plus verify round takes 87.80 ms at 512 tokens, 89.62 ms at 7,493 tokens, and 93.37 ms at 16,384 tokens. Back-to-back long prefills on the fanless MacBook Air can move `thermalState` from 0 to 1, which lowered the single-pass `after.json` Turn 2 and 16k tail numbers to 22.54 and 17.46 tokens per second.
+
+See [`docs/reports/ornith-m4-optimization/ornith-m4-optimization.pdf`](docs/reports/ornith-m4-optimization/ornith-m4-optimization.pdf) for the full KV cache sweep, DFlash `cap` cliff ablation, ANE MLP bucket measurements, rejected experiments, and pipeline diagram.
 
 ---
 
-## Connect a Client
+## Connect a client
 
-Point clients at the **router, `http://127.0.0.1:18128`**. Run `curl -s http://127.0.0.1:18128/v1/models` to see the model ID.
+Point clients at the **router (`http://127.0.0.1:18128`)**. Run `curl -s http://127.0.0.1:18128/v1/models` to list active model IDs.
 
 #### Claude Code
 
@@ -185,9 +215,9 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:18128 claude
 
 #### T3 Code and Pi
 
-When the server is ready, the router merges an `inkling-local` provider into `~/.local/share/inkling-t3/agent/models.json`, so `inkling-local/<model-id>` shows up in T3 Code and T3-Voice. Other providers and hand-added keys in the file are kept, and the file is only rewritten when something changes. Models are listed as `anthropic-messages`, so T3 Code can defer optional MCP tools.
+When the worker turns ready, the router merges an `inkling-local` provider into `~/.local/share/inkling-t3/agent/models.json`. That exposes `inkling-local/<model-id>` in T3 Code and T3-Voice. Other providers and manual keys stay untouched, and the router rewrites the file only when entries change. Models register as `anthropic-messages` so T3 Code can defer optional MCP tools.
 
-To add the provider to Pi's own `~/.pi/agent/models.json` too, install with `--sync-pi-agent`. Running `./apps/MLXMonitor/router/install_router.sh --dry-run` prints the router's plist without changing anything.
+To write the provider into Pi's `~/.pi/agent/models.json` as well, pass `--sync-pi-agent` to `install.sh`. Run `./apps/MLXMonitor/router/install_router.sh --dry-run` to inspect the plist without changing disk state.
 
 #### `curl`
 
@@ -218,16 +248,16 @@ for chunk in stream:
 
 ---
 
-## Switching Models
+## Switching models
 
-- **Live, keeping `:18129` up:** use the model switcher in `MLXMonitor.app`, or:
+- **Live hot-swap (keeps `:18129` up).** Use the model switcher in `MLXMonitor.app`, or post to `/admin/load`:
 
   ```bash
   curl -s http://127.0.0.1:18129/admin/load -H "Content-Type: application/json" \
-    -d '{"model": "ornith-ai/Ornith-1.5-9B-MLX-4bit", "mode": "lookup"}'
+    -d '{"model": "ornith-ai/Ornith-1.5-9B-MLX-4bit", "mode": "dflash"}'
   ```
 
-- **Persistent:** re-run the installer with another model. It waits for the old GPU process to exit before starting the new one:
+- **Persistent switch.** Re-run the installer with another model. It waits for the old GPU process to exit before bootstrapping the new plist:
 
   ```bash
   ./scripts/install.sh --model mlx-community/Qwen3-8B-8bit --verify
@@ -235,73 +265,73 @@ for chunk in stream:
 
 | Model | Repo | Active RAM | Mode | Notes |
 | :--- | :--- | ---: | :--- | :--- |
-| **Ornith-1.5-9B (4-bit)** | `ornith-ai/Ornith-1.5-9B-MLX-4bit` | `~5.5 GB` | `lookup` | Default, with ANE+GPU co-prefill |
-| Qwen3-8B (8-bit) | `mlx-community/Qwen3-8B-8bit` | `~9 GB` | `dflash` | |
-| Qwen3-14B (8-bit) | `mlx-community/Qwen3-14B-8bit` | `~15 GB` | `dflash` | 24 GB+ Macs |
-| Inkling-2-Mini | `thinkingmachines/Inkling-2-Mini` | `~21 GB` | `dflash` | 32 GB+ Macs; see [Inkling-2-Mini](#inkling-2-mini-on-32-gb-macs) |
+| **Ornith-1.5-9B (4-bit)** | `ornith-ai/Ornith-1.5-9B-MLX-4bit` | ~5.8 GB | `dflash` | Default, BF16 KV, 68-shape ANE+GPU co-prefill |
+| Qwen3-8B (8-bit) | `mlx-community/Qwen3-8B-8bit` | ~9 GB | `dflash` | |
+| Qwen3-14B (8-bit) | `mlx-community/Qwen3-14B-8bit` | ~15 GB | `dflash` | 24 GB+ Macs |
+| Inkling-2-Mini | `thinkingmachines/Inkling-2-Mini` | ~21 GB | `dflash` | 32 GB+ Macs, see [Inkling-2-Mini](#inkling-2-mini-on-32-gb-macs) |
 
-Other MLX checkpoints work too. Drafters are resolved in [`src/mlx_dspark/load.py`](src/mlx_dspark/load.py).
+Other MLX checkpoints work too. Drafter mappings live in [`src/mlx_dspark/load.py`](src/mlx_dspark/load.py).
 
 ---
 
 ## Tuning
 
-### Prefix Cache SSD Spill
+### Prefix cache SSD spill
 
-The spill tier is on by default for Ornith (`--prefix-cache-dir`, `--prefix-cache-max-ram-mb 512`).
+SSD spilling is on by default for Ornith (`--prefix-cache-dir`, `--prefix-cache-max-ram-mb 512`).
 
-- Each server writes only in its own `pc-<pid>-<random>` subdirectory (mode `0700`) and removes it on exit. Directories left by crashed servers are cleaned up at the next start.
-- A full disk or a missing directory never fails a request: the conversation stays in RAM and spilling pauses for a minute.
-- `/metrics` counts every spill, reload and failure under `prefix_cache.spill`.
+- Each worker writes only inside its own `pc-<pid>-<random>` directory (mode `0700`) and deletes it on exit. Next startup cleans directories left by crashed workers.
+- A full disk or missing directory never fails a request. Conversations stay in RAM and spilling pauses for 60 seconds.
+- `/metrics` reports spill, reload, and failure counts under `prefix_cache.spill`.
 
-### ANE+GPU Co-Prefill
+### ANE+GPU co-prefill
 
-The server uses the ANE when `src/mlx_dspark/libane_mm.dylib` exists. `install.sh` builds it. To rebuild it yourself:
+The worker loads the ANE engine when `src/mlx_dspark/libane_mm.dylib` exists. `install.sh` builds it automatically. Rebuild it manually with:
 
 ```bash
 "$HOME/.local/share/inkling-mlx/venv/bin/python" native/ane_prefill/build.py
 ```
 
-On the first load of each model, a probe times the widest layer and caches the result. ANE prefill turns on at `≥ 1.15×`. Set `MLX_DSPARK_ANE_PREFILL=force` in the server plist to skip the probe. Larger GPUs (Max, Ultra) are expected to stay on GPU prefill.
+On first load of each model, a probe times the widest layer and caches the speedup. ANE prefill turns on when gain is at least 1.15×. Set `MLX_DSPARK_ANE_PREFILL=force` in the server plist to skip the probe. Larger GPUs (Max, Ultra) stay on GPU prefill.
 
 ---
 
 ## MLXMonitor UI
 
-`MLXMonitor.app` (`~/.local/share/inkling-mlx/MLXMonitor.app`) shows a text readout in the menu bar and opens a Liquid Glass popover when clicked or pinned.
+`MLXMonitor.app` (`~/.local/share/inkling-mlx/MLXMonitor.app`) shows a status readout in the menu bar and opens a Liquid Glass popover when clicked or pinned.
 
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mlxmonitor-showcase-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/mlxmonitor-showcase-light.png">
-  <img alt="MLXMonitor menu bar HUD: the detailed view with a live tok/s trace, draft acceptance pips, engine details, GPU trace and unified memory, and a two-replica parallel pool with the one-click query snippet drawer" src="docs/assets/mlxmonitor-showcase-light.png" width="920">
+  <img alt="MLXMonitor menu bar HUD showing live 4-bit DFlash inference for Ornith-1.5-9B-MLX-4bit on a 16 GB MacBook Air M4 with 49.0 tok/s, 7 draft acceptance pips, 68-shape ANE+GPU co-prefill progress, M4 GPU trace, unified memory, and the Claude query snippet drawer." src="docs/assets/mlxmonitor-showcase-light.png" width="920">
 </picture>
 </p>
 
 <p align="center">
-  <img src="docs/assets/mlxmonitor-live.gif" alt="Animated walkthrough of MLXMonitor.app: idle, prompt prefill progress, live decoding with draft pips and GPU trace, and the snippet drawer" width="440">
+  <img src="docs/assets/mlxmonitor-live.gif" alt="Animated walkthrough of MLXMonitor.app running Ornith-1.5-9B-MLX-4bit on a 16 GB MacBook Air M4 through idle, cold 7.5k ANE+GPU prefill, live 4-bit DFlash decoding, and the Claude snippet drawer." width="440">
 </p>
-<p align="center"><sub><i>Screenshots from an M3 Max running Inkling-2-Mini. The HUD is the same with Ornith on a 16 GB Air; the Fans row is hidden there.</i></sub></p>
+<p align="center"><sub><i>Rendered for Ornith-1.5-9B-MLX-4bit on a fanless 16 GB MacBook Air M4. The Fans row is hidden on fanless Air models.</i></sub></p>
 
-| Surface | What You See / Do |
+| View | What you see or do |
 | :--- | :--- |
-| **Menu Bar Readout** | Resident memory when ready (`● MLX 6G`), live tok/s while decoding, `● pf 78%` while prefilling, the pool total with parallel replicas, load progress, and `○ MLX` when stopped |
-| **Live Telemetry** | Scrubbable tok/s curve, draft acceptance per round, GPU utilization or power, and unified memory |
-| **Verify** | The shield button runs a real streamed prompt and shows tok/s and TTFT |
-| **Model Switcher** | Hot-swap between presets and cached checkpoints, with RAM-fit hints, or load any `org/repo`. Ornith is the default preset, and Inkling-2-Mini is hidden on Macs under 32 GB |
-| **Query Snippets** | Copy ready-to-run `curl`, Python, URL or Claude Code snippets |
-| **`+ Parallel`** | Start another replica on `:18130+` when there is RAM for the loaded model and memory pressure is normal |
-| **Controls** | Compact/Detailed density, Pin as a floating window, Eject (free the weights), Restart, open the log, Quit. The Fans row is hidden on fanless MacBook Airs |
+| **Menu bar readout** | Resident memory when idle (`MLX 6G`), live tok/s during decode, `pf 78%` during prefill, pool total with parallel replicas, load progress, and stopped state |
+| **Live telemetry** | Scrubbable tok/s curve, draft acceptance per round, GPU utilization or power, and unified memory |
+| **Verify** | The shield button sends a streamed prompt and prints tok/s and TTFT |
+| **Model switcher** | Hot-swap presets and cached checkpoints with RAM-fit hints, or load any `org/repo`. Ornith is the default preset. Inkling-2-Mini hides below 32 GB |
+| **Query snippets** | Copy ready-to-run `curl`, Python, URL, or Claude Code commands |
+| **`+ Parallel`** | Launch another replica on `:18130+` when free RAM covers the loaded model and memory pressure is normal |
+| **Controls** | Compact or Detailed density, Pin floating window, Eject weights, Restart, open log, and Quit. Fanless Airs hide the Fans row |
 
-### Usage, Sessions & Remote Hosts
+### Usage, sessions, and remote hosts
 
-The host bar at the top of the popover switches between **This Mac** and any reachable `~/.ssh/config` alias. These views poll only while the popover is open.
+The top host bar switches between **This Mac** and reachable `~/.ssh/config` aliases. These views poll only while the popover is open.
 
-| View | What It Shows |
+| View | What it shows |
 | :--- | :--- |
-| **Usage** | Claude Code limits from `claude -p /usage` (a local command that spends no tokens) and agy limits from `agy usage --json`, as `% left` with pace and reset countdown, refreshed every 5 minutes. Low (`≤ 30%`) and near-limit (`≤ 10%`) limits are labelled, not just coloured |
-| **Sessions Strip** | T3 Code's in-flight runs and threads waiting on subagents, read from its `statev2.sqlite` in read-only mode every 3 s |
-| **Remote Host Cards** | CPU %, load and iGPU traces, plus a Jellyfin card with its streaming rate when the host runs Jellyfin. Hosts are probed over `ssh -o BatchMode=yes` every 2–120 s (default 5 s, set on the host's system card) |
+| **Usage** | Claude Code limits from `claude -p /usage` (local, zero tokens) and agy limits from `agy usage --json`, displayed as percent left with pace and reset countdown every 5 minutes. Low (30 percent or less) and near-limit (10 percent or less) bars carry text labels |
+| **Sessions view** | T3 Code in-flight runs and threads waiting on subagents, read from `statev2.sqlite` in read-only mode every 3 seconds |
+| **Remote host cards** | CPU percent, load, and iGPU traces, plus Jellyfin streaming rate when Jellyfin runs on that host. Probed over `ssh -o BatchMode=yes` every 2 to 120 seconds (default 5 seconds) |
 
 Choose which SSH aliases appear:
 
@@ -309,54 +339,49 @@ Choose which SSH aliases appear:
 defaults write local.inkling-mlx.monitor mlxMonitor.remoteHosts -array myserver another-host
 ```
 
-Rebuild and restart the app without touching the server: `./apps/MLXMonitor/build_app.sh`.
+Rebuild and restart the app without touching the worker with `./apps/MLXMonitor/build_app.sh`.
 
 ---
 
 ## Inkling-2-Mini on 32 GB+ Macs
 
-The Turbo v3 stack from `tranquilo12/mlx-dspark` still ships here. It includes native C++/Metal MegaMoE v3 kernels, `qvgo8` mixed precision, a GPU sampled tree and the DFlash 2 drafter, measured at `113 tok/s` on an M3 Max. It needs about 21 GB of active RAM, so it is no longer the default:
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/throughput-ladder-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/throughput-ladder-light.png">
-  <img alt="Inkling-2-Mini throughput ladder on an Apple M3 Max: 29.82 tok/s with GGUF and 30.20 tok/s with stock MLX, up to 113.05 tok/s greedy and 105.60 tok/s sampled with Turbo v3" src="docs/assets/throughput-ladder-light.png" width="920">
-</picture>
+The Turbo v3 stack from `tranquilo12/mlx-dspark` still ships in this repo. It includes native C++/Metal MegaMoE v3 kernels, `qvgo8` mixed precision, a GPU sampled tree, and the DFlash 2 drafter, measured at 113 tokens per second on an M3 Max. It needs roughly 21 GB of active RAM, so it is optional rather than default.
 
 ```bash
 brew install cmake    # builds the native MegaMoE kernels
 ./scripts/install.sh --model thinkingmachines/Inkling-2-Mini --verify
 ```
 
-This installs `dflash` mode with the Turbo v3 settings. The kernels, benchmarks and quality gates are in [`tranquilo12/TPSExperiments`](https://github.com/tranquilo12/TPSExperiments).
+The kernels, benchmarks, and quality gates live in [`tranquilo12/TPSExperiments`](https://github.com/tranquilo12/TPSExperiments).
 
 ---
 
-## Upstream Sync
+## Upstream sync
 
-`mlx-dspark-upgrade` (daily at 04:15) and the GitHub Action [`.github/workflows/upstream-sync.yml`](.github/workflows/upstream-sync.yml) both use [`.local-upgrade-policy.json`](.local-upgrade-policy.json). Each commit from `ARahim3/mlx-dspark` is tested in a temporary worktree. Safe commits are applied, and commits that touch protected or locally owned files are skipped for review.
+`mlx-dspark-upgrade` (daily at 04:15) and [`.github/workflows/upstream-sync.yml`](.github/workflows/upstream-sync.yml) read [`.local-upgrade-policy.json`](.local-upgrade-policy.json). Each commit from `ARahim3/mlx-dspark` runs inside a temporary worktree. Safe commits apply automatically. Commits that touch protected or locally owned files stay skipped for review.
 
 ```bash
 mlx-dspark-upgrade --check                     # dry run
 mlx-dspark-upgrade --apply                     # apply safe commits, verify, restart
-mlx-dspark-upgrade --inspect <SHA>             # look at a skipped commit
-mlx-dspark-upgrade --apply --allow-commit SHA  # take a skipped commit after review
+mlx-dspark-upgrade --inspect <SHA>             # inspect a skipped commit
+mlx-dspark-upgrade --apply --allow-commit SHA  # apply a skipped commit after review
 mlx-dspark-upgrade --status                    # branch, MLX version, history, /health
-mlx-dspark-upgrade --rollback                  # back to the latest pre-upgrade tag
+mlx-dspark-upgrade --rollback                  # return to latest pre-upgrade tag
 mlx-dspark-upgrade --rebuild-native            # rebuild native code after an MLX update
 ```
 
 ### Paths
 
-| Role | Path / Endpoint |
+| Role | Path or endpoint |
 | :--- | :--- |
 | Python venv (editable install) | `~/.local/share/inkling-mlx/venv` |
 | Menu bar app | `~/.local/share/inkling-mlx/MLXMonitor.app` |
 | LaunchAgents | `~/Library/LaunchAgents/local.inkling-mlx{,.router,.monitor,.upgrade}.plist` |
 | Router | `http://127.0.0.1:18128` (`/health`, `/v1/models`, `/v1/chat/completions`, `/v1/messages`, `/v1/responses`) |
-| Server / parallel replicas | `http://127.0.0.1:18129` · `:18130+` |
+| Server and parallel replicas | `http://127.0.0.1:18129` and `:18130+` |
 | Prefix cache spill | `~/.cache/mlx_dspark/prefix_spill` |
 | ANE bridge (built locally, gitignored) | `src/mlx_dspark/libane_mm.dylib` |
+| Compiled ANE models (68 bundles, 1.3 MB) | `src/mlx_dspark/data/ane_models/` |
 | Logs | `~/.local/share/inkling-mlx/{server,router,monitor,upgrade-launchd}.log` |
 
 ---
@@ -366,42 +391,42 @@ mlx-dspark-upgrade --rebuild-native            # rebuild native code after an ML
 <details>
 <summary><strong>The server log says <code>prefill ANE+GPU: off</code></strong></summary>
 
-Either the probe measured less than `1.15×` on this chip, the model has no compiled ANE shapes, or `libane_mm.dylib` is missing. Rebuild it with `native/ane_prefill/build.py`, or set `MLX_DSPARK_ANE_PREFILL=force` to skip the probe.
+The startup probe measured under 1.15× on this chip, the model lacks compiled ANE shapes, or `libane_mm.dylib` is missing. Rebuild the bridge with `native/ane_prefill/build.py`, or set `MLX_DSPARK_ANE_PREFILL=force` in the server plist to skip the probe.
 
 </details>
 
 <details>
 <summary><strong>Every agent turn re-prefills the whole prompt</strong></summary>
 
-Check `/health` for `memory_guard` sheds and the server log for spill failures. Close memory-heavy apps, keep the SSD spill on, and avoid loading a drafter model next to Ornith on 16 GB.
+Check `/health` for `memory_guard` sheds and inspect `server.log` for spill errors. Close heavy desktop apps, keep SSD spill enabled, and keep Ornith on its default 4-bit `Ornith-1.5-9B-DFlash` drafter (+0.73 GB) rather than loading the legacy 6.6 GB `dspark` drafter.
 
 </details>
 
 <details>
 <summary><strong><code>launchctl bootstrap</code> error 5 when switching models</strong></summary>
 
-A large GPU process can take a few seconds to release memory after `launchctl bootout`. `install.sh` waits for it. If you switch by hand, wait until `launchctl print "gui/$(id -u)/local.inkling-mlx"` fails before bootstrapping again.
+A GPU process can take a few seconds to release memory after `launchctl bootout`. `install.sh` waits automatically. When switching manually, wait until `launchctl print "gui/$(id -u)/local.inkling-mlx"` fails before calling `bootstrap`.
 
 </details>
 
 <details>
 <summary><strong><code>MLXMonitor.app</code> was skipped during install</strong></summary>
 
-It needs macOS 26 and Swift 6.2+. On older macOS the installer still sets up the server and router.
+`MLXMonitor.app` requires macOS 26 and Swift 6.2 or newer. On older macOS releases the installer still sets up the server and router.
 
 </details>
 
 <details>
-<summary><strong>No remote hosts in the HUD's host menu</strong></summary>
+<summary><strong>No remote hosts in the HUD host menu</strong></summary>
 
-The menu lists only aliases that are in `~/.ssh/config`, are configured under `mlxMonitor.remoteHosts`, and answer `ssh -o BatchMode=yes` without a password prompt. Test with `ssh -o BatchMode=yes <alias> true`.
+The menu lists only aliases present in `~/.ssh/config`, configured in `mlxMonitor.remoteHosts`, and answering `ssh -o BatchMode=yes` without a password prompt. Test connectivity with `ssh -o BatchMode=yes <alias> true`.
 
 </details>
 
 <details>
 <summary><strong><code>mlx-dspark-upgrade</code> refuses to run</strong></summary>
 
-It needs a clean working tree. Commit or stash local changes first.
+It requires a clean git working tree. Commit or stash local changes first.
 
 </details>
 
@@ -410,14 +435,14 @@ It needs a clean working tree. Commit or stash local changes first.
 ## Uninstall
 
 ```bash
-# Stop and remove the server, monitor and upgrade LaunchAgents, keeping the venv and logs
+# Stop and remove the server, monitor, and upgrade LaunchAgents, keeping venv and logs
 ./scripts/uninstall.sh
 
 # Remove the router too
 launchctl bootout "gui/$(id -u)/local.inkling-mlx.router" 2>/dev/null || true
 rm -f "$HOME/Library/LaunchAgents/local.inkling-mlx.router.plist"
 
-# Remove everything under ~/.local/share/inkling-mlx, including the venv, logs and MLXMonitor.app
+# Delete everything under ~/.local/share/inkling-mlx, including venv, logs, and MLXMonitor.app
 ./scripts/uninstall.sh --purge
 ```
 
@@ -425,5 +450,5 @@ rm -f "$HOME/Library/LaunchAgents/local.inkling-mlx.router.plist"
 
 ## Credits
 
-- Forked from [`tranquilo12/mlx-dspark`](https://github.com/tranquilo12/mlx-dspark) (Turbo v3, MLXMonitor, router), which is built on [`ARahim3/mlx-dspark`](https://github.com/ARahim3/mlx-dspark). MIT License; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
-- Turbo v3 research: [`tranquilo12/TPSExperiments`](https://github.com/tranquilo12/TPSExperiments).
+- Forked from [`tranquilo12/mlx-dspark`](https://github.com/tranquilo12/mlx-dspark) (Turbo v3, MLXMonitor, router), which builds on [`ARahim3/mlx-dspark`](https://github.com/ARahim3/mlx-dspark). MIT license, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+- Turbo v3 research and quality gates live in [`tranquilo12/TPSExperiments`](https://github.com/tranquilo12/TPSExperiments).
