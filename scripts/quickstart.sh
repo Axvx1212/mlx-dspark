@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Zero-prerequisite MacBook quickstart for tranquilo12/mlx-dspark (Turbo v3 + Router + MLXMonitor)
+# Zero-prerequisite MacBook quickstart for Axvx1212/mlx-dspark (Turbo v3 + Router + MLXMonitor)
 #
 # Run directly on a fresh Apple Silicon MacBook:
-#   curl -fsSL https://raw.githubusercontent.com/tranquilo12/mlx-dspark/main/scripts/quickstart.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Axvx1212/mlx-dspark/main/scripts/quickstart.sh | bash
 #
 # Non-interactive example:
-#   curl -fsSL https://raw.githubusercontent.com/tranquilo12/mlx-dspark/main/scripts/quickstart.sh | bash -s -- --yes
+#   curl -fsSL https://raw.githubusercontent.com/Axvx1212/mlx-dspark/main/scripts/quickstart.sh | bash -s -- --yes
 set -euo pipefail
 
-REPO_URL="${MLX_DSPARK_REPO_URL:-https://github.com/tranquilo12/mlx-dspark.git}"
+REPO_URL="${MLX_DSPARK_REPO_URL:-https://github.com/Axvx1212/mlx-dspark.git}"
 DEFAULT_CLONE_DIR="$HOME/.local/share/inkling-mlx/src/mlx-dspark"
 
 MODEL=""

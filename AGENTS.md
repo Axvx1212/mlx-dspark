@@ -1,6 +1,6 @@
 # mlx-dspark — Agent Instructions
 
-This file gives coding agents (Claude Code, T3 Code, Codex, Cursor, etc.) the exact, portable procedures to install, run, switch models, verify, and safely maintain **`tranquilo12/mlx-dspark`** on any Apple Silicon MacBook.
+This file gives coding agents (Claude Code, T3 Code, Codex, Cursor, etc.) the exact, portable procedures to install, run, switch models, verify, and safely maintain **`Axvx1212/mlx-dspark`** (a fork of `tranquilo12/mlx-dspark`) on any Apple Silicon MacBook.
 
 ---
 
