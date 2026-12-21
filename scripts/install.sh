@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Unified one-command installer for Inkling-2-Mini Turbo v3 + Pool Router + MLXMonitor Menu Bar UI
+# Unified one-command installer for the mlx-dspark server + Pool Router + MLXMonitor Menu Bar UI.
+# Default model: ornith-ai/Ornith-1.5-9B-MLX-4bit in lookup mode with ANE+GPU co-prefill, an 8-bit KV
+# cache and the prefix cache's SSD spill (sized for a 16 GB Mac). Inkling-2-Mini gets dflash + Turbo v3.
 # Installs:
 #   1. Isolated Python 3.13 venv (~/.local/share/inkling-mlx/venv) with editable mlx-dspark
-#   2. Native C++/Metal MegaMoE extension (_inkling_turbo_moe) compiled for your Apple Silicon GPU
+#   2. Native CoreML ANE prefill bridge (libane_mm.dylib) and, with cmake, the C++/Metal MegaMoE
+#      extension (_inkling_turbo_moe) Inkling-2-Mini's Turbo v3 uses
 #   3. LaunchAgent `local.inkling-mlx` (OpenAI + Anthropic server on 127.0.0.1:18129)
 #   4. LaunchAgent `local.inkling-mlx.router` (Pool router & T3/Pi sync on 127.0.0.1:18128)
 #   5. MLXMonitor.app (Liquid Glass menu bar HUD) & `local.inkling-mlx.monitor`
@@ -16,13 +19,20 @@ BIN_DIR="$BASE_DIR/bin"
 LOCAL_BIN="$HOME/.local/bin"
 LAUNCH_DIR="$HOME/Library/LaunchAgents"
 
-MODEL="thinkingmachines/Inkling-2-Mini"
+MODEL="ornith-ai/Ornith-1.5-9B-MLX-4bit"
 PORT="18129"
 HOST="127.0.0.1"
 CONTEXT_WINDOW="65536"
-PREFIX_RUNGS="2048"
-REASONING_EFFORT="high"
 PRECISION="qvgo8"
+# Empty = the model's profile decides (see "Per-model defaults" below).
+MODE=""
+KV_BITS=""
+PREFIX_SLOTS=""
+PREFIX_RUNGS=""
+SPILL_DIR=""
+SPILL_RAM_MB=""
+NO_SPILL=0
+REASONING_EFFORT=""
 INSTALL_UI=1
 INSTALL_ROUTER=1
 INSTALL_AUTO_UPGRADE=1
@@ -38,6 +48,13 @@ while [[ $# -gt 0 ]]; do
     --context-window) CONTEXT_WINDOW="$2"; shift 2 ;;
     --reasoning-effort) REASONING_EFFORT="$2"; shift 2 ;;
     --precision) PRECISION="$2"; shift 2 ;;
+    --mode) MODE="$2"; shift 2 ;;
+    --kv-bits) KV_BITS="$2"; shift 2 ;;
+    --prefix-cache-slots) PREFIX_SLOTS="$2"; shift 2 ;;
+    --prefix-cache-rungs) PREFIX_RUNGS="$2"; shift 2 ;;
+    --prefix-cache-dir) SPILL_DIR="$2"; shift 2 ;;
+    --prefix-cache-max-ram-mb) SPILL_RAM_MB="$2"; shift 2 ;;
+    --no-spill) NO_SPILL=1; shift ;;
     --no-ui) INSTALL_UI=0; shift ;;
     --no-router) INSTALL_ROUTER=0; shift ;;
     # opt-in sync of the router's inkling-local provider into ~/.pi/agent/models.json;
@@ -49,15 +66,77 @@ while [[ $# -gt 0 ]]; do
     --wait-timeout) WAIT_TIMEOUT="$2"; shift 2 ;;
     --offline) OFFLINE_FLAG="1"; shift ;;
     -h|--help)
-      sed -n '2,10p' "$0"
-      echo "Flags: --model REPO --port PORT --host HOST --precision qvgo8|head8|bf16 --reasoning-effort low|medium|high --no-ui --no-router --sync-pi-agent|--no-sync-pi-agent --no-auto-upgrade --verify --offline"
+      sed -n '2,13p' "$0"
+      echo "Flags: --model REPO --mode auto|dspark|dflash|lookup|baseline --port PORT --host HOST --context-window N"
+      echo "       --kv-bits 0|4|8 --prefix-cache-slots N --prefix-cache-rungs N --prefix-cache-dir DIR"
+      echo "       --prefix-cache-max-ram-mb MB --no-spill --precision qvgo8|head8|bf16 (Inkling-2-Mini only)"
+      echo "       --reasoning-effort low|medium|high --no-ui --no-router --sync-pi-agent|--no-sync-pi-agent"
+      echo "       --no-auto-upgrade --verify [--wait-timeout SEC] --offline"
       exit 0
       ;;
     *) echo "Unknown flag: $1" >&2; exit 1 ;;
   esac
 done
 
-echo "==> Installing mlx-dspark Turbo ($PRECISION) + Router + MLXMonitor from $REPO_DIR"
+# Per-model defaults. A flag given on the command line always wins.
+MODEL_LC="$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]')"
+case "$MODEL_LC" in
+  *ornith*) PROFILE="ornith" ;;
+  *inkling-2-mini*) PROFILE="inkling" ;;
+  *) PROFILE="generic" ;;
+esac
+case "$PROFILE" in
+  ornith)
+    # Measured on a 16 GB M4 MacBook Air (docs/ANE_PREFILL.md): lookup drafting instead of a 6.6 GB
+    # drafter keeps a 7,500-token agent prefix cached between turns; the SSD spill holds more of them.
+    : "${MODE:=lookup}" "${KV_BITS:=8}" "${PREFIX_SLOTS:=6}" "${PREFIX_RUNGS:=8192}"
+    : "${SPILL_DIR:=$HOME/.cache/mlx_dspark/prefix_spill}" "${SPILL_RAM_MB:=512}"
+    DEFAULT_SAMPLING=(--default-temperature 0.6 --default-top-p 0.95 --default-top-k 20)
+    ;;
+  inkling)
+    : "${MODE:=dflash}" "${KV_BITS:=0}" "${PREFIX_RUNGS:=2048}" "${REASONING_EFFORT:=high}"
+    DEFAULT_SAMPLING=()
+    ;;
+  *)
+    : "${MODE:=dflash}" "${KV_BITS:=0}" "${PREFIX_RUNGS:=2048}" "${REASONING_EFFORT:=high}"
+    DEFAULT_SAMPLING=()
+    ;;
+esac
+if [[ "$NO_SPILL" -eq 1 ]]; then
+  SPILL_DIR=""
+  SPILL_RAM_MB=""
+fi
+
+SERVE_ARGS=(serve --model "$MODEL" --mode "$MODE" --host "$HOST" --port "$PORT"
+            --context-window "$CONTEXT_WINDOW")
+[[ -n "$KV_BITS" && "$KV_BITS" != "0" ]] && SERVE_ARGS+=(--kv-bits "$KV_BITS")
+[[ -n "$PREFIX_SLOTS" ]] && SERVE_ARGS+=(--prefix-cache-slots "$PREFIX_SLOTS")
+if [[ -n "$SPILL_DIR" ]]; then
+  SERVE_ARGS+=(--prefix-cache-dir "$SPILL_DIR")
+  [[ -n "$SPILL_RAM_MB" ]] && SERVE_ARGS+=(--prefix-cache-max-ram-mb "$SPILL_RAM_MB")
+fi
+SERVE_ARGS+=(--prefix-cache-rungs "$PREFIX_RUNGS" --max-batch 1)
+[[ ${#DEFAULT_SAMPLING[@]} -gt 0 ]] && SERVE_ARGS+=("${DEFAULT_SAMPLING[@]}")
+[[ -n "$REASONING_EFFORT" ]] && SERVE_ARGS+=(--reasoning-effort "$REASONING_EFFORT")
+
+xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+ARGS_XML="		<string>$(xml_escape "$VENV_DIR/bin/mlx-dspark")</string>"
+for arg in "${SERVE_ARGS[@]}"; do
+  ARGS_XML+=$'\n'"		<string>$(xml_escape "$arg")</string>"
+done
+
+# Turbo v3 knobs only mean something to Inkling-2-Mini.
+TURBO_XML=""
+if [[ "$PROFILE" == "inkling" ]]; then
+  TURBO_XML="		<key>MLX_DSPARK_INKLING_TURBO</key>
+		<string>1</string>
+		<key>MLX_DSPARK_INKLING_TURBO_PRECISION</key>
+		<string>$PRECISION</string>
+		<key>MLX_DSPARK_SAMPLED_TREE</key>
+		<string>1</string>"
+fi
+
+echo "==> Installing mlx-dspark ($MODEL, $MODE mode) + Router + MLXMonitor from $REPO_DIR"
 mkdir -p "$BASE_DIR" "$BIN_DIR" "$LOCAL_BIN" "$LAUNCH_DIR"
 
 # 1. Python venv + dependencies + editable install
@@ -97,6 +176,10 @@ fi
 echo "[4/6] Configuring LaunchAgent local.inkling-mlx (http://$HOST:$PORT · $MODEL)..."
 SERVER_PLIST="$LAUNCH_DIR/local.inkling-mlx.plist"
 OFFLINE_XML=""
+if [[ -n "$SPILL_DIR" ]]; then
+  mkdir -p "$SPILL_DIR"
+  chmod 700 "$SPILL_DIR"
+fi
 if [[ -n "$OFFLINE_FLAG" ]]; then
   OFFLINE_XML="		<key>HF_HUB_OFFLINE</key>
 		<string>1</string>
@@ -112,12 +195,7 @@ cat > "$SERVER_PLIST" <<EOF
 	<key>EnvironmentVariables</key>
 	<dict>
 $OFFLINE_XML
-		<key>MLX_DSPARK_INKLING_TURBO</key>
-		<string>1</string>
-		<key>MLX_DSPARK_INKLING_TURBO_PRECISION</key>
-		<string>$PRECISION</string>
-		<key>MLX_DSPARK_SAMPLED_TREE</key>
-		<string>1</string>
+$TURBO_XML
 		<key>PYTHONUNBUFFERED</key>
 		<string>1</string>
 	</dict>
@@ -130,24 +208,7 @@ $OFFLINE_XML
 	<string>local.inkling-mlx</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>$VENV_DIR/bin/mlx-dspark</string>
-		<string>serve</string>
-		<string>--model</string>
-		<string>$MODEL</string>
-		<string>--mode</string>
-		<string>dflash</string>
-		<string>--host</string>
-		<string>$HOST</string>
-		<string>--port</string>
-		<string>$PORT</string>
-		<string>--context-window</string>
-		<string>$CONTEXT_WINDOW</string>
-		<string>--prefix-cache-rungs</string>
-		<string>$PREFIX_RUNGS</string>
-		<string>--max-batch</string>
-		<string>1</string>
-		<string>--reasoning-effort</string>
-		<string>$REASONING_EFFORT</string>
+$ARGS_XML
 	</array>
 	<key>RunAtLoad</key>
 	<true/>

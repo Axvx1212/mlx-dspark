@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Zero-prerequisite MacBook quickstart for Axvx1212/mlx-dspark (Turbo v3 + Router + MLXMonitor)
+# Zero-prerequisite MacBook quickstart for Axvx1212/mlx-dspark (Ornith-1.5-9B server + Router + MLXMonitor)
 #
 # Run directly on a fresh Apple Silicon MacBook:
 #   curl -fsSL https://raw.githubusercontent.com/Axvx1212/mlx-dspark/main/scripts/quickstart.sh | bash
@@ -33,7 +33,7 @@ while [[ $# -gt 0 ]]; do
     --no-auto-upgrade) NO_AUTO_UPGRADE=1; shift ;;
     --wait-timeout) WAIT_TIMEOUT="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: quickstart.sh [--model REPO] [--precision qvgo8|head8|bf16] [--yes] [--offline] [--no-ui] [--no-router] [--no-verify]"
+      echo "Usage: quickstart.sh [--model REPO] [--precision qvgo8|head8|bf16 (Inkling-2-Mini only)] [--yes] [--offline] [--no-ui] [--no-router] [--no-verify] [--no-auto-upgrade] [--wait-timeout SEC]"
       exit 0
       ;;
     *) echo "Unknown flag: $1" >&2; exit 1 ;;
@@ -84,10 +84,10 @@ fi
 # 5. Ensure cmake is installed (for native C++/Metal MegaMoE v3)
 if ! command -v cmake >/dev/null 2>&1; then
   if command -v brew >/dev/null 2>&1; then
-    echo "  Prereq   : Installing cmake via Homebrew for native Metal MegaMoE..."
+    echo "  Prereq   : Installing cmake via Homebrew (builds Inkling-2-Mini's native Metal MegaMoE)..."
     brew install cmake
   else
-    echo "  Prereq   : cmake not found (Homebrew absent) — installer will use fused Python Metal fallback."
+    echo "  Prereq   : cmake not found (Homebrew absent) — Inkling-2-Mini would use the fused Python Metal fallback."
   fi
 fi
 
@@ -114,59 +114,38 @@ else
   echo "  Repo     : Using local checkout at $REPO_DIR"
 fi
 
-# 7. RAM-aware model selection
+# 7. RAM-aware model selection (Ornith-1.5-9B by default; Inkling-2-Mini needs 32 GB+)
+ORNITH="ornith-ai/Ornith-1.5-9B-MLX-4bit"
 if [[ -z "$MODEL" ]]; then
-  if [[ "$MEM_GB" -ge 32 ]]; then
-    DEFAULT_MODEL="thinkingmachines/Inkling-2-Mini"
-  elif [[ "$MEM_GB" -ge 24 ]]; then
-    DEFAULT_MODEL="mlx-community/Qwen3-14B-8bit"
-  else
-    DEFAULT_MODEL="mlx-community/Qwen3-8B-8bit"
-  fi
-
   if [[ "$AUTO_YES" -eq 0 && -r /dev/tty ]]; then
     echo ""
     echo "Select a starting model (detected ${MEM_GB} GB unified memory):"
+    echo "  [1] $ORNITH   (~5.5 GB · lookup + ANE+GPU prefill · Recommended)"
+    echo "  [2] mlx-community/Qwen3-8B-8bit         (~9 GB  · DFlash 2)"
     if [[ "$MEM_GB" -ge 32 ]]; then
-      echo "  [1] thinkingmachines/Inkling-2-Mini           (~21 GB · Turbo v3 qvgo8 + DFlash 2 · Recommended)"
-      echo "  [2] OpenUncensored/Inkling-2-Mini-Uncensored  (~21 GB · Abliterated · Turbo v3 + DFlash 2)"
-      echo "  [3] mlx-community/Qwen3-14B-8bit              (~15 GB · DFlash 2)"
-      echo "  [4] mlx-community/Qwen3-8B-8bit               (~9 GB  · DFlash 2)"
+      echo "  [3] thinkingmachines/Inkling-2-Mini     (~21 GB · Turbo v3 + DFlash 2)"
+      echo "  [4] mlx-community/Qwen3-14B-8bit        (~15 GB · DFlash 2)"
     else
-      echo "  NOTE: Inkling-2-Mini needs ~21 GB active RAM (recommended on 32 GB+ Macs)."
-      echo "  [1] mlx-community/Qwen3-8B-8bit               (~9 GB  · DFlash 2 · Recommended for ${MEM_GB} GB)"
-      echo "  [2] mlx-community/Qwen3-14B-8bit              (~15 GB · DFlash 2 · 24 GB+ Macs)"
-      echo "  [3] thinkingmachines/Inkling-2-Mini           (~21 GB · May swap on ${MEM_GB} GB)"
-      echo "  [4] OpenUncensored/Inkling-2-Mini-Uncensored  (~21 GB · May swap on ${MEM_GB} GB)"
+      echo "  [3] mlx-community/Qwen3-14B-8bit        (~15 GB · DFlash 2 · 24 GB+ Macs)"
+      echo "  (Inkling-2-Mini needs ~21 GB active RAM and is offered on 32 GB+ Macs; paste its repo to force it.)"
     fi
     printf "Choice [1-4, or paste any HF org/repo] (default 1): " > /dev/tty
     IFS= read -r CHOICE < /dev/tty || CHOICE=""
     CHOICE="$(echo "$CHOICE" | xargs)"
-    if [[ "$MEM_GB" -ge 32 ]]; then
-      case "$CHOICE" in
-        ""|"1") MODEL="thinkingmachines/Inkling-2-Mini" ;;
-        "2") MODEL="OpenUncensored/Inkling-2-Mini-Uncensored" ;;
-        "3") MODEL="mlx-community/Qwen3-14B-8bit" ;;
-        "4") MODEL="mlx-community/Qwen3-8B-8bit" ;;
-        */*) MODEL="$CHOICE" ;;
-        *) MODEL="$DEFAULT_MODEL" ;;
-      esac
-    else
-      case "$CHOICE" in
-        ""|"1") MODEL="mlx-community/Qwen3-8B-8bit" ;;
-        "2") MODEL="mlx-community/Qwen3-14B-8bit" ;;
-        "3") MODEL="thinkingmachines/Inkling-2-Mini" ;;
-        "4") MODEL="OpenUncensored/Inkling-2-Mini-Uncensored" ;;
-        */*) MODEL="$CHOICE" ;;
-        *) MODEL="$DEFAULT_MODEL" ;;
-      esac
-    fi
+    case "$CHOICE" in
+      ""|"1") MODEL="$ORNITH" ;;
+      "2") MODEL="mlx-community/Qwen3-8B-8bit" ;;
+      "3") if [[ "$MEM_GB" -ge 32 ]]; then MODEL="thinkingmachines/Inkling-2-Mini"; else MODEL="mlx-community/Qwen3-14B-8bit"; fi ;;
+      "4") if [[ "$MEM_GB" -ge 32 ]]; then MODEL="mlx-community/Qwen3-14B-8bit"; else MODEL="$ORNITH"; fi ;;
+      */*) MODEL="$CHOICE" ;;
+      *) MODEL="$ORNITH" ;;
+    esac
   else
-    MODEL="$DEFAULT_MODEL"
+    MODEL="$ORNITH"
   fi
 fi
 
-echo "  Model    : $MODEL (precision=$PRECISION)"
+echo "  Model    : $MODEL"
 echo "────────────────────────────────────────────────────────────────────────"
 echo ""
 
