@@ -132,3 +132,30 @@ We ran the two-turn coding prompt plus a back-to-back second cold Turn 1 against
 3. **Compile bundles for more model sizes.** Use `uv run --no-project --with coremltools` to build `.mlmodelc` bundles for hidden sizes 2048, 3072, and 5120, keeping K-split tiles at or below 4096 whenever `K` exceeds 8192.
 4. **Test 8-bit KV cache quantization.** Passing `--kv-bits 8` may reduce RAM pressure when holding multiple 16,000-token to 32,000-token threads cached on 16 GB.
 5. **Revisit speculative decoding if a smaller drafter appears.** An Ornith 1.5 drafter under 2 GB may raise decode speed back above 30 tokens per second without pushing 16 GB unified memory into swap while keeping ANE+GPU cold prefill enabled.
+
+## Follow-up optimization pass: Ornith-1.5-9B-DFlash + fused ANE MLP + hybrid SDPA
+
+A subsequent pass on the same 16 GB MacBook Air M4 (`Mac16,12`, `mlx 0.33.0`) replaced the old `lookup` + `--kv-bits 8` + 12-bundle ANE setup with:
+
+1. **4-bit `ornith-ai/Ornith-1.5-9B-DFlash` (+0.73 GB over the 5.04 GB target)** with block truncation to `cap + 1` rows (`cap = 7` before MLX's `M = 9` `qmm` cliff), hidden-state slicing before `lm_head`, chunked streaming `project_ctx` during `_prefill_tapped`, and `lookup_drafts = False`.
+2. **BF16 KV cache (`--kv-bits 0`)** instead of `--kv-bits 8`: Ornith only uses 32 KB/tok in BF16 across its 8 full-attention layers, while `QuantizedKVCache` bypassed `mx.fast.scaled_dot_product_attention` and `multirow_attn`, regressing `M=8` verify latency by 27% at 8k, 44% at 16k, and 62% at 28k.
+3. **Fused tiled SwiGLU MLP on ANE (`ane_mlp_fp16`, 2048-wide intermediate tiles)** reaching up to 7.79 TFLOPs on `mlp_4096_4096_12288`, with a fused `uint4` Metal `fast_deq4_fp16` kernel (2.17x faster than `mx.dequantize`), native 4-bit `mx.quantized_matmul` GPU tails (eliminating 100 MB FP16 DRAM read contention), and an `max(|x|) > 80` overflow fallback to the scaled 3-call matmul path.
+4. **Scoped GDN/FA overlap + hybrid 8Q GPU / 8Q ANE SDPA (`ane_sdpa_fp16`)** inside `wide_matmul(..., ane=eng)`: hides `in_proj_z` during GDN recurrence and `q_proj` during K/V projection (`ane_frac = 0.95` on `in_proj_qkv`/`out_proj`/`o_proj`, `1.0` on `in_proj_z`/`q_proj`), runs balanced chunks up to `4096` rows while keeping the MLX buffer pool warm between chunks (cleared at end of prefill), and splits causal prefill SDPA (`kv_len > q_len >= 1024`, `kv_len <= 8192`) into 8Q GPU (`split256`) + 8Q ANE (`sdpa_8q2kv_512_{4096..8192}`). Total compiled bundle footprint in `src/mlx_dspark/data/ane_models/` is 68 `.mlmodelc` bundles (1.3 MB); cliff buckets `mlp_1536` and `mlp_3584` are omitted.
+
+### Measured before vs after (M4 MacBook Air 16 GB)
+
+| Metric | Previous (`lookup`, `kv8`, 12-bundle ANE) | New (`dflash` 4-bit, BF16 KV, 68-bundle ANE) | Speedup |
+| :--- | :---: | :---: | :---: |
+| Short greedy decode mean (chat/code/math) | 20.03 tok/s (18.55 / 19.22 / 22.31) | 48.98 tok/s (34.69 / 44.71 / 67.55) | **2.45x** (2.61x at 52.3 tok/s cool) |
+| Short sampled decode mean (`T=0.6, p=0.95, k=20`) | 20.17 tok/s | 45.06 tok/s | **2.24x** |
+| Copy-edit greedy / sampled decode | 21.16 / 21.66 tok/s | 33.08 / 38.32 tok/s | **1.56x / 1.77x** |
+| Cold prefill 3,216 tok | 10.925 s (294.4 tok/s) | 7.127 s (451.3 tok/s) | **1.53x** |
+| Cold prefill 7,493 tok (cool, `thermal=0`) | 25.628 s (292.4 tok/s) | 16.711 s (448.4 tok/s); r3 17.055 s | **1.53x** (2.67x vs GPU BF16 44.59 s) |
+| Turn 2 warm decode (cool, `thermal=0`, `reuse=7492`) | 21.80 tok/s (acc 1.59) | 33.40 tok/s (acc 3.57) | **1.53x** |
+| Round latency at 512 / 7,493 / 16,384 ctx (`thermal=0`) | — | 87.80 / 89.62 / 93.37 ms/round | near-flat depth slope |
+| Prefill KL vs GPU BF16 (7,493 tok) | 0.000096 | 0.000143 (0 NaNs, top-1/2/5 match) | quality preserved |
+| Active / Peak RAM | 4.69–5.79 GB / 6.61 GB | 5.37–6.87 GB / 7.83 GB | fits comfortably on 16 GB |
+| PrefixCache SSD spill round-trip | — | `spills=2, reloads=1, reuse=1299/1299` | bit-identical to RAM cache |
+
+`scripts/install.sh` (`ornith` profile), `load.py` (`ornith-1.5-9b` registry row), and `MLXMonitor`'s `DefaultModel.mode` now default to `dflash` with BF16 KV (`--kv-bits 0`).
+

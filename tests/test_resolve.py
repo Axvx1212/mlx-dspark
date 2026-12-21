@@ -219,14 +219,22 @@ def test_resolve_mode_explicit_dspark_still_gets_the_dspark_heads():
 
 
 def test_resolve_mode_rows_without_best_mode_keep_dspark_first():
-    # rows without a "mode" stamp (all but the two Qwen3.8-27B rows and Inkling-2-Mini) are
-    # unchanged: dspark first
+    # rows without a "mode" stamp are unchanged: dspark first
     from mlx_dspark.load import REGISTRY, resolve_mode
 
     stamped = {e["id"] for e in REGISTRY if e.get("mode")}
-    assert stamped == {"qwen3.8-27b", "qwen3.8-27b-8bit", "inkling-2-mini"}
+    assert stamped == {"qwen3.8-27b", "qwen3.8-27b-8bit", "inkling-2-mini", "ornith-1.5-9b"}
     mode, _t, _d = resolve_mode("mlx-community/Qwen3-4B-8bit", mode="auto")
     assert mode == "dspark"
+
+
+def test_ornith_1_5_9b_resolves_dflash_and_lookup_off():
+    from mlx_dspark.load import lookup_drafts_default, resolve_mode
+
+    repo = "ornith-ai/Ornith-1.5-9B-MLX-4bit"
+    assert resolve_mode(repo, mode="auto") == (
+        "dflash", repo, "ornith-ai/Ornith-1.5-9B-DFlash")
+    assert lookup_drafts_default(repo) is False
 
 
 def test_inkling_auto_runs_its_dflash2_head_and_dspark_keeps_the_bundled_one():

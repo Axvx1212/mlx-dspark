@@ -327,10 +327,17 @@ def cmd_generate(argv: list[str]) -> None:
                                 "best-first, the chain's width" if tree_nodes == 0 else
                                 f"best-first, {tree_nodes} nodes")
                   + " (override with --tree)")
+        lookup = args.lookup_drafts
+        if lookup is None:
+            from .load import lookup_drafts_default
+
+            lookup = lookup_drafts_default(target_repo)
         res = dflash_generate(
             target, tok, drafter, args.prompt,
             max_new_tokens=args.max_new_tokens, max_draft_tokens=cap,
             cap_controller=cap_controller, tree=tree_nodes,
+            lookup_drafts=bool(lookup) if args.lookup_drafts is not None else False,
+            lookup_long_draft=args.lookup_long_draft,
             temperature=args.temperature, top_p=args.top_p, top_k=args.top_k,
             seed=args.seed, apply_chat_template=not args.no_chat_template, on_text=on_text,
         )

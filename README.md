@@ -98,9 +98,9 @@ Each model has its own defaults. Ornith gets the 16 GB setup below; other models
 | Flag | Ornith Default | Purpose |
 | :--- | :--- | :--- |
 | `--model <REPO>` | `ornith-ai/Ornith-1.5-9B-MLX-4bit` | Hugging Face repo or local MLX checkpoint (`safetensors`/MLX only, not GGUF) |
-| `--mode <MODE>` | `lookup` | `auto`, `dspark`, `dflash`, `lookup` or `baseline` |
+| `--mode <MODE>` | `dflash` | `auto`, `dspark`, `dflash`, `lookup` or `baseline` |
 | `--context-window <N>` | `65536` | Maximum context in tokens |
-| `--kv-bits <0\|4\|8>` | `8` | Quantize the KV cache (`0` = off) |
+| `--kv-bits <0\|4\|8>` | `0` | Quantize the KV cache (`0` = BF16 fast fused SDPA) |
 | `--prefix-cache-slots <N>` | `6` | Conversations kept in the prefix cache |
 | `--prefix-cache-rungs <N>` | `8192` | Checkpoint the cache every N prompt tokens |
 | `--prefix-cache-dir <DIR>` | `~/.cache/mlx_dspark/prefix_spill` | Directory for the SSD spill tier |

@@ -17,6 +17,7 @@ import contextlib
 import copy
 import functools
 import json
+import math
 import os
 import time
 import weakref
@@ -677,6 +678,19 @@ def greedy_generate(
     )
 
 
+def _dflash_head_logits(drafter, block, target_hidden, cache, cap: int):
+    """Non-selector DFlash 1 forward slicing hidden BEFORE ``lm_head`` so unused block slots
+    never pay the vocab projection (bit-identical to ``drafter(...)[0][:cap]``)."""
+    h = drafter.forward_hidden(block, target_hidden, cache, logits_start=1)[:, :cap]
+    logits = drafter.lm_head(h)
+    if getattr(drafter, "valid_vocab", None) is not None:
+        logits = logits[..., : drafter.vocab_out]
+    sc = drafter.config.final_logit_softcapping
+    if sc is not None:
+        logits = mx.tanh(logits / sc) * sc
+    return logits[0]
+
+
 @_with_sdpa_split
 @_with_multirow
 @_with_small_m
@@ -868,12 +882,33 @@ def dflash_generate(
     keep_ctx = (int(cfg.sliding_window) - 1
                 if lt and cfg.sliding_window and all(t == "sliding_attention" for t in lt)
                 else None)
+    # When any layer has full attention (keep_ctx is None, e.g. Ornith-1.5-9B-DFlash),
+    # project each completed chunk immediately and append to dcache so raw [chunk, taps*H]
+    # fused tensors are freed per chunk (~8x smaller peak RAM during long prefills).
+    stream_proj = (keep_ctx is None
+                   and hasattr(drafter, "project_ctx")
+                   and hasattr(drafter, "append_ctx"))
     acc: list = []
+    proj_acc: list = []
+    stream_state: dict = {"raw": None, "proj": None}
     trimmed = {"dropped": 0}           # leading fused rows discarded by the bound
 
     class _Acc:                        # fused-state accumulator riding the drafter hook
         @staticmethod
         def update_context(fused, ctx_offset=0, ctx_caches=None):
+            if stream_proj:
+                prev_raw = stream_state["raw"]
+                if prev_raw is not None:
+                    h_prev = stream_state["proj"]
+                    if h_prev is None:
+                        h_prev = drafter.project_ctx(prev_raw)
+                        if on_prefill is not None:
+                            proj_acc.append(h_prev)
+                    drafter.append_ctx(h_prev, dcache)
+                    mx.eval(h_prev)
+                    stream_state["proj"] = None
+                stream_state["raw"] = fused
+                return
             acc.append(fused)
             if keep_ctx is None:
                 return
@@ -894,13 +929,24 @@ def dflash_generate(
 
     def _mark(pos):
         if window is not None:
-            sfx = _fused_all()                          # covers [reuse_len, pos)
-            m, need = sfx.shape[1], window.cap
-            rows = drafter.project_ctx(sfx if need is None or m <= need else sfx[:, -need:])
-            if restored is not None and (need is None or m < need):
-                tail = restored if need is None else restored[:, -(need - m):]
-                rows = mx.concatenate([tail, rows], axis=1)
-            window.set(rows, end=pos)
+            if stream_proj:
+                if stream_state["raw"] is not None and stream_state["proj"] is None:
+                    h_cur = drafter.project_ctx(stream_state["raw"])
+                    mx.eval(h_cur)
+                    stream_state["proj"] = h_cur
+                    proj_acc.append(h_cur)
+                rows = proj_acc[0] if len(proj_acc) == 1 else mx.concatenate(proj_acc, axis=1)
+                if restored is not None:
+                    rows = mx.concatenate([restored, rows], axis=1)
+                window.set(rows, end=pos)
+            else:
+                sfx = _fused_all()                          # covers [reuse_len, pos)
+                m, need = sfx.shape[1], window.cap
+                rows = drafter.project_ctx(sfx if need is None or m <= need else sfx[:, -need:])
+                if restored is not None and (need is None or m < need):
+                    tail = restored if need is None else restored[:, -(need - m):]
+                    rows = mx.concatenate([tail, rows], axis=1)
+                window.set(rows, end=pos)
         if on_prefill is not None:
             on_prefill(cache, ctx_caches, pos)
 
@@ -913,7 +959,7 @@ def dflash_generate(
     mx.eval(logits)                    # settle prompt-eval so the prefill/decode timing split is honest
     _release_prefill_scratch(target_model, len(suffix))
     t_prefill = time.time()
-    pending_ctx = _fused_all()         # the first draft call appends the suffix's ctx
+    pending_ctx = stream_state["raw"] if stream_proj else _fused_all()  # first draft appends tail ctx
     if trimmed["dropped"]:
         # Rows the bound discarded would have been skipped inside append_ctx anyway; its
         # skip logic advances the cache's absolute position past them so rope positions
@@ -1020,8 +1066,11 @@ def dflash_generate(
             # any depth and ratchets up — measured 1.04x vs cap 3's 1.48x at 32k)
             cap_controller.set_depth(len(ids) + len(out_ids))
             cap = max(1, min(cap_controller.cap, cap_ceiling))
-        # a block-causal head (DSpine) drafts anchor + cap rows; block diffusion the whole block
-        width = drafter.draft_width(cap) if hasattr(drafter, "draft_width") else bs
+        # a block-causal head (DSpine) or truncated-cap head (Ornith-1.5-9B-DFlash) drafts anchor + cap rows
+        if getattr(drafter, "_truncate_to_cap", False):
+            width = max(2, min(bs, int(cap) + 1))
+        else:
+            width = drafter.draft_width(cap) if hasattr(drafter, "draft_width") else bs
         block = mx.array([[pending] + [mask_id] * (width - 1)])
         paths = bool(getattr(drafter, "selects_paths", False))   # DFlash 2 / DSpine lattice path
         tree_path = None                                 # set by a tree round (tree.py)
@@ -1094,7 +1143,7 @@ def dflash_generate(
                     mx.zeros((cap, getattr(drafter, "vocab_out", drafter.config.vocab_size))),
                     cand_ids, q_rows, axis=1)
             else:
-                head = drafter(block, pending_ctx, dcache, logits_start=1)[0][:cap]
+                head = _dflash_head_logits(drafter, block, pending_ctx, dcache, cap)
                 q_probs = truncate_probs(mx.softmax(head / temperature, axis=-1), top_p, top_k)
                 draft_arr = sample_probs(q_probs)
             if SAMPLED_ONE_SYNC:
@@ -1167,7 +1216,7 @@ def dflash_generate(
                 draft_arr = drafter.select_block(
                     block, pending_ctx, dcache, cap=cap, anchor_id=pending)[0]
             else:
-                head = drafter(block, pending_ctx, dcache, logits_start=1)[0][:cap]
+                head = _dflash_head_logits(drafter, block, pending_ctx, dcache, cap)
                 draft_arr = mx.argmax(head, axis=-1)
             # Launch the drafter now: the GPU drafts (~12 ms on a 27B pair) while Python builds
             # the verify graph (~3.4 ms of graph construction the GPU used to sit idle for —
@@ -1298,17 +1347,33 @@ def _release_prefill_scratch(target, rows: int) -> None:
     2,600-token prompt and 2 GB after 8k on Inkling-2-Mini (3.4 vs 1.5 GB cached twelve steps
     into decoding). Clearing once, after the prompt is evaluated, costs ~10 ms on the first
     decode step (it allocates afresh). Prompts read in one chunk are left alone."""
-    if rows > _target_chunk(target):
+    if rows > _target_chunk(target) or (ANE_PREFILL is not None and rows >= 512):
         mx.clear_cache()
 
 
 def _target_chunk(target) -> int:
     """The prefill chunk for this target: its own ``prefill_chunk`` when it carries one, else
-    the module knob (read at call time). Inkling 2 sets 512: its attention materializes a dense
+    the active ANE engine's ``preferred_chunk`` when ANE co-prefill is live, else the module
+    knob (read at call time). Inkling 2 sets 512: its attention materializes a dense
     relative-position mask per global layer, ``[heads, chunk, context]``, so a 2048-row chunk
     was slower than 512 (352 vs 367 tok/s at 8k) and needed ~3x the transient memory (+9.0 vs
-    +3.2 GB at 8k, growing with depth). Every other family measured best at 2048."""
-    return getattr(target, "prefill_chunk", None) or PREFILL_CHUNK
+    +3.2 GB at 8k, growing with depth). Non-ANE targets keep 2048."""
+    own = getattr(target, "prefill_chunk", None)
+    if own:
+        return own
+    if ANE_PREFILL is not None and not getattr(ANE_PREFILL, "suspended", False):
+        return int(getattr(ANE_PREFILL, "preferred_chunk", PREFILL_CHUNK))
+    return PREFILL_CHUNK
+
+
+def _next_chunk_end(i: int, seg_end: int, chunk: int, balanced: bool) -> int:
+    rem = seg_end - i
+    if rem <= chunk:
+        return seg_end
+    if balanced:
+        n = math.ceil(rem / chunk)
+        return i + math.ceil(rem / n)
+    return i + chunk
 
 
 def _cache_arrays(cache) -> list:
@@ -1352,6 +1417,8 @@ def _prefill_plain(target, ids: list[int], cache, chunk: int | None = None,
     the sync the loop already does to bound activations — so it is honest (that much of
     the prompt is genuinely computed) and free (no synchronization is added; the final
     chunk needs none because generation starting IS its completion signal)."""
+    balanced = (chunk is None and ANE_PREFILL is not None
+                and not getattr(ANE_PREFILL, "suspended", False))
     chunk = chunk or _target_chunk(target)
     stops = _mark_stops(marks, base, len(ids))
     logits = None
@@ -1359,8 +1426,8 @@ def _prefill_plain(target, ids: list[int], cache, chunk: int | None = None,
     with wide_matmul(WIDE_GEMM_MIN_ROWS, WIDE_GEMM_SHAPES, CPU_SPLIT, ane=ANE_PREFILL):
         i = 0
         while i < len(ids):
-            end = min(i + chunk, len(ids))
-            end = min([end] + [s for s in stops if i < s < end])
+            seg_end = min([len(ids)] + [s for s in stops if s > i])
+            end = _next_chunk_end(i, seg_end, chunk, balanced)
             last = end == len(ids)
             logits, _ = target.prefill(mx.array([ids[i:end]]), cache,
                                        want_logits=last,
@@ -1369,7 +1436,8 @@ def _prefill_plain(target, ids: list[int], cache, chunk: int | None = None,
                 mx.eval(_cache_arrays(cache))
                 if ANE_PREFILL is not None:
                     ANE_PREFILL.end_chunk()
-                if len(ids) > chunk or end - i >= PREFILL_CLEAR_ROWS:
+                if (ANE_PREFILL is None or getattr(ANE_PREFILL, "suspended", False)) and (
+                        len(ids) > chunk or end - i >= PREFILL_CLEAR_ROWS):
                     mx.clear_cache()
                 if on_chunk is not None:
                     on_chunk(base + end)
@@ -1388,6 +1456,8 @@ def _prefill_tapped(target, ids: list[int], cache, tap, drafter=None, ctx_caches
     drafter the fused chunks are concatenated (DFlash needs the whole prompt's fused).
     ``marks``/``on_mark`` and the progress hook ``on_chunk``: see :func:`_prefill_plain`
     (``ctx_offset`` is the base)."""
+    balanced = (chunk is None and ANE_PREFILL is not None
+                and not getattr(ANE_PREFILL, "suspended", False))
     chunk = chunk or _target_chunk(target)
     stops = _mark_stops(marks, ctx_offset, len(ids))
     logits = fused = None
@@ -1397,8 +1467,8 @@ def _prefill_tapped(target, ids: list[int], cache, tap, drafter=None, ctx_caches
     with wide_matmul(WIDE_GEMM_MIN_ROWS, WIDE_GEMM_SHAPES, CPU_SPLIT, ane=ANE_PREFILL):
         i = 0
         while i < len(ids):
-            end = min(i + chunk, len(ids))
-            end = min([end] + [s for s in stops if i < s < end])
+            seg_end = min([len(ids)] + [s for s in stops if s > i])
+            end = _next_chunk_end(i, seg_end, chunk, balanced)
             piece = ids[i:end]
             last = end == len(ids)
             logits, fused = target.prefill(mx.array([piece]), cache, tap,
@@ -1416,7 +1486,8 @@ def _prefill_tapped(target, ids: list[int], cache, tap, drafter=None, ctx_caches
                         [c.k for c in ctx_caches] if ctx_caches else fused)
                 if ANE_PREFILL is not None:
                     ANE_PREFILL.end_chunk()
-                if len(ids) > chunk or end - i >= PREFILL_CLEAR_ROWS:
+                if (ANE_PREFILL is None or getattr(ANE_PREFILL, "suspended", False)) and (
+                        len(ids) > chunk or end - i >= PREFILL_CLEAR_ROWS):
                     mx.clear_cache()
                 if on_chunk is not None:
                     on_chunk(ctx_offset + end)

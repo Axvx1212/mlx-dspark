@@ -234,6 +234,196 @@ class TestANEPrefill(unittest.TestCase):
             eng.detach_model()
         self.assertFalse(eng.suspended)
 
+    def test_fast_deq4_fp16_matches_mx_dequantize(self):
+        from mlx_dspark.ane_prefill import fast_deq4_fp16
+
+        for dtype in (mx.bfloat16, mx.float16, mx.float32):
+            mod = _qlinear(4096, 2048, bits=4, dtype=dtype)
+            ref = mx.dequantize(
+                mod["weight"], mod["scales"], mod["biases"],
+                group_size=64, bits=4, dtype=mx.float16,
+            )
+            got = fast_deq4_fp16(mod["weight"], mod["scales"], mod["biases"])
+            mx.eval(ref, got)
+            self.assertEqual(got.shape, ref.shape)
+            self.assertEqual(got.dtype, mx.float16)
+            max_diff = float(mx.max(mx.abs(got.astype(mx.float32) - ref.astype(mx.float32))).item())
+            self.assertLess(max_diff, 1e-3, f"dtype={dtype}")
+
+    def test_fused_mlp_accuracy_and_overflow_fallback(self):
+        from mlx_lm.models.qwen3_next import Qwen3NextMLP
+
+        eng = self._require_ane()
+        mlp = Qwen3NextMLP(4096, 12288)
+        mlp.set_dtype(mx.bfloat16)
+        nn.quantize(mlp, group_size=64, bits=4)
+        mx.eval(mlp.parameters())
+
+        # Normal range uses fused ANE SwiGLU MLP + 4-bit GPU tail
+        x = (mx.random.normal((1, 1024, 4096)) * 0.05).astype(mx.bfloat16)
+        mx.eval(x)
+        ref = mlp(x)
+        got = eng.mlp(mlp, x)
+        self.assertIsNotNone(got)
+        mx.eval(ref, got)
+        self.assertEqual(got.shape, ref.shape)
+        self.assertFalse(bool(mx.any(mx.isnan(got)).item()))
+        max_diff = float(mx.max(mx.abs(got.astype(mx.float32) - ref.astype(mx.float32))).item())
+        self.assertLess(max_diff, 0.05)
+
+        # Extreme activation (> 80) triggers fallback cleanly without losing accuracy path
+        x_big = (mx.random.normal((1, 1024, 4096)) * 200.0).astype(mx.bfloat16)
+        mx.eval(x_big)
+        self.assertIsNone(eng.mlp(mlp, x_big))
+        eng.release_scratch()
+
+    def test_hybrid_sdpa_accuracy_and_non_multiple_q_len(self):
+        eng = self._require_ane()
+        sc = 256 ** -0.5
+        # q_len=1150 exercises 2 ANE blocks (1024) + 126-row GPU tail, kv_len < 4096 bucket
+        q = (mx.random.normal((1, 16, 1150, 256)) * 0.2).astype(mx.bfloat16)
+        k = (mx.random.normal((1, 4, 3000, 256)) * 0.2).astype(mx.bfloat16)
+        v = (mx.random.normal((1, 4, 3000, 256)) * 0.2).astype(mx.bfloat16)
+        mx.eval(q, k, v)
+        ref = mx.fast.scaled_dot_product_attention(q, k, v, scale=sc, mask="causal")
+        got = eng.sdpa(q, k, v, scale=sc)
+        self.assertIsNotNone(got)
+        mx.eval(ref, got)
+        self.assertEqual(got.shape, ref.shape)
+        self.assertFalse(bool(mx.any(mx.isnan(got)).item()))
+        self.assertFalse(bool(mx.any(mx.isinf(got)).item()))
+        max_diff = float(mx.max(mx.abs(got.astype(mx.float32) - ref.astype(mx.float32))).item())
+        self.assertLess(max_diff, 0.02)
+        eng.release_scratch()
+
+    def test_scoped_gdn_and_attn_hooks_accuracy_and_restore(self):
+        from mlx_lm.models.cache import ArraysCache, KVCache
+        from mlx_lm.models.qwen3_5 import GatedDeltaNet, TextModelArgs
+        from mlx_lm.models.qwen3_next import Qwen3NextAttention, Qwen3NextMLP
+
+        eng = self._require_ane()
+        args = TextModelArgs(
+            model_type="qwen3_5_text",
+            hidden_size=4096,
+            intermediate_size=12288,
+            num_attention_heads=16,
+            num_key_value_heads=4,
+            head_dim=256,
+            linear_num_value_heads=32,
+            linear_num_key_heads=16,
+            linear_key_head_dim=128,
+            linear_value_head_dim=128,
+            linear_conv_kernel_dim=4,
+            rms_norm_eps=1e-6,
+            partial_rotary_factor=0.25,
+            rope_theta=100000.0,
+        )
+        orig_gdn = GatedDeltaNet.__call__
+        orig_attn = Qwen3NextAttention.__call__
+        orig_mlp = Qwen3NextMLP.__call__
+
+        gdn = GatedDeltaNet(args)
+        gdn.set_dtype(mx.bfloat16)
+        nn.quantize(
+            gdn, group_size=64, bits=4,
+            class_predicate=lambda p, m: isinstance(m, nn.Linear) and p not in ("in_proj_a", "in_proj_b"),
+        )
+        attn = Qwen3NextAttention(args)
+        attn.set_dtype(mx.bfloat16)
+        nn.quantize(attn, group_size=64, bits=4)
+        mx.eval(gdn.parameters(), attn.parameters())
+
+        x = (mx.random.normal((1, 1024, 4096)) * 0.05).astype(mx.bfloat16)
+        mx.eval(x)
+
+        # GDN reference vs hooked
+        c_ref = ArraysCache(size=2)
+        c_got = ArraysCache(size=2)
+        y_gdn_ref = gdn(x, None, c_ref)
+        mx.eval(y_gdn_ref)
+        with wide_matmul(None, ane=eng):
+            self.assertIsNot(GatedDeltaNet.__call__, orig_gdn)
+            self.assertIsNot(Qwen3NextAttention.__call__, orig_attn)
+            self.assertIsNot(Qwen3NextMLP.__call__, orig_mlp)
+            y_gdn_got = gdn(x, None, c_got)
+            mx.eval(y_gdn_got)
+        self.assertIs(GatedDeltaNet.__call__, orig_gdn)
+        self.assertIs(Qwen3NextAttention.__call__, orig_attn)
+        self.assertIs(Qwen3NextMLP.__call__, orig_mlp)
+        gdn_diff = float(mx.max(mx.abs(y_gdn_got.astype(mx.float32) - y_gdn_ref.astype(mx.float32))).item())
+        self.assertLess(gdn_diff, 0.05)
+
+        # FA reference vs hooked with existing KV prefix (kv=2048 > q=1024)
+        k_pre = (mx.random.normal((1, 4, 1024, 256)) * 0.1).astype(mx.bfloat16)
+        v_pre = (mx.random.normal((1, 4, 1024, 256)) * 0.1).astype(mx.bfloat16)
+        mx.eval(k_pre, v_pre)
+        ac_ref, ac_got = KVCache(), KVCache()
+        ac_ref.update_and_fetch(mx.array(k_pre), mx.array(v_pre))
+        ac_got.update_and_fetch(mx.array(k_pre), mx.array(v_pre))
+        y_attn_ref = attn(x, "causal", ac_ref)
+        mx.eval(y_attn_ref)
+        with wide_matmul(None, ane=eng):
+            y_attn_got = attn(x, "causal", ac_got)
+            mx.eval(y_attn_got)
+        attn_diff = float(mx.max(mx.abs(y_attn_got.astype(mx.float32) - y_attn_ref.astype(mx.float32))).item())
+        self.assertLess(attn_diff, 0.05)
+        self.assertEqual(ac_got.offset, ac_ref.offset)
+
+        # Exception safety: hooks restored even on failure
+        with self.assertRaises(RuntimeError), wide_matmul(None, ane=eng):
+            raise RuntimeError("boom")
+        self.assertIs(GatedDeltaNet.__call__, orig_gdn)
+        self.assertIs(Qwen3NextAttention.__call__, orig_attn)
+        self.assertIs(Qwen3NextMLP.__call__, orig_mlp)
+
+        # Suspended bypass
+        eng.suspended = True
+        try:
+            with wide_matmul(None, ane=eng):
+                ac_sus = KVCache()
+                ac_sus.update_and_fetch(mx.array(k_pre), mx.array(v_pre))
+                y_sus = attn(x, "causal", ac_sus)
+                mx.eval(y_sus)
+            self.assertTrue(mx.array_equal(y_sus, y_attn_ref))
+        finally:
+            eng.suspended = False
+        eng.release_scratch()
+
+    def test_dflash_head_logits_matches_full_block(self):
+        from mlx_dspark.dflash_model import DFlashConfig, DFlashDraftModel
+        from mlx_dspark.generate import _dflash_head_logits
+
+        cfg = DFlashConfig(
+            hidden_size=128,
+            num_hidden_layers=2,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            head_dim=32,
+            intermediate_size=256,
+            vocab_size=512,
+            rms_norm_eps=1e-6,
+            rope_theta=10000.0,
+            max_position_embeddings=2048,
+            num_target_layers=4,
+            block_size=8,
+            mask_token_id=0,
+            target_layer_ids=[0, 1],
+            layer_types=["full_attention", "full_attention"],
+        )
+        drafter = DFlashDraftModel(cfg)
+        drafter.embed_tokens = nn.Embedding(512, 128)
+        drafter.lm_head = nn.Linear(128, 512, bias=False)
+        mx.eval(drafter.parameters())
+        block = mx.array([[1, 0, 0, 0, 0, 0, 0, 0]])
+        ctx = mx.random.normal((1, 4, 256)).astype(mx.bfloat16)
+        mx.eval(ctx)
+        c1, c2 = drafter.make_cache(), drafter.make_cache()
+        ref = drafter(block, ctx, c1, logits_start=1)[0][:4]
+        got = _dflash_head_logits(drafter, block, ctx, c2, 4)
+        mx.eval(ref, got)
+        self.assertEqual(got.shape, ref.shape)
+        self.assertTrue(mx.array_equal(got, ref))
+
 
 class _FakeLib:
     """Stands in for libane_mm.dylib: counts CoreML model handles, computes nothing."""

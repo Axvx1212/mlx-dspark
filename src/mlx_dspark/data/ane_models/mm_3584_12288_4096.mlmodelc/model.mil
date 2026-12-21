@@ -1,0 +1,36 @@
+program(1.3)
+[buildInfo = dict<string, string>({{"coremlc-component-MIL", "3605.1.1"}, {"coremlc-version", "3600.25.1"}, {"coremltools-component-milinternal", ""}, {"coremltools-version", "9.0"}})]
+{
+    func main<ios18>(tensor<fp16, [1, 3584, 12288]> a, tensor<fp16, [1, 4096, 12288]> b) {
+            tensor<int32, [3]> slice_by_size_0_begin_0 = const()[name = string("slice_by_size_0_begin_0"), val = tensor<int32, [3]>([0, 0, 0])];
+            tensor<int32, [3]> slice_by_size_0_size_0 = const()[name = string("slice_by_size_0_size_0"), val = tensor<int32, [3]>([1, 3584, 4096])];
+            tensor<fp16, [1, 3584, 4096]> slice_by_size_0 = slice_by_size(begin = slice_by_size_0_begin_0, size = slice_by_size_0_size_0, x = a)[name = string("slice_by_size_0")];
+            tensor<int32, [3]> slice_by_size_1_begin_0 = const()[name = string("slice_by_size_1_begin_0"), val = tensor<int32, [3]>([0, 0, 0])];
+            tensor<int32, [3]> slice_by_size_1_size_0 = const()[name = string("slice_by_size_1_size_0"), val = tensor<int32, [3]>([1, 4096, 4096])];
+            tensor<fp16, [1, 4096, 4096]> slice_by_size_1 = slice_by_size(begin = slice_by_size_1_begin_0, size = slice_by_size_1_size_0, x = b)[name = string("slice_by_size_1")];
+            bool matmul_0_transpose_x_0 = const()[name = string("matmul_0_transpose_x_0"), val = bool(false)];
+            bool matmul_0_transpose_y_0 = const()[name = string("matmul_0_transpose_y_0"), val = bool(true)];
+            tensor<fp16, [1, 3584, 4096]> matmul_0 = matmul(transpose_x = matmul_0_transpose_x_0, transpose_y = matmul_0_transpose_y_0, x = slice_by_size_0, y = slice_by_size_1)[name = string("matmul_0")];
+            tensor<int32, [3]> slice_by_size_2_begin_0 = const()[name = string("slice_by_size_2_begin_0"), val = tensor<int32, [3]>([0, 0, 4096])];
+            tensor<int32, [3]> slice_by_size_2_size_0 = const()[name = string("slice_by_size_2_size_0"), val = tensor<int32, [3]>([1, 3584, 4096])];
+            tensor<fp16, [1, 3584, 4096]> slice_by_size_2 = slice_by_size(begin = slice_by_size_2_begin_0, size = slice_by_size_2_size_0, x = a)[name = string("slice_by_size_2")];
+            tensor<int32, [3]> slice_by_size_3_begin_0 = const()[name = string("slice_by_size_3_begin_0"), val = tensor<int32, [3]>([0, 0, 4096])];
+            tensor<int32, [3]> slice_by_size_3_size_0 = const()[name = string("slice_by_size_3_size_0"), val = tensor<int32, [3]>([1, 4096, 4096])];
+            tensor<fp16, [1, 4096, 4096]> slice_by_size_3 = slice_by_size(begin = slice_by_size_3_begin_0, size = slice_by_size_3_size_0, x = b)[name = string("slice_by_size_3")];
+            bool matmul_1_transpose_x_0 = const()[name = string("matmul_1_transpose_x_0"), val = bool(false)];
+            bool matmul_1_transpose_y_0 = const()[name = string("matmul_1_transpose_y_0"), val = bool(true)];
+            tensor<fp16, [1, 3584, 4096]> matmul_1 = matmul(transpose_x = matmul_1_transpose_x_0, transpose_y = matmul_1_transpose_y_0, x = slice_by_size_2, y = slice_by_size_3)[name = string("matmul_1")];
+            tensor<fp16, [1, 3584, 4096]> add_0 = add(x = matmul_0, y = matmul_1)[name = string("add_0")];
+            tensor<int32, [3]> slice_by_size_4_begin_0 = const()[name = string("slice_by_size_4_begin_0"), val = tensor<int32, [3]>([0, 0, 8192])];
+            tensor<int32, [3]> slice_by_size_4_size_0 = const()[name = string("slice_by_size_4_size_0"), val = tensor<int32, [3]>([1, 3584, 4096])];
+            tensor<fp16, [1, 3584, 4096]> slice_by_size_4 = slice_by_size(begin = slice_by_size_4_begin_0, size = slice_by_size_4_size_0, x = a)[name = string("slice_by_size_4")];
+            tensor<int32, [3]> slice_by_size_5_begin_0 = const()[name = string("slice_by_size_5_begin_0"), val = tensor<int32, [3]>([0, 0, 8192])];
+            tensor<int32, [3]> slice_by_size_5_size_0 = const()[name = string("slice_by_size_5_size_0"), val = tensor<int32, [3]>([1, 4096, 4096])];
+            tensor<fp16, [1, 4096, 4096]> slice_by_size_5 = slice_by_size(begin = slice_by_size_5_begin_0, size = slice_by_size_5_size_0, x = b)[name = string("slice_by_size_5")];
+            bool matmul_2_transpose_x_0 = const()[name = string("matmul_2_transpose_x_0"), val = bool(false)];
+            bool matmul_2_transpose_y_0 = const()[name = string("matmul_2_transpose_y_0"), val = bool(true)];
+            tensor<fp16, [1, 3584, 4096]> matmul_2 = matmul(transpose_x = matmul_2_transpose_x_0, transpose_y = matmul_2_transpose_y_0, x = slice_by_size_4, y = slice_by_size_5)[name = string("matmul_2")];
+            tensor<fp16, [1, 3584, 4096]> add_1 = add(x = add_0, y = matmul_2)[name = string("add_1")];
+            tensor<fp16, [1, 3584, 4096]> out = identity(x = add_1)[name = string("out")];
+        } -> (out);
+}

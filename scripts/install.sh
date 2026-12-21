@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Unified one-command installer for the mlx-dspark server + Pool Router + MLXMonitor Menu Bar UI.
-# Default model: ornith-ai/Ornith-1.5-9B-MLX-4bit in lookup mode with ANE+GPU co-prefill, an 8-bit KV
-# cache and the prefix cache's SSD spill (sized for a 16 GB Mac). Inkling-2-Mini gets dflash + Turbo v3.
+# Default model: ornith-ai/Ornith-1.5-9B-MLX-4bit in dflash mode (4-bit Ornith-1.5-9B-DFlash, BF16 KV,
+# ANE+GPU co-prefill with fused SwiGLU MLP and hybrid SDPA, SSD-spilled prefix cache).
+# Inkling-2-Mini gets dflash + Turbo v3.
 # Installs:
 #   1. Isolated Python 3.13 venv (~/.local/share/inkling-mlx/venv) with editable mlx-dspark
 #   2. Native CoreML ANE prefill bridge (libane_mm.dylib) and, with cmake, the C++/Metal MegaMoE
@@ -87,9 +88,10 @@ case "$MODEL_LC" in
 esac
 case "$PROFILE" in
   ornith)
-    # Measured on a 16 GB M4 MacBook Air (docs/ANE_PREFILL.md): lookup drafting instead of a 6.6 GB
-    # drafter keeps a 7,500-token agent prefix cached between turns; the SSD spill holds more of them.
-    : "${MODE:=lookup}" "${KV_BITS:=8}" "${PREFIX_SLOTS:=6}" "${PREFIX_RUNGS:=8192}"
+    # Measured on a 16 GB M4 MacBook Air (docs/ANE_PREFILL.md): 4-bit Ornith-1.5-9B-DFlash (+0.73 GB)
+    # with BF16 KV (fast fused SDPA; 8-bit KV regresses verify 27-62%) and ANE+GPU fused MLP /
+    # hybrid SDPA co-prefill; SSD spill keeps more 7.5k-token agent prefixes warm across turns.
+    : "${MODE:=dflash}" "${KV_BITS:=0}" "${PREFIX_SLOTS:=6}" "${PREFIX_RUNGS:=8192}"
     : "${SPILL_DIR:=$HOME/.cache/mlx_dspark/prefix_spill}" "${SPILL_RAM_MB:=512}"
     DEFAULT_SAMPLING=(--default-temperature 0.6 --default-top-p 0.95 --default-top-k 20)
     ;;

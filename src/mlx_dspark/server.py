@@ -1173,6 +1173,8 @@ class Engine:
                     cache=cache, ctx_caches=ctx, reuse_len=reuse_len,
                     max_new_tokens=max_tokens, max_draft_tokens=eff_cap,
                     cap_controller=self.cap_controller,
+                    lookup_drafts=self.lookup_drafts,
+                    lookup_long_draft=self.lookup_long_draft,
                     temperature=temperature, top_p=top_p, top_k=top_k,
                     seed=seed, stop=stop, on_text=on_text, on_round=on_round,
                     on_prefill=on_prefill, prefill_marks=prefill_marks,

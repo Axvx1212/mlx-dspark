@@ -1049,7 +1049,7 @@ final class ModelCatalogRAMTests: XCTestCase {
             XCTAssertFalse(entries.contains { $0.repo.contains("Inkling") }, "\(ram) GB offers Inkling: \(entries.map(\.repo))")
             XCTAssertEqual(entries.first?.repo, "ornith-ai/Ornith-1.5-9B-MLX-4bit", "\(ram) GB")
             XCTAssertEqual(entries.first?.displayName, "Ornith-1.5-9B", "\(ram) GB")
-            XCTAssertEqual(entries.first?.mode, "lookup", "\(ram) GB")
+            XCTAssertEqual(entries.first?.mode, "dflash", "\(ram) GB")
         }
     }
 
@@ -1087,7 +1087,7 @@ final class ModelCatalogRAMTests: XCTestCase {
 
         let target = DefaultModel.loadTarget(reported: nil)
         XCTAssertEqual(target.repo, "ornith-ai/Ornith-1.5-9B-MLX-4bit")
-        XCTAssertEqual(target.mode, "lookup")
+        XCTAssertEqual(target.mode, "dflash")
     }
 
     func testParallelCapacityInklingNeeds23point5GBFree() {
@@ -1118,7 +1118,7 @@ final class ReviewFollowUpTests: XCTestCase {
     func testLoadTargetNeverPicksInklingBelow32GB() {
         let small = DefaultModel.loadTarget(reported: "Inkling-2-Mini", totalRamGB: 16)
         XCTAssertEqual(small.repo, "ornith-ai/Ornith-1.5-9B-MLX-4bit")
-        XCTAssertEqual(small.mode, "lookup")
+        XCTAssertEqual(small.mode, "dflash")
         let uncensored = DefaultModel.loadTarget(reported: "OpenUncensored/Inkling-2-Mini-Uncensored", totalRamGB: 24)
         XCTAssertEqual(uncensored.repo, "ornith-ai/Ornith-1.5-9B-MLX-4bit")
         let big = DefaultModel.loadTarget(reported: "Inkling-2-Mini", totalRamGB: 64)

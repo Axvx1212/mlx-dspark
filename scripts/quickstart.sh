@@ -120,7 +120,7 @@ if [[ -z "$MODEL" ]]; then
   if [[ "$AUTO_YES" -eq 0 && -r /dev/tty ]]; then
     echo ""
     echo "Select a starting model (detected ${MEM_GB} GB unified memory):"
-    echo "  [1] $ORNITH   (~5.5 GB · lookup + ANE+GPU prefill · Recommended)"
+    echo "  [1] $ORNITH   (~6.5 GB · dflash + ANE+GPU prefill · Recommended)"
     echo "  [2] mlx-community/Qwen3-8B-8bit         (~9 GB  · DFlash 2)"
     if [[ "$MEM_GB" -ge 32 ]]; then
       echo "  [3] thinkingmachines/Inkling-2-Mini     (~21 GB · Turbo v3 + DFlash 2)"

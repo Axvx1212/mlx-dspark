@@ -109,6 +109,15 @@ REGISTRY = [
     {"id": "ornith-1.0-9b", "target": "mlx-community/Ornith-1.0-9B-8bit",
      "dspark": "stanleyphoong/Ornith-1.0-9B-DSpark",
      "ram": "~13 GB", "speedup": "~2.4×"},
+    # DeepReinforce Ornith-1.5-9B (qwen3_5 hybrid, agentic coding) + official DFlash 1 drafter
+    # (6 layers, 4-bit = +0.73 GB over the 5.04 GB 4-bit target -> ~5.8 GB active). Truncating
+    # the block to cap + 1 rows and slicing hidden before lm_head cuts drafter time >2x while
+    # keeping acceptance ~4.2-4.3 tok/rd at cap 7 (verify width M=8, before MLX's M=9 qmm cliff).
+    # Lookup drafts hurt math and copy-edit inside dflash mode, so keep lookup_drafts=False.
+    {"id": "ornith-1.5-9b", "target": "ornith-ai/Ornith-1.5-9B-MLX-4bit",
+     "dflash": "ornith-ai/Ornith-1.5-9B-DFlash",
+     "mode": "dflash", "lookup_drafts": False, "accept_p": {"dflash": 0.78},
+     "ram": "~6.5 GB", "speedup": "~2.2× (2.7× math)"},
     # Qwen3.6-35B-A3B — the first **MoE** target here (qwen3_5_moe: 40 layers, 30 linear +
     # 10 full attention, 256 experts top-8, ~3.8B active). Community drafter by Koopah:
     # DeepSpec-standalone, block_size 8, 8 taps, plain dense-qwen3 backbone; loaded with zero
@@ -1046,6 +1055,10 @@ def load_dflash(repo_or_path: str, *, quantize: bool = True, bits: int = 4, grou
                     and "selected_prefix_bridge" not in p)
 
     mx.eval(drafter.parameters())
+    # Ornith-1.5-9B-DFlash ships block_size=16 (with official serving docs at block 8):
+    # truncating to cap+1 rows keeps ~98% acceptance while >2x faster on Apple Silicon.
+    if "ornith-1.5-9b" in repo_or_path.lower() or "ornith-1.5-9b" in path.lower():
+        drafter._truncate_to_cap = True
     return drafter, config
 
 

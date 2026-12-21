@@ -740,7 +740,7 @@ public enum DefaultModel {
     public static let displayName = "Ornith-1.5-9B"
     public static let ramLabel = "~7 GB"
     public static let ramGB: Double = 7.0
-    public static let mode = "lookup"
+    public static let mode = "dflash"
 
     /// Display name for an instance: what the server reports, else the default.
     public static func displayName(reported: String?) -> String {

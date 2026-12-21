@@ -411,8 +411,10 @@ def measure_dflash_drafter_cost(drafter, ctx_len: int = CTX_LEN) -> float:
 def dflash_cost_by_cap(drafter) -> bool:
     """Whether a dflash-mode drafter's round cost depends on the cap: a block-CAUSAL head that
     drafts through its lattice (DSpine) runs ``draft_width(cap)`` rows and scores ``cap`` slots,
-    so it gets a per-cap curve like a DSpark head; block diffusion (DFlash 1/2) always runs the
-    whole block and keeps the scalar."""
+    and a truncated-cap head (Ornith-1.5-9B-DFlash) runs ``cap + 1`` rows with a sliced head,
+    so both get a per-cap curve like a DSpark head; full-block diffusion keeps the scalar."""
+    if getattr(drafter, "_truncate_to_cap", False):
+        return True
     return bool(getattr(drafter, "block_causal", False)
                 and getattr(drafter, "selects_paths", False)
                 and hasattr(drafter, "draft_width"))
@@ -420,10 +422,10 @@ def dflash_cost_by_cap(drafter) -> bool:
 
 def measure_dflash_drafter_curve(drafter, caps: list[int],
                                  ctx_len: int = CTX_LEN) -> dict[int, float]:
-    """ms per draft round at each cap for a block-causal lattice head (DSpine), through the
-    production path (``select_block``: backbone over ``draft_width(cap)`` rows, head top-K and
-    the refinement table over ``cap`` slots, the greedy walk) — the controller must price what
-    the loop will run, and here that cost tracks the cap (CLAUDE.md rule 3 / SCHEMA note 3)."""
+    """ms per draft round at each cap for a cap-dependent DFlash-lineage drafter (DSpine or a
+    truncated-cap DFlash 1 head such as Ornith-1.5-9B-DFlash), through the production path."""
+    from .generate import _dflash_head_logits
+
     cfg = drafter.config
     n_tap = len(cfg.target_layer_ids)
     dcache = drafter.make_cache()
@@ -431,12 +433,19 @@ def measure_dflash_drafter_curve(drafter, caps: list[int],
     full = mx.array([[TOKEN_ID] + [int(cfg.mask_token_id)] * (int(cfg.block_size) - 1)])
     mx.eval(drafter(full, ctx, dcache, logits_start=1))      # appends ctx to the draft cache
     step_ctx = mx.random.normal((1, 2, n_tap * cfg.hidden_size)).astype(mx.bfloat16)
+    trunc = bool(getattr(drafter, "_truncate_to_cap", False))
+    paths = bool(getattr(drafter, "selects_paths", False))
     curve: dict[int, float] = {}
     for cap in sorted({int(c) for c in caps}):
-        block = mx.array([[TOKEN_ID] + [int(cfg.mask_token_id)] * (drafter.draft_width(cap) - 1)])
+        w = max(2, min(int(cfg.block_size), cap + 1)) if trunc else drafter.draft_width(cap)
+        block = mx.array([[TOKEN_ID] + [int(cfg.mask_token_id)] * (w - 1)])
 
-        def fn(cap=cap, block=block):
-            return drafter.select_block(block, step_ctx, dcache, cap=cap, anchor_id=TOKEN_ID)[0]
+        if paths:
+            def fn(cap=cap, block=block):
+                return drafter.select_block(block, step_ctx, dcache, cap=cap, anchor_id=TOKEN_ID)[0]
+        else:
+            def fn(cap=cap, block=block):
+                return mx.argmax(_dflash_head_logits(drafter, block, step_ctx, dcache, cap), axis=-1)
 
         curve[cap] = _bench(fn)
     return curve

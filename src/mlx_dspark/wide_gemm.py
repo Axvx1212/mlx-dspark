@@ -199,13 +199,40 @@ def _wide_call(self, x):
     return y
 
 
+def _flatten_arrays(obj, out: list):
+    if isinstance(obj, mx.array):
+        out.append(obj)
+    elif isinstance(obj, (tuple, list)):
+        for item in obj:
+            _flatten_arrays(item, out)
+
+
+def _ane_hook_classes():
+    """Lazily resolve mlx-lm classes covered by ANE fused-MLP and overlap hooks."""
+    mlp_cls = attn_cls = attn_mod = gdn_cls = gdn_mod = None
+    try:
+        import mlx_lm.models.qwen3_next as attn_mod
+        mlp_cls = getattr(attn_mod, "Qwen3NextMLP", None)
+        attn_cls = getattr(attn_mod, "Qwen3NextAttention", None)
+    except Exception:  # noqa: BLE001 — optional family module
+        attn_mod = None
+    try:
+        import mlx_lm.models.qwen3_5 as gdn_mod
+        gdn_cls = getattr(gdn_mod, "GatedDeltaNet", None)
+    except Exception:  # noqa: BLE001 — optional family module
+        gdn_mod = None
+    return mlp_cls, attn_cls, attn_mod, gdn_cls, gdn_mod
+
+
 @contextlib.contextmanager
 def wide_matmul(min_rows: int | None, shapes=None, cpu_split: dict | None = None, ane=None):
     """Route ``nn.QuantizedLinear`` through dequantize+GEMM for forwards at least
     ``min_rows`` wide, and — when ``cpu_split`` is given (see :func:`measure_cpu_split`)
     — hand a measured fraction of the rows to the CPU stream from its ``min_rows`` up.
     When ``ane`` is given (an :class:`mlx_dspark.ane_prefill.ANEPrefillEngine`), wide
-    supported shapes co-execute across the Apple Neural Engine and Metal GPU.
+    supported shapes co-execute across the Apple Neural Engine and Metal GPU, and on
+    ``qwen3_5`` / ``qwen3_next`` models fused tiled SwiGLU MLP and GDN/FA overlap hooks
+    activate for the duration of this context.
     ``None``/0 for all three disables it — the context manager is then a no-op, so call
     sites stay unconditional.
 
@@ -234,9 +261,182 @@ def wide_matmul(min_rows: int | None, shapes=None, cpu_split: dict | None = None
     # original — this context nests inside small_m_matmul (prefill inside a decode
     # loop), and restoring _orig_call would silently strip that patch mid-generation.
     nn.QuantizedLinear.__call__ = _wide_call
+
+    mlp_cls = attn_cls = gdn_cls = None
+    prev_mlp = prev_attn = prev_gdn = None
+    if ane is not None:
+        mlp_cls, attn_cls, attn_mod, gdn_cls, gdn_mod = _ane_hook_classes()
+        if mlp_cls is not None:
+            prev_mlp = mlp_cls.__call__
+
+            def _ane_mlp_call(self, x):
+                eng = _ane
+                if eng is None or eng.suspended:
+                    return prev_mlp(self, x)
+                y = eng.mlp(self, x)
+                if y is not None:
+                    return y
+                return prev_mlp(self, x)
+
+            mlp_cls.__call__ = _ane_mlp_call
+
+        if gdn_cls is not None and gdn_mod is not None:
+            prev_gdn = gdn_cls.__call__
+            _normalize_qk = gdn_mod.normalize_qk
+            _gated_delta_update = gdn_mod.gated_delta_update
+
+            def _ane_gdn_call(self, inputs, mask=None, cache=None):
+                eng = _ane
+                if (eng is None or eng.suspended or self.sharding_group is not None
+                        or inputs.ndim != 3):
+                    return prev_gdn(self, inputs, mask, cache)
+                B, S, _ = inputs.shape
+                rows = B * S
+                if (rows < 512 or not eng.can_accelerate(self.in_proj_z, rows)
+                        or not eng.can_accelerate(self.in_proj_qkv, rows)):
+                    return prev_gdn(self, inputs, mask, cache)
+
+                b = self.in_proj_b(inputs)
+                a = self.in_proj_a(inputs)
+                qkv = eng.matmul(
+                    self.in_proj_qkv, inputs,
+                    ane_frac=0.95, cache_full_input=True, extra_gpu=[a, b],
+                )
+                if qkv is None:
+                    qkv = self.in_proj_qkv(inputs)
+
+                if cache is not None and cache[0] is not None:
+                    conv_state = cache[0]
+                else:
+                    conv_state = mx.zeros(
+                        (B, self.conv_kernel_size - 1, self.conv_dim),
+                        dtype=inputs.dtype,
+                    )
+                if mask is not None:
+                    qkv = mx.where(mask[..., None], qkv, 0)
+                conv_input = mx.concatenate([conv_state, qkv], axis=1)
+                if cache is not None:
+                    n_keep = self.conv_kernel_size - 1
+                    if cache.lengths is not None:
+                        ends = mx.clip(cache.lengths, 0, S)
+                        positions = (ends[:, None] + mx.arange(n_keep))[..., None]
+                        cache[0] = mx.take_along_axis(conv_input, positions, axis=1)
+                    else:
+                        cache[0] = mx.contiguous(conv_input[:, -n_keep:, :])
+                conv_out = nn.silu(self.conv1d(conv_input))
+                q, k, v = [
+                    t.reshape(B, S, h, d)
+                    for t, h, d in zip(
+                        mx.split(conv_out, [self.key_dim, 2 * self.key_dim], -1),
+                        [self.num_k_heads, self.num_k_heads, self.num_v_heads],
+                        [self.head_k_dim, self.head_k_dim, self.head_v_dim],
+                    )
+                ]
+                state = cache[1] if cache else None
+                q, k = _normalize_qk(q, k, inv_scale=self.head_k_dim**-0.5, eps=1e-6)
+                out, state = _gated_delta_update(
+                    q, k, v, a, b, self.A_log, self.dt_bias, state, mask,
+                    use_kernel=not self.training,
+                )
+                extra_gpu = [out, state]
+                if cache is not None:
+                    cache[1] = state
+                    cache.advance(S)
+                    extra_gpu.append(cache[0])
+
+                # Hide 100% of in_proj_z on ANE while GPU runs conv1d + GDN recurrence.
+                z = eng.matmul(self.in_proj_z, inputs, ane_frac=1.0, extra_gpu=extra_gpu)
+                if z is None:
+                    z = self.in_proj_z(inputs)
+                z = z.reshape(B, S, self.num_v_heads, self.head_v_dim)
+                out = self.norm(out, z)
+                out_flat = out.reshape(B, S, -1)
+                y = eng.matmul(self.out_proj, out_flat, ane_frac=0.95)
+                return y if y is not None else self.out_proj(out_flat)
+
+            gdn_cls.__call__ = _ane_gdn_call
+
+        if attn_cls is not None and attn_mod is not None:
+            prev_attn = attn_cls.__call__
+            _sdpa = attn_mod.scaled_dot_product_attention
+
+            def _ane_attn_call(self, x, mask=None, cache=None):
+                eng = _ane
+                if eng is None or eng.suspended or x.ndim != 3:
+                    return prev_attn(self, x, mask, cache)
+                B, L, _ = x.shape
+                rows = B * L
+                if rows < 512 or not eng.can_accelerate(self.q_proj, rows):
+                    return prev_attn(self, x, mask, cache)
+
+                # Capture rope_offset BEFORE cache.update_and_fetch mutates cache.offset.
+                rope_offset = cache.offset if cache is not None else None
+                keys = self.k_proj(x)
+                values = self.v_proj(x)
+                keys = self.k_norm(
+                    keys.reshape(B, L, self.num_key_value_heads, -1)
+                ).transpose(0, 2, 1, 3)
+                values = values.reshape(B, L, self.num_key_value_heads, -1).transpose(
+                    0, 2, 1, 3
+                )
+                if cache is not None:
+                    keys = self.rope(keys, offset=rope_offset)
+                    keys, values = cache.update_and_fetch(keys, values)
+                else:
+                    keys = self.rope(keys)
+
+                extra_kv: list = []
+                _flatten_arrays(keys, extra_kv)
+                _flatten_arrays(values, extra_kv)
+
+                q_proj_output = eng.matmul(self.q_proj, x, ane_frac=1.0, extra_gpu=extra_kv)
+                if q_proj_output is None:
+                    q_proj_output = self.q_proj(x)
+
+                queries, gate = mx.split(
+                    q_proj_output.reshape(B, L, self.num_attention_heads, -1), 2, axis=-1
+                )
+                gate = gate.reshape(B, L, -1)
+                queries = self.q_norm(queries).transpose(0, 2, 1, 3)
+                if cache is not None:
+                    queries = self.rope(queries, offset=rope_offset)
+                else:
+                    queries = self.rope(queries)
+
+                if (mask == "causal" and isinstance(keys, mx.array)
+                        and (cache is None or not hasattr(cache, "bits"))
+                        and int(keys.shape[2]) > L >= 1024):
+                    output = eng.sdpa(queries, keys, values, scale=self.scale)
+                    if output is None:
+                        prefix = int(keys.shape[2]) - L
+                        chunks = []
+                        for s in range(0, L, 256):
+                            e = min(s + 256, L)
+                            chunks.append(mx.fast.scaled_dot_product_attention(
+                                queries[:, :, s:e, :],
+                                keys[:, :, :prefix + e, :],
+                                values[:, :, :prefix + e, :],
+                                scale=self.scale,
+                                mask="causal",
+                            ))
+                        output = mx.concatenate(chunks, axis=2)
+                else:
+                    output = _sdpa(queries, keys, values, cache=cache, scale=self.scale, mask=mask)
+                out_gated = output.transpose(0, 2, 1, 3).reshape(B, L, -1) * mx.sigmoid(gate)
+                y = eng.matmul(self.o_proj, out_gated, ane_frac=0.95)
+                return y if y is not None else self.o_proj(out_gated)
+
+            attn_cls.__call__ = _ane_attn_call
+
     try:
         yield
     finally:
+        if attn_cls is not None and prev_attn is not None:
+            attn_cls.__call__ = prev_attn
+        if gdn_cls is not None and prev_gdn is not None:
+            gdn_cls.__call__ = prev_gdn
+        if mlp_cls is not None and prev_mlp is not None:
+            mlp_cls.__call__ = prev_mlp
         nn.QuantizedLinear.__call__ = prev
         if _ane is not None:
             with contextlib.suppress(Exception):
