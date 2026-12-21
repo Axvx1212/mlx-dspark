@@ -31,32 +31,32 @@ plt.rcParams.update({
     "pdf.fonttype": 42,
     "svg.fonttype": "path",
     "axes.unicode_minus": False,
-    "axes.edgecolor": "#D6CEBE",
+    "axes.edgecolor": "#4A4640",
     "axes.linewidth": 0.8,
-    "axes.facecolor": "#F8F4E9",
-    "figure.facecolor": "#F8F4E9",
-    "savefig.facecolor": "#F8F4E9",
-    "text.color": "#352541",
-    "axes.labelcolor": "#352541",
-    "xtick.color": "#544562",
-    "ytick.color": "#544562",
+    "axes.facecolor": "#22211F",
+    "figure.facecolor": "#22211F",
+    "savefig.facecolor": "#22211F",
+    "text.color": "#E6E1D6",
+    "axes.labelcolor": "#E6E1D6",
+    "xtick.color": "#ACA69A",
+    "ytick.color": "#ACA69A",
     "xtick.labelsize": 8.5,
     "ytick.labelsize": 8.5,
-    "grid.color": "#D6CEBE",
+    "grid.color": "#4A4640",
     "grid.linewidth": 0.6,
-    "grid.alpha": 0.75,
+    "grid.alpha": 0.65,
 })
 
-# Riso palette inks.
-PAGE = "#F8F4E9"
-TINT = "#EFE9D8"
-INK = "#352541"
-MUTED = "#544562"
-PINE = "#245A48"
-TERRA = "#9C4723"
-APRICOT = "#EDA77D"
-RULE = "#D6CEBE"
-OLD_BAR = "#9D938B"
+# Warm charcoal stone inks (matching charcoal riso palette).
+PAGE = "#22211F"
+TINT = "#2B2A27"
+INK = "#E6E1D6"
+MUTED = "#ACA69A"
+PINE = "#7DC4A4"
+TERRA = "#E88D67"
+APRICOT = "#DFA474"
+RULE = "#4A4640"
+OLD_BAR = "#767067"
 MONO = {"fontfamily": "JetBrains Mono", "fontsize": 8.0}
 
 
@@ -256,7 +256,7 @@ def fig3_dflash_cap_cliff():
     ax2.bar(bx, draft_ms, width=0.52, color=APRICOT, label="DFlash draft step (ms)")
     ax2.bar(bx, verify_ms, width=0.52, bottom=draft_ms, color=PINE, label="Target M=8 verify step (ms)")
     for i, (d, v, tot) in enumerate(zip(draft_ms, verify_ms, totals)):
-        ax2.text(i, d / 2, f"{d:.1f}", ha="center", va="center", fontsize=7.8, color=INK, fontweight="semibold")
+        ax2.text(i, d / 2, f"{d:.1f}", ha="center", va="center", fontsize=7.8, color=PAGE, fontweight="semibold")
         ax2.text(i, d + v / 2, f"{v:.1f}", ha="center", va="center", fontsize=7.8, color=PAGE, fontweight="semibold")
         ax2.text(i, tot + 2.0, f"{tot:.2f} ms", ha="center", va="bottom", fontsize=8.2, color=INK, fontweight="semibold")
 

@@ -12,7 +12,7 @@ tables: flow
 
 ::: {.callout title="At a glance"}
 
-**Main result.** Replacing `lookup` drafting, 8-bit KV cache quantization, and the initial 12-bundle Neural Engine setup with 4-bit `Ornith-1.5-9B-DFlash`, BF16 KV cache, and 68-bundle fused ANE plus GPU co-prefill lifted every measured workload by at least 1.53 times on a fanless 16 GB MacBook Air M4. Short greedy decode rose from 20.03 to 48.98 tokens per second ([2.45× gain]{.gain}), cold 7,493-token prefill fell from 25.63 seconds to 16.71 seconds ([1.53× faster]{.gain}), and peak offline memory stayed at 7.83 gigabytes.
+**Main result.** Switching from `lookup`, 8-bit KV, and 12 ANE shapes to 4-bit `Ornith-1.5-9B-DFlash`, BF16 KV, and 68-bundle fused ANE plus GPU co-prefill lifted every workload by at least 1.53× on a fanless 16 GB MacBook Air M4. Short greedy decode rose from 20.03 to 48.98 tok/s ([2.45× gain]{.gain}), cold 7,493-token prefill fell from 25.63 to 16.71 s ([1.53× faster]{.gain}), and offline peak RAM held at 7.83 GB.
 
 :::
 
@@ -24,13 +24,13 @@ On a 7,493-token coding agent prompt, the 6.919 billion linear parameters of `or
 
 | Parameter | Value | Operational implication |
 | :--- | :--- | :--- |
-| Laptop model | MacBook Air M4 (`Mac16,12`), fanless | Sustained multi-engine heat pushes `thermalState` to 1 |
+| Laptop model | MacBook Air M4 (`Mac16,12`), fanless | Sustained heat shifts `thermalState` to 1 |
 | Compute units | 10-core CPU (4P, 6E, 1 SME), 8-core GPU, 16-core ANE | GPU tops at 2.80 TFLOPs; ANE reaches 7.79 TFLOPs |
-| Memory and bandwidth | 16 GB unified, 12.71 GB Metal limit, 95.2 GB/s | Target plus drafter plus cache must stay well under 12.71 GB |
+| Memory, bandwidth | 16 GB unified, 12.71 GB Metal, 95.2 GB/s | Total footprint must stay under 12.71 GB |
 | Software stack | macOS 27.0.1, `mlx 0.33.0`, `mlx-lm 0.32.2` | `QuantizedKVCache` bypasses fused SDPA in `mlx-lm` |
-| Target model | `ornith-ai/Ornith-1.5-9B-MLX-4bit` (5.04 GB active) | 32 layers, 24 GatedDeltaNet and 8 full-attention SDPA |
+| Target model | `Ornith-1.5-9B-MLX-4bit` (5.04 GB) | 32 layers, 24 GDN and 8 full-attention SDPA |
 | Dimensions and quant | H 4,096, I 12,288, vocab 248,320, 4-bit group 64 | Only 32 KB per token for BF16 KV cache |
-| Draft model | `ornith-ai/Ornith-1.5-9B-DFlash` (4-bit, +0.73 GB) | Brings startup active memory to 5.77 GB |
+| Draft model | `Ornith-1.5-9B-DFlash` (4-bit, +0.73 GB) | Startup active memory reaches 5.77 GB |
 
 : Target hardware specifications and Ornith-1.5-9B structural parameters. {#tbl-hardware width="full"}
 
@@ -42,12 +42,11 @@ The benchmark suite in `bench_ornith.py` measures short chat, code, and math dec
 
 ![Paired decode throughput before and after across six workloads, alongside the five-stage cold 7,493-token prefill progression on a 16 GB MacBook Air M4.](figures/fig1_headline_speedups.pdf){#fig-headline alt="Two-panel chart showing decode throughput rising 1.56 to 3.64 times across six workloads and cold 7,493-token prefill dropping from 46.33 seconds in legacy dspark mode to 16.71 seconds with the default 4-bit DFlash and 68-shape ANE plus GPU stack." layout="landscape"}
 
-Short greedy decode rose from 20.03 to 48.98 tokens per second, and cool runs reached 52.3 tokens per second. Cold 7,493-token prefill dropped from 25.63 seconds under the 12-bundle ANE baseline to 16.71 seconds on run 2 and 17.06 seconds on run 3, which is 2.67 times faster than the 44.59-second GPU BF16 reference.
+Short greedy decode rose from 20.03 to 48.98 tok/s (chat 18.55 to 34.69, code 19.22 to 44.71, math 22.31 to 67.55), and cool runs reached 52.3 tok/s. Cold 7,493-token prefill dropped from 25.63 s to 16.71 s on run 2 and 17.06 s on run 3, which is 2.67× faster than the 44.59 s GPU BF16 reference.
 
 | Workload | Baseline | Default | Gain | Outcome |
 | :--- | ---: | ---: | :---: | :--- |
 | Short greedy mean (tok/s) | 20.03 | 48.98 | 2.45× | [✓ Passed 1.5×]{.verdict-pass} |
-| Short greedy chat, code, math (tok/s) | 18.55, 19.22, 22.31 | 34.69, 44.71, 67.55 | 1.87 to 3.03× | [✓ Passed 1.5×]{.verdict-pass} |
 | Short sampled mean (tok/s) | 20.17 | 45.06 | 2.23× | [✓ Passed 1.5×]{.verdict-pass} |
 | Copy-edit greedy (tok/s) | 21.16 | 33.08 | 1.56× | [✓ Passed 1.5×]{.verdict-pass} |
 | Copy-edit sampled (tok/s) | 21.66 | 38.32 | 1.77× | [✓ Passed 1.5×]{.verdict-pass} |
@@ -57,9 +56,7 @@ Short greedy decode rose from 20.03 to 48.98 tokens per second, and cool runs re
 
 : Offline before and after comparison on a 16 GB MacBook Air M4 at cool thermal state 0. {#tbl-offline-summary width="full" numeric="2,3"}
 
-Sampling in the short sampled row used temperature 0.6, top-p 0.95, and top-k 20. In `after.json`, the single 7,493-token trial run with the drafter loaded took 18.49 seconds (405.2 tokens per second), while the cool solo reruns recorded 16.711 seconds and 17.055 seconds. KL divergence against the BF16 GPU reference stayed at 0.000143 with zero NaN or Inf values and exact top-1, top-2, and top-5 matches.
-
-Live measurements from `~/.local/share/inkling-mlx/server.log` confirm the same gains behind the `:18128` pool router and `:18129` worker.
+Sampled runs used temperature 0.6, top-p 0.95, and top-k 20. In `after.json`, the drafter-loaded 7,493-token run took 18.49 s (405.2 tok/s); KL vs BF16 stayed at 0.000143 with 0 NaN or Inf and exact top-1, top-2, and top-5 matches. Live logs from `~/.local/share/inkling-mlx/server.log` confirm the same gains behind `:18128` and `:18129`.
 
 | Live request (`server.log` and `doctor.py`) | Old worker (`lookup`) | New worker (`dflash`) | Speedup |
 | :--- | ---: | ---: | ---: |
@@ -122,7 +119,7 @@ To run non-selector DFlash 1 drafters, `src/mlx_dspark/generate.py` slices `forw
 | 12 | 19.2, 27.3, 45.1 | 30.6 | 4.87 | 27.4 | 4.97 |
 | 15 | 17.8, 26.7, 43.4 | 29.3 | 4.88 | 26.8 | 4.91 |
 
-: DFlash draft cap and quantization ablation from `ablate_dflash.py` (verified rows equal cap + 1, speeds in tok/s, acceptance in tok/rd, 4-bit uses 5.77 GB active, 8-bit uses 7.80 GB active). {#tbl-dflash-ablation width="full" numeric="1,3,4,5,6"}
+: DFlash draft cap and quantization ablation from `ablate_dflash.py` (verified rows equal cap + 1, speeds in tok/s, acceptance in tok/rd, 4-bit uses 5.77 GB active, 8-bit uses 7.80 GB active). {#tbl-dflash-ablation width="full"}
 
 At `cap=7`, the target verifies 8 rows (`M=8`) and stays inside MLX's skinny quantized matmul kernel. Increasing the cap by one row to `cap=8` (`M=9`) trips MLX's general matrix multiplication path and drops mean throughput from 42.2 to 32.0 tokens per second despite higher acceptance length. Quantizing the drafter to 8-bit added 2.03 GB of RAM and reduced throughput by 23 percent at `cap=7` with no acceptance benefit.
 
@@ -228,12 +225,12 @@ All code changes shipped on local commit `cee77e7` without touching any protecte
 
 | Verification gate | Scope | Result | Status |
 | :--- | :--- | :--- | :--- |
-| Python unit tests | `test_selective_sync.py`, `test_doctor.py`, `test_ane_prefill.py` | 32 of 32 passed (3.67 s) | [✓ Pass]{.verdict-pass} |
-| Router unit tests | `test_fan_control.py`, `test_models_sync.py` | 22 of 22 passed (0.12 s) | [✓ Pass]{.verdict-pass} |
-| Pytest suite | 10 server, cache, guard, ANE, and resolve files (`uv --offline`) | 437 passed, 1 skipped (105.10 s) | [✓ Pass]{.verdict-pass} |
-| `MLXMonitor` Swift suite | `swift test` and `swift build -c release` | 97 of 97 passed, release built | [✓ Pass]{.verdict-pass} |
-| Installer smoke check | `scripts/install.sh --verify` (venv, native builds, LaunchAgents) | Rebuilt `libane_mm.dylib` and restarted | [✓ Pass]{.verdict-pass} |
-| `python3 scripts/doctor.py` | Hardware, `:18129`, `:18128`, HUD, live stream | 5 of 5 checks passed, 70.6 tok/s, 129 ms TTFT | [✓ Pass]{.verdict-pass} |
+| Python unit tests | `selective_sync`, `doctor`, `ane_prefill` | 32 of 32 passed (3.67 s) | [✓ Pass]{.verdict-pass} |
+| Router unit tests | `fan_control`, `models_sync` | 22 of 22 passed (0.12 s) | [✓ Pass]{.verdict-pass} |
+| Pytest suite | 10 suites (`uv --offline`) | 437 passed, 1 skipped (105.10 s) | [✓ Pass]{.verdict-pass} |
+| `MLXMonitor` Swift suite | `swift test` and release build | 97 of 97 passed | [✓ Pass]{.verdict-pass} |
+| Installer smoke check | `scripts/install.sh --verify` | Built `libane_mm.dylib`, restarted | [✓ Pass]{.verdict-pass} |
+| `python3 scripts/doctor.py` | `:18129`, `:18128`, HUD, stream | 5 of 5 pass, 70.6 tok/s, 129 ms | [✓ Pass]{.verdict-pass} |
 
 : Verification matrix executed after deploying commit `cee77e7`. {#tbl-verify width="full"}
 
@@ -266,6 +263,6 @@ curl -s http://127.0.0.1:18129/health
 
 ::: {.colophon}
 
-Compiled with `tranquilo12/next-chapter` (revision `a59b0eb`, tag `v1.0.0`) using the `riso` palette and `digital` PDF profile. Source Markdown, figure generation scripts, and compiled PDF and SVG outputs reside in `docs/reports/ornith-m4-optimization/` of `Axvx1212/mlx-dspark`. All reported measurements were captured on a 16 GB Apple MacBook Air M4 (`Mac16,12`, macOS 27.0.1, `mlx 0.33.0`) on 21 and 22 December 2026.
+Compiled with `tranquilo12/next-chapter` (revision `a59b0eb`, tag `v1.0.0`) using a warm charcoal stone palette (hex 22211F ground, sage pine and terracotta accents) and `digital` PDF profile. Source Markdown, figure generation scripts, and compiled PDF and SVG outputs reside in `docs/reports/ornith-m4-optimization/` of `Axvx1212/mlx-dspark`. All reported measurements were captured on a 16 GB Apple MacBook Air M4 (`Mac16,12`, macOS 27.0.1, `mlx 0.33.0`) on 21 and 22 December 2026.
 
 :::

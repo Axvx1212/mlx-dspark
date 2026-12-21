@@ -6,7 +6,7 @@
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
-    <dc:date>2026-12-22T01:10:35.523741</dc:date>
+    <dc:date>2026-12-22T01:34:00.280234</dc:date>
     <dc:format>image/svg+xml</dc:format>
     <dc:creator>
      <cc:Agent>
@@ -26,7 +26,7 @@ L 631.809687 307.3415
 L 631.809687 0 
 L -0 0 
 z
-" style="fill: #f8f4e9"/>
+" style="fill: #22211f"/>
   </g>
   <g id="axes_1">
    <g id="patch_2">
@@ -35,23 +35,23 @@ L 621.729687 268.9615
 L 621.729687 27.7975 
 L 35.829688 27.7975 
 z
-" style="fill: #f8f4e9"/>
+" style="fill: #22211f"/>
    </g>
    <g id="matplotlib.axis_1">
     <g id="xtick_1">
      <g id="line2d_1">
       <defs>
-       <path id="m0fd2d10635" d="M 0 0 
+       <path id="mfbc865d03b" d="M 0 0 
 L 0 3.5 
-" style="stroke: #544562; stroke-width: 0.8"/>
+" style="stroke: #aca69a; stroke-width: 0.8"/>
       </defs>
       <g>
-       <use xlink:href="#m0fd2d10635" x="67.168525" y="268.9615" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mfbc865d03b" x="67.168525" y="268.9615" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_1">
       <!-- 1024 -->
-      <g style="fill: #544562" transform="translate(57.55015 281.6945) scale(0.078 -0.078)">
+      <g style="fill: #aca69a" transform="translate(57.55015 281.6945) scale(0.078 -0.078)">
        <defs>
         <path id="Newsreader16pt-Regular-ca" d="M 1933 451 
 L 1933 4141 
@@ -163,12 +163,12 @@ z
     <g id="xtick_2">
      <g id="line2d_2">
       <g>
-       <use xlink:href="#m0fd2d10635" x="110.770385" y="268.9615" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mfbc865d03b" x="110.770385" y="268.9615" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_2">
       <!-- 1280 -->
-      <g style="fill: #544562" transform="translate(101.15201 281.6945) scale(0.078 -0.078)">
+      <g style="fill: #aca69a" transform="translate(101.15201 281.6945) scale(0.078 -0.078)">
        <defs>
         <path id="Newsreader16pt-Regular-d1" d="M 2061 4509 
 Q 2528 4509 2825 4374 
@@ -234,12 +234,12 @@ z
     <g id="xtick_3">
      <g id="line2d_3">
       <g>
-       <use xlink:href="#m0fd2d10635" x="132.571315" y="268.9615" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mfbc865d03b" x="132.571315" y="268.9615" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_3">
       <!-- 1408 -->
-      <g style="fill: #544562" transform="translate(122.95294 281.6945) scale(0.078 -0.078)">
+      <g style="fill: #aca69a" transform="translate(122.95294 281.6945) scale(0.078 -0.078)">
        <use xlink:href="#Newsreader16pt-Regular-ca"/>
        <use xlink:href="#Newsreader16pt-Regular-cd" transform="translate(61.65625 0)"/>
        <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(123.3125 0)"/>
@@ -250,12 +250,12 @@ z
     <g id="xtick_4">
      <g id="line2d_4">
       <g>
-       <use xlink:href="#m0fd2d10635" x="154.372246" y="268.9615" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mfbc865d03b" x="154.372246" y="268.9615" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_4">
       <!-- 1536 -->
-      <g style="fill: #544562" transform="translate(144.753871 281.6945) scale(0.078 -0.078)">
+      <g style="fill: #aca69a" transform="translate(144.753871 281.6945) scale(0.078 -0.078)">
        <defs>
         <path id="Newsreader16pt-Regular-ce" d="M 1363 -64 
 Q 1002 -64 786 6 
@@ -390,12 +390,12 @@ z
     <g id="xtick_5">
      <g id="line2d_5">
       <g>
-       <use xlink:href="#m0fd2d10635" x="197.974106" y="268.9615" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mfbc865d03b" x="197.974106" y="268.9615" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_5">
       <!-- 1792 -->
-      <g style="fill: #544562" transform="translate(188.355731 281.6945) scale(0.078 -0.078)">
+      <g style="fill: #aca69a" transform="translate(188.355731 281.6945) scale(0.078 -0.078)">
        <defs>
         <path id="Newsreader16pt-Regular-d0" d="M 816 3888 
 L 1104 4051 
@@ -465,12 +465,12 @@ z
     <g id="xtick_6">
      <g id="line2d_6">
       <g>
-       <use xlink:href="#m0fd2d10635" x="241.575967" y="268.9615" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mfbc865d03b" x="241.575967" y="268.9615" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_6">
       <!-- 2048 -->
-      <g style="fill: #544562" transform="translate(231.957592 281.6945) scale(0.078 -0.078)">
+      <g style="fill: #aca69a" transform="translate(231.957592 281.6945) scale(0.078 -0.078)">
        <use xlink:href="#Newsreader16pt-Regular-cb"/>
        <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
        <use xlink:href="#Newsreader16pt-Regular-cd" transform="translate(123.3125 0)"/>
@@ -481,12 +481,12 @@ z
     <g id="xtick_7">
      <g id="line2d_7">
       <g>
-       <use xlink:href="#m0fd2d10635" x="328.779687" y="268.9615" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mfbc865d03b" x="328.779687" y="268.9615" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_7">
       <!-- 2560 -->
-      <g style="fill: #544562" transform="translate(319.161312 281.6945) scale(0.078 -0.078)">
+      <g style="fill: #aca69a" transform="translate(319.161312 281.6945) scale(0.078 -0.078)">
        <use xlink:href="#Newsreader16pt-Regular-cb"/>
        <use xlink:href="#Newsreader16pt-Regular-ce" transform="translate(61.65625 0)"/>
        <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(123.3125 0)"/>
@@ -497,12 +497,12 @@ z
     <g id="xtick_8">
      <g id="line2d_8">
       <g>
-       <use xlink:href="#m0fd2d10635" x="415.983408" y="268.9615" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mfbc865d03b" x="415.983408" y="268.9615" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_8">
       <!-- 3072 -->
-      <g style="fill: #544562" transform="translate(406.365033 281.6945) scale(0.078 -0.078)">
+      <g style="fill: #aca69a" transform="translate(406.365033 281.6945) scale(0.078 -0.078)">
        <use xlink:href="#Newsreader16pt-Regular-cc"/>
        <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
        <use xlink:href="#Newsreader16pt-Regular-d0" transform="translate(123.3125 0)"/>
@@ -513,12 +513,12 @@ z
     <g id="xtick_9">
      <g id="line2d_9">
       <g>
-       <use xlink:href="#m0fd2d10635" x="437.784339" y="268.9615" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mfbc865d03b" x="437.784339" y="268.9615" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_9">
       <!-- 3200 -->
-      <g style="fill: #544562" transform="translate(428.165964 281.6945) scale(0.078 -0.078)">
+      <g style="fill: #aca69a" transform="translate(428.165964 281.6945) scale(0.078 -0.078)">
        <use xlink:href="#Newsreader16pt-Regular-cc"/>
        <use xlink:href="#Newsreader16pt-Regular-cb" transform="translate(61.65625 0)"/>
        <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(123.3125 0)"/>
@@ -529,12 +529,12 @@ z
     <g id="xtick_10">
      <g id="line2d_10">
       <g>
-       <use xlink:href="#m0fd2d10635" x="503.187129" y="268.9615" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mfbc865d03b" x="503.187129" y="268.9615" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_10">
       <!-- 3584 -->
-      <g style="fill: #544562" transform="translate(493.568754 281.6945) scale(0.078 -0.078)">
+      <g style="fill: #aca69a" transform="translate(493.568754 281.6945) scale(0.078 -0.078)">
        <use xlink:href="#Newsreader16pt-Regular-cc"/>
        <use xlink:href="#Newsreader16pt-Regular-ce" transform="translate(61.65625 0)"/>
        <use xlink:href="#Newsreader16pt-Regular-d1" transform="translate(123.3125 0)"/>
@@ -545,12 +545,12 @@ z
     <g id="xtick_11">
      <g id="line2d_11">
       <g>
-       <use xlink:href="#m0fd2d10635" x="590.39085" y="268.9615" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mfbc865d03b" x="590.39085" y="268.9615" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_11">
       <!-- 4096 -->
-      <g style="fill: #544562" transform="translate(580.772475 281.6945) scale(0.078 -0.078)">
+      <g style="fill: #aca69a" transform="translate(580.772475 281.6945) scale(0.078 -0.078)">
        <use xlink:href="#Newsreader16pt-Regular-cd"/>
        <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(61.65625 0)"/>
        <use xlink:href="#Newsreader16pt-Regular-d2" transform="translate(123.3125 0)"/>
@@ -560,7 +560,7 @@ z
     </g>
     <g id="text_12">
      <!-- Prefill chunk rows M (hidden 4,096, intermediate 12,288, FP16 on 16-core ANE) -->
-     <g style="fill: #352541" transform="translate(145.869063 294.744) scale(0.095 -0.095)">
+     <g style="fill: #e6e1d6" transform="translate(145.869063 294.744) scale(0.095 -0.095)">
       <defs>
        <path id="Newsreader16pt-Regular-14" d="M 3379 3139 
 Q 3379 3430 3267 3624 
@@ -1539,21 +1539,21 @@ z
      <g id="line2d_12">
       <path d="M 35.829688 239.506355 
 L 621.729687 239.506355 
-" clip-path="url(#p591687ba8a)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+" clip-path="url(#p0f78bd0aeb)" style="fill: none; stroke: #4a4640; stroke-opacity: 0.65; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_13">
       <defs>
-       <path id="m9d9c32f70b" d="M 0 0 
+       <path id="mdd9ffac7c6" d="M 0 0 
 L -3.5 0 
-" style="stroke: #544562; stroke-width: 0.8"/>
+" style="stroke: #aca69a; stroke-width: 0.8"/>
       </defs>
       <g>
-       <use xlink:href="#m9d9c32f70b" x="35.829688" y="239.506355" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mdd9ffac7c6" x="35.829688" y="239.506355" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_13">
       <!-- 3 -->
-      <g style="fill: #544562" transform="translate(23.588906 242.630105) scale(0.085 -0.085)">
+      <g style="fill: #aca69a" transform="translate(23.588906 242.630105) scale(0.085 -0.085)">
        <use xlink:href="#Newsreader16pt-Regular-cc"/>
       </g>
      </g>
@@ -1562,16 +1562,16 @@ L -3.5 0
      <g id="line2d_14">
       <path d="M 35.829688 202.687424 
 L 621.729687 202.687424 
-" clip-path="url(#p591687ba8a)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+" clip-path="url(#p0f78bd0aeb)" style="fill: none; stroke: #4a4640; stroke-opacity: 0.65; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_15">
       <g>
-       <use xlink:href="#m9d9c32f70b" x="35.829688" y="202.687424" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mdd9ffac7c6" x="35.829688" y="202.687424" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_14">
       <!-- 4 -->
-      <g style="fill: #544562" transform="translate(23.588906 205.811174) scale(0.085 -0.085)">
+      <g style="fill: #aca69a" transform="translate(23.588906 205.811174) scale(0.085 -0.085)">
        <use xlink:href="#Newsreader16pt-Regular-cd"/>
       </g>
      </g>
@@ -1580,16 +1580,16 @@ L 621.729687 202.687424
      <g id="line2d_16">
       <path d="M 35.829688 165.868492 
 L 621.729687 165.868492 
-" clip-path="url(#p591687ba8a)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+" clip-path="url(#p0f78bd0aeb)" style="fill: none; stroke: #4a4640; stroke-opacity: 0.65; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_17">
       <g>
-       <use xlink:href="#m9d9c32f70b" x="35.829688" y="165.868492" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mdd9ffac7c6" x="35.829688" y="165.868492" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_15">
       <!-- 5 -->
-      <g style="fill: #544562" transform="translate(23.588906 168.992242) scale(0.085 -0.085)">
+      <g style="fill: #aca69a" transform="translate(23.588906 168.992242) scale(0.085 -0.085)">
        <use xlink:href="#Newsreader16pt-Regular-ce"/>
       </g>
      </g>
@@ -1598,16 +1598,16 @@ L 621.729687 165.868492
      <g id="line2d_18">
       <path d="M 35.829688 129.049561 
 L 621.729687 129.049561 
-" clip-path="url(#p591687ba8a)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+" clip-path="url(#p0f78bd0aeb)" style="fill: none; stroke: #4a4640; stroke-opacity: 0.65; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_19">
       <g>
-       <use xlink:href="#m9d9c32f70b" x="35.829688" y="129.049561" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mdd9ffac7c6" x="35.829688" y="129.049561" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_16">
       <!-- 6 -->
-      <g style="fill: #544562" transform="translate(23.588906 132.173311) scale(0.085 -0.085)">
+      <g style="fill: #aca69a" transform="translate(23.588906 132.173311) scale(0.085 -0.085)">
        <use xlink:href="#Newsreader16pt-Regular-cf"/>
       </g>
      </g>
@@ -1616,16 +1616,16 @@ L 621.729687 129.049561
      <g id="line2d_20">
       <path d="M 35.829688 92.23063 
 L 621.729687 92.23063 
-" clip-path="url(#p591687ba8a)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+" clip-path="url(#p0f78bd0aeb)" style="fill: none; stroke: #4a4640; stroke-opacity: 0.65; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_21">
       <g>
-       <use xlink:href="#m9d9c32f70b" x="35.829688" y="92.23063" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mdd9ffac7c6" x="35.829688" y="92.23063" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_17">
       <!-- 7 -->
-      <g style="fill: #544562" transform="translate(23.588906 95.35438) scale(0.085 -0.085)">
+      <g style="fill: #aca69a" transform="translate(23.588906 95.35438) scale(0.085 -0.085)">
        <use xlink:href="#Newsreader16pt-Regular-d0"/>
       </g>
      </g>
@@ -1634,23 +1634,23 @@ L 621.729687 92.23063
      <g id="line2d_22">
       <path d="M 35.829688 55.411698 
 L 621.729687 55.411698 
-" clip-path="url(#p591687ba8a)" style="fill: none; stroke: #d6cebe; stroke-opacity: 0.75; stroke-width: 0.6; stroke-linecap: square"/>
+" clip-path="url(#p0f78bd0aeb)" style="fill: none; stroke: #4a4640; stroke-opacity: 0.65; stroke-width: 0.6; stroke-linecap: square"/>
      </g>
      <g id="line2d_23">
       <g>
-       <use xlink:href="#m9d9c32f70b" x="35.829688" y="55.411698" style="fill: #544562; stroke: #544562; stroke-width: 0.8"/>
+       <use xlink:href="#mdd9ffac7c6" x="35.829688" y="55.411698" style="fill: #aca69a; stroke: #aca69a; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_18">
       <!-- 8 -->
-      <g style="fill: #544562" transform="translate(23.588906 58.535448) scale(0.085 -0.085)">
+      <g style="fill: #aca69a" transform="translate(23.588906 58.535448) scale(0.085 -0.085)">
        <use xlink:href="#Newsreader16pt-Regular-d1"/>
       </g>
      </g>
     </g>
     <g id="text_19">
      <!-- Effective throughput (TFLOPs) -->
-     <g style="fill: #352541" transform="translate(17.071406 219.06618) rotate(-90) scale(0.095 -0.095)">
+     <g style="fill: #e6e1d6" transform="translate(17.071406 219.06618) rotate(-90) scale(0.095 -0.095)">
       <defs>
        <path id="Newsreader16pt-Regular-100" d="M 1904 0 
 L 269 0 
@@ -1981,12 +1981,12 @@ z
    <g id="line2d_24">
     <path d="M 35.829688 246.870141 
 L 621.729687 246.870141 
-" clip-path="url(#p591687ba8a)" style="fill: none; stroke-dasharray: 1.3,2.145; stroke-dashoffset: 0; stroke: #9d938b; stroke-width: 1.3"/>
+" clip-path="url(#p0f78bd0aeb)" style="fill: none; stroke-dasharray: 1.3,2.145; stroke-dashoffset: 0; stroke: #767067; stroke-width: 1.3"/>
    </g>
    <g id="line2d_25">
     <path d="M 35.829688 134.204211 
 L 621.729687 134.204211 
-" clip-path="url(#p591687ba8a)" style="fill: none; stroke-dasharray: 4.81,2.08; stroke-dashoffset: 0; stroke: #eda77d; stroke-width: 1.3"/>
+" clip-path="url(#p0f78bd0aeb)" style="fill: none; stroke-dasharray: 4.81,2.08; stroke-dashoffset: 0; stroke: #dfa474; stroke-width: 1.3"/>
    </g>
    <g id="line2d_26">
     <path d="M 67.168525 122.790343 
@@ -1998,9 +1998,9 @@ L 328.779687 74.557543
 L 415.983408 68.666514 
 L 437.784339 71.243839 
 L 590.39085 63.143674 
-" clip-path="url(#p591687ba8a)" style="fill: none; stroke: #245a48; stroke-width: 2.3; stroke-linecap: square"/>
+" clip-path="url(#p0f78bd0aeb)" style="fill: none; stroke: #7dc4a4; stroke-width: 2.3; stroke-linecap: square"/>
     <defs>
-     <path id="mb2508984ed" d="M 0 3.4 
+     <path id="md3f4865a25" d="M 0 3.4 
 C 0.901691 3.4 1.766572 3.041755 2.404163 2.404163 
 C 3.041755 1.766572 3.4 0.901691 3.4 0 
 C 3.4 -0.901691 3.041755 -1.766572 2.404163 -2.404163 
@@ -2010,33 +2010,33 @@ C -3.041755 -1.766572 -3.4 -0.901691 -3.4 0
 C -3.4 0.901691 -3.041755 1.766572 -2.404163 2.404163 
 C -1.766572 3.041755 -0.901691 3.4 0 3.4 
 z
-" style="stroke: #245a48"/>
+" style="stroke: #7dc4a4"/>
     </defs>
-    <g clip-path="url(#p591687ba8a)">
-     <use xlink:href="#mb2508984ed" x="67.168525" y="122.790343" style="fill: #245a48; stroke: #245a48"/>
-     <use xlink:href="#mb2508984ed" x="110.770385" y="108.06277" style="fill: #245a48; stroke: #245a48"/>
-     <use xlink:href="#mb2508984ed" x="132.571315" y="105.853634" style="fill: #245a48; stroke: #245a48"/>
-     <use xlink:href="#mb2508984ed" x="197.974106" y="91.494251" style="fill: #245a48; stroke: #245a48"/>
-     <use xlink:href="#mb2508984ed" x="241.575967" y="86.70779" style="fill: #245a48; stroke: #245a48"/>
-     <use xlink:href="#mb2508984ed" x="328.779687" y="74.557543" style="fill: #245a48; stroke: #245a48"/>
-     <use xlink:href="#mb2508984ed" x="415.983408" y="68.666514" style="fill: #245a48; stroke: #245a48"/>
-     <use xlink:href="#mb2508984ed" x="437.784339" y="71.243839" style="fill: #245a48; stroke: #245a48"/>
-     <use xlink:href="#mb2508984ed" x="590.39085" y="63.143674" style="fill: #245a48; stroke: #245a48"/>
+    <g clip-path="url(#p0f78bd0aeb)">
+     <use xlink:href="#md3f4865a25" x="67.168525" y="122.790343" style="fill: #7dc4a4; stroke: #7dc4a4"/>
+     <use xlink:href="#md3f4865a25" x="110.770385" y="108.06277" style="fill: #7dc4a4; stroke: #7dc4a4"/>
+     <use xlink:href="#md3f4865a25" x="132.571315" y="105.853634" style="fill: #7dc4a4; stroke: #7dc4a4"/>
+     <use xlink:href="#md3f4865a25" x="197.974106" y="91.494251" style="fill: #7dc4a4; stroke: #7dc4a4"/>
+     <use xlink:href="#md3f4865a25" x="241.575967" y="86.70779" style="fill: #7dc4a4; stroke: #7dc4a4"/>
+     <use xlink:href="#md3f4865a25" x="328.779687" y="74.557543" style="fill: #7dc4a4; stroke: #7dc4a4"/>
+     <use xlink:href="#md3f4865a25" x="415.983408" y="68.666514" style="fill: #7dc4a4; stroke: #7dc4a4"/>
+     <use xlink:href="#md3f4865a25" x="437.784339" y="71.243839" style="fill: #7dc4a4; stroke: #7dc4a4"/>
+     <use xlink:href="#md3f4865a25" x="590.39085" y="63.143674" style="fill: #7dc4a4; stroke: #7dc4a4"/>
     </g>
    </g>
    <g id="patch_3">
     <path d="M 35.829688 268.9615 
 L 35.829688 27.7975 
-" style="fill: none; stroke: #d6cebe; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+" style="fill: none; stroke: #4a4640; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="patch_4">
     <path d="M 35.829688 268.9615 
 L 621.729687 268.9615 
-" style="fill: none; stroke: #d6cebe; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+" style="fill: none; stroke: #4a4640; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="text_20">
     <!-- 6.17 TF -->
-    <g style="fill: #245a48" transform="translate(54.151806 105.835178) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(54.151806 105.835178) scale(0.07 -0.07)">
      <defs>
       <path id="Newsreader16pt-Regular-98" d="M 829 867 
 Q 1037 867 1165 745 
@@ -2059,7 +2059,7 @@ z
      <use xlink:href="#Newsreader16pt-Regular-a" transform="translate(306.359375 0)"/>
     </g>
     <!-- (50 ms) -->
-    <g style="fill: #245a48" transform="translate(54.792743 112.835178) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(54.792743 112.835178) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-b4"/>
      <use xlink:href="#Newsreader16pt-Regular-ce" transform="translate(32.75 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(94.40625 0)"/>
@@ -2076,10 +2076,10 @@ L 124.277104 129.55493
 L 124.277104 114.568367 
 L 97.263666 114.568367 
 z
-" style="fill: #f8f4e9"/>
+" style="fill: #22211f"/>
     </g>
     <!-- 6.57 TF -->
-    <g style="fill: #245a48" transform="translate(97.753666 120.20993) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(97.753666 120.20993) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-cf"/>
      <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(61.65625 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-ce" transform="translate(87.609375 0)"/>
@@ -2089,7 +2089,7 @@ z
      <use xlink:href="#Newsreader16pt-Regular-a" transform="translate(306.359375 0)"/>
     </g>
     <!-- (59 ms) -->
-    <g style="fill: #245a48" transform="translate(98.394604 127.20993) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(98.394604 127.20993) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-b4"/>
      <use xlink:href="#Newsreader16pt-Regular-ce" transform="translate(32.75 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-d2" transform="translate(94.40625 0)"/>
@@ -2101,7 +2101,7 @@ z
    </g>
    <g id="text_22">
     <!-- 6.63 TF -->
-    <g style="fill: #245a48" transform="translate(119.554597 88.898469) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(119.554597 88.898469) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-cf"/>
      <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(61.65625 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(87.609375 0)"/>
@@ -2111,7 +2111,7 @@ z
      <use xlink:href="#Newsreader16pt-Regular-a" transform="translate(306.359375 0)"/>
     </g>
     <!-- (64 ms) -->
-    <g style="fill: #245a48" transform="translate(120.195534 95.898469) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(120.195534 95.898469) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-b4"/>
      <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(32.75 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-cd" transform="translate(94.40625 0)"/>
@@ -2123,7 +2123,7 @@ z
    </g>
    <g id="text_23">
     <!-- 7.02 TF -->
-    <g style="fill: #245a48" transform="translate(184.957387 74.539086) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(184.957387 74.539086) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-d0"/>
      <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(61.65625 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(87.609375 0)"/>
@@ -2133,7 +2133,7 @@ z
      <use xlink:href="#Newsreader16pt-Regular-a" transform="translate(306.359375 0)"/>
     </g>
     <!-- (77 ms) -->
-    <g style="fill: #245a48" transform="translate(185.598325 81.539086) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(185.598325 81.539086) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-b4"/>
      <use xlink:href="#Newsreader16pt-Regular-d0" transform="translate(32.75 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-d0" transform="translate(94.40625 0)"/>
@@ -2145,7 +2145,7 @@ z
    </g>
    <g id="text_24">
     <!-- 7.15 TF -->
-    <g style="fill: #245a48" transform="translate(228.559248 69.752625) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(228.559248 69.752625) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-d0"/>
      <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(61.65625 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(87.609375 0)"/>
@@ -2155,7 +2155,7 @@ z
      <use xlink:href="#Newsreader16pt-Regular-a" transform="translate(306.359375 0)"/>
     </g>
     <!-- (87 ms) -->
-    <g style="fill: #245a48" transform="translate(229.200185 76.752625) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(229.200185 76.752625) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-b4"/>
      <use xlink:href="#Newsreader16pt-Regular-d1" transform="translate(32.75 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-d0" transform="translate(94.40625 0)"/>
@@ -2167,7 +2167,7 @@ z
    </g>
    <g id="text_25">
     <!-- 7.48 TF -->
-    <g style="fill: #245a48" transform="translate(315.762969 57.602378) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(315.762969 57.602378) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-d0"/>
      <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(61.65625 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-cd" transform="translate(87.609375 0)"/>
@@ -2177,7 +2177,7 @@ z
      <use xlink:href="#Newsreader16pt-Regular-a" transform="translate(306.359375 0)"/>
     </g>
     <!-- (103 ms) -->
-    <g style="fill: #245a48" transform="translate(314.245937 64.602378) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(314.245937 64.602378) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-b4"/>
      <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(32.75 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(94.40625 0)"/>
@@ -2190,7 +2190,7 @@ z
    </g>
    <g id="text_26">
     <!-- 7.64 TF -->
-    <g style="fill: #245a48" transform="translate(402.96669 51.711349) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(402.96669 51.711349) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-d0"/>
      <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(61.65625 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-cf" transform="translate(87.609375 0)"/>
@@ -2200,7 +2200,7 @@ z
      <use xlink:href="#Newsreader16pt-Regular-a" transform="translate(306.359375 0)"/>
     </g>
     <!-- (122 ms) -->
-    <g style="fill: #245a48" transform="translate(401.449658 58.711349) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(401.449658 58.711349) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-b4"/>
      <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(32.75 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-cb" transform="translate(94.40625 0)"/>
@@ -2213,7 +2213,7 @@ z
    </g>
    <g id="text_27">
     <!-- 7.57 TF -->
-    <g style="fill: #245a48" transform="translate(424.76762 88.913838) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(424.76762 88.913838) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-d0"/>
      <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(61.65625 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-ce" transform="translate(87.609375 0)"/>
@@ -2223,7 +2223,7 @@ z
      <use xlink:href="#Newsreader16pt-Regular-a" transform="translate(306.359375 0)"/>
     </g>
     <!-- (128 ms) -->
-    <g style="fill: #245a48" transform="translate(423.250589 95.913838) scale(0.07 -0.07)">
+    <g style="fill: #7dc4a4" transform="translate(423.250589 95.913838) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-b4"/>
      <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(32.75 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-cb" transform="translate(94.40625 0)"/>
@@ -2236,7 +2236,7 @@ z
    </g>
    <g id="text_28">
     <!-- 7.79 TF -->
-    <g style="fill: #352541" transform="translate(576.564757 46.188509) scale(0.07 -0.07)">
+    <g style="fill: #e6e1d6" transform="translate(576.564757 46.188509) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-d0"/>
      <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(66.59375 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-d0" transform="translate(94.640625 0)"/>
@@ -2246,7 +2246,7 @@ z
      <use xlink:href="#Newsreader16pt-Regular-a" transform="translate(325.828125 0)"/>
     </g>
     <!-- (159 ms) -->
-    <g style="fill: #352541" transform="translate(575.02421 53.188509) scale(0.07 -0.07)">
+    <g style="fill: #e6e1d6" transform="translate(575.02421 53.188509) scale(0.07 -0.07)">
      <use xlink:href="#Newsreader16pt-Regular-b4"/>
      <use xlink:href="#Newsreader16pt-Regular-ca" transform="translate(34.15625 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-ce" transform="translate(100.75 0)"/>
@@ -2260,15 +2260,15 @@ z
    <g id="patch_6">
     <path d="M 154.372246 151.020654 
 Q 154.372246 134.407459 154.372246 118.800494 
-" style="fill: none; stroke: #9c4723; stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: none; stroke: #e88d67; stroke-width: 0.9; stroke-linecap: round"/>
     <path d="M 152.912246 121.720494 
 L 154.372246 118.800494 
 L 155.832246 121.720494 
-" style="fill: none; stroke: #9c4723; stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: none; stroke: #e88d67; stroke-width: 0.9; stroke-linecap: round"/>
    </g>
    <g id="text_29">
     <!-- 6.36 TF (72.9 ms) -->
-    <g style="fill: #9c4723" transform="translate(122.145597 160.409439) scale(0.073 -0.073)">
+    <g style="fill: #e88d67" transform="translate(122.145597 160.409439) scale(0.073 -0.073)">
      <use xlink:href="#Newsreader16pt-Regular-cf"/>
      <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(66.59375 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-cc" transform="translate(94.640625 0)"/>
@@ -2288,7 +2288,7 @@ L 155.832246 121.720494
      <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(848.765625 0)"/>
     </g>
     <!-- omitted -->
-    <g style="fill: #9c4723" transform="translate(139.588035 167.709439) scale(0.073 -0.073)">
+    <g style="fill: #e88d67" transform="translate(139.588035 167.709439) scale(0.073 -0.073)">
      <use xlink:href="#Newsreader16pt-Regular-4d"/>
      <use xlink:href="#Newsreader16pt-Regular-4b" transform="translate(61.046875 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-47" transform="translate(159.453125 0)"/>
@@ -2301,15 +2301,15 @@ L 155.832246 121.720494
    <g id="patch_7">
     <path d="M 503.187129 162.072343 
 Q 503.187129 146.562681 503.187129 132.059249 
-" style="fill: none; stroke: #9c4723; stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: none; stroke: #e88d67; stroke-width: 0.9; stroke-linecap: round"/>
     <path d="M 501.727129 134.979249 
 L 503.187129 132.059249 
 L 504.647129 134.979249 
-" style="fill: none; stroke: #9c4723; stroke-width: 0.9; stroke-linecap: round"/>
+" style="fill: none; stroke: #e88d67; stroke-width: 0.9; stroke-linecap: round"/>
    </g>
    <g id="text_30">
     <!-- 6.00 TF (180.4 ms) -->
-    <g style="fill: #9c4723" transform="translate(468.529809 171.455118) scale(0.073 -0.073)">
+    <g style="fill: #e88d67" transform="translate(468.529809 171.455118) scale(0.073 -0.073)">
      <use xlink:href="#Newsreader16pt-Regular-cf"/>
      <use xlink:href="#Newsreader16pt-Regular-98" transform="translate(66.59375 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-c9" transform="translate(94.640625 0)"/>
@@ -2330,7 +2330,7 @@ L 504.647129 134.979249
      <use xlink:href="#Newsreader16pt-Regular-b5" transform="translate(915.359375 0)"/>
     </g>
     <!-- omitted -->
-    <g style="fill: #9c4723" transform="translate(488.402918 178.755118) scale(0.073 -0.073)">
+    <g style="fill: #e88d67" transform="translate(488.402918 178.755118) scale(0.073 -0.073)">
      <use xlink:href="#Newsreader16pt-Regular-4d"/>
      <use xlink:href="#Newsreader16pt-Regular-4b" transform="translate(61.046875 0)"/>
      <use xlink:href="#Newsreader16pt-Regular-47" transform="translate(159.453125 0)"/>
@@ -2342,7 +2342,7 @@ L 504.647129 134.979249
    </g>
    <g id="text_31">
     <!-- Fused SwiGLU MLP throughput on the M4 ANE across row buckets -->
-    <g style="fill: #352541" transform="translate(35.829688 17.7975) scale(0.105 -0.105)">
+    <g style="fill: #e6e1d6" transform="translate(35.829688 17.7975) scale(0.105 -0.105)">
      <defs>
       <path id="Newsreader16pt-Regular-17" d="M 3440 4259 
 L 2947 4307 
@@ -2574,7 +2574,7 @@ z
    </g>
    <g id="PathCollection_1">
     <defs>
-     <path id="mdaf28ce98c" d="M -2.680951 5.361903 
+     <path id="m93cc24271f" d="M -2.680951 5.361903 
 L 0 2.680951 
 L 2.680951 5.361903 
 L 5.361903 2.680951 
@@ -2587,11 +2587,11 @@ L -5.361903 -2.680951
 L -2.680951 0 
 L -5.361903 2.680951 
 z
-" style="stroke: #9c4723"/>
+" style="stroke: #e88d67"/>
     </defs>
-    <g clip-path="url(#p591687ba8a)">
-     <use xlink:href="#mdaf28ce98c" x="154.372246" y="115.794746" style="fill: #9c4723; stroke: #9c4723"/>
-     <use xlink:href="#mdaf28ce98c" x="503.187129" y="129.049561" style="fill: #9c4723; stroke: #9c4723"/>
+    <g clip-path="url(#p0f78bd0aeb)">
+     <use xlink:href="#m93cc24271f" x="154.372246" y="115.794746" style="fill: #e88d67; stroke: #e88d67"/>
+     <use xlink:href="#m93cc24271f" x="503.187129" y="129.049561" style="fill: #e88d67; stroke: #e88d67"/>
     </g>
    </g>
    <g id="legend_1">
@@ -2606,17 +2606,17 @@ Q 393.42125 215.906875 393.42125 217.466875
 L 393.42125 263.5015 
 Q 393.42125 265.0615 394.98125 265.0615 
 z
-" style="fill: #efe9d8; opacity: 0.8; stroke: #d6cebe; stroke-linejoin: miter"/>
+" style="fill: #2b2a27; opacity: 0.8; stroke: #4a4640; stroke-linejoin: miter"/>
     </g>
     <g id="line2d_27">
      <path d="M 396.54125 222.037187 
 L 404.34125 222.037187 
 L 412.14125 222.037187 
-" style="fill: none; stroke-dasharray: 1.3,2.145; stroke-dashoffset: 0; stroke: #9d938b; stroke-width: 1.3"/>
+" style="fill: none; stroke-dasharray: 1.3,2.145; stroke-dashoffset: 0; stroke: #767067; stroke-width: 1.3"/>
     </g>
     <g id="text_32">
      <!-- 8-core M4 GPU MLX baseline (2.80 TFLOPs) -->
-     <g style="fill: #352541" transform="translate(418.38125 224.767187) scale(0.078 -0.078)">
+     <g style="fill: #e6e1d6" transform="translate(418.38125 224.767187) scale(0.078 -0.078)">
       <defs>
        <path id="Newsreader16pt-Regular-1c" d="M 2589 2115 
 L 1178 419 
@@ -2702,11 +2702,11 @@ z
      <path d="M 396.54125 233.7445 
 L 404.34125 233.7445 
 L 412.14125 233.7445 
-" style="fill: none; stroke-dasharray: 4.81,2.08; stroke-dashoffset: 0; stroke: #eda77d; stroke-width: 1.3"/>
+" style="fill: none; stroke-dasharray: 4.81,2.08; stroke-dashoffset: 0; stroke: #dfa474; stroke-width: 1.3"/>
     </g>
     <g id="text_33">
      <!-- v1 ANE K-split matmul (5.86 TFLOPs at 1,408 rows) -->
-     <g style="fill: #352541" transform="translate(418.38125 236.4745) scale(0.078 -0.078)">
+     <g style="fill: #e6e1d6" transform="translate(418.38125 236.4745) scale(0.078 -0.078)">
       <defs>
        <path id="Newsreader16pt-Regular-f" d="M 4534 394 
 L 5034 269 
@@ -2799,14 +2799,14 @@ z
      <path d="M 396.54125 245.4445 
 L 404.34125 245.4445 
 L 412.14125 245.4445 
-" style="fill: none; stroke: #245a48; stroke-width: 2.3; stroke-linecap: square"/>
+" style="fill: none; stroke: #7dc4a4; stroke-width: 2.3; stroke-linecap: square"/>
      <g>
-      <use xlink:href="#mb2508984ed" x="404.34125" y="245.4445" style="fill: #245a48; stroke: #245a48"/>
+      <use xlink:href="#md3f4865a25" x="404.34125" y="245.4445" style="fill: #7dc4a4; stroke: #7dc4a4"/>
      </g>
     </g>
     <g id="text_34">
      <!-- Fused ane_mlp_fp16 kept buckets (tile=2048) -->
-     <g style="fill: #352541" transform="translate(418.38125 248.1745) scale(0.078 -0.078)">
+     <g style="fill: #e6e1d6" transform="translate(418.38125 248.1745) scale(0.078 -0.078)">
       <defs>
        <path id="Newsreader16pt-Regular-b0" d="M 0 -550 
 L 2624 -550 
@@ -2913,12 +2913,12 @@ z
     </g>
     <g id="PathCollection_2">
      <g>
-      <use xlink:href="#mdaf28ce98c" x="404.34125" y="257.827" style="fill: #9c4723; stroke: #9c4723"/>
+      <use xlink:href="#m93cc24271f" x="404.34125" y="257.827" style="fill: #e88d67; stroke: #e88d67"/>
      </g>
     </g>
     <g id="text_35">
      <!-- Excluded ANE tiling cliffs (1536 and 3584 rows) -->
-     <g style="fill: #352541" transform="translate(418.38125 259.8745) scale(0.078 -0.078)">
+     <g style="fill: #e6e1d6" transform="translate(418.38125 259.8745) scale(0.078 -0.078)">
       <defs>
        <path id="Newsreader16pt-Regular-56" d="M 3206 397 
 L 3619 240 
@@ -3010,7 +3010,7 @@ z
   </g>
  </g>
  <defs>
-  <clipPath id="p591687ba8a">
+  <clipPath id="p0f78bd0aeb">
    <rect x="35.829688" y="27.7975" width="585.9" height="241.164"/>
   </clipPath>
  </defs>
