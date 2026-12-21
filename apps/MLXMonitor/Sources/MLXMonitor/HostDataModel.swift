@@ -67,7 +67,9 @@ enum FetchError: Error, CustomStringConvertible {
 @MainActor
 @Observable
 final class HostDataModel {
-    nonisolated static let defaultRemoteHosts = ["homeserver"]
+    /// None by default: add `~/.ssh/config` aliases with
+    /// `defaults write local.inkling-mlx.monitor mlxMonitor.remoteHosts -array <alias> ...`.
+    nonisolated static let defaultRemoteHosts: [String] = []
     nonisolated static let remoteHostsDefaultsKey = "mlxMonitor.remoteHosts"
     private nonisolated static let selectedHostKey = "mlxMonitor.selectedHost"
     private nonisolated static let hostSpecKeyPrefix = "mlxMonitor.hostSpec."

@@ -2,7 +2,7 @@ import AppKit
 import MLXMonitorCore
 import SwiftUI
 
-// Host bar (host picker + usage button), the usage view, the sessions strip and the remote host (homeserver) cards.
+// Host bar (host picker + usage button), the usage view, the sessions strip and the remote host cards.
 // They reuse the HUD's tile surface, 13 pt semibold titles, uppercase grey mono labels and quiet bars.
 
 private let tilePaddingH: CGFloat = 14
