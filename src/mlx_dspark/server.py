@@ -391,12 +391,48 @@ def _generation_defaults(target_repo: str) -> dict:
 # --------------------------------------------------------------------------- engine
 
 
+def _system_prefix_boundary(
+    tokenizer,
+    messages: list[dict],
+    prompt_ids: list[int],
+    template_kwargs: dict | None = None,
+) -> int:
+    """Measure the exact token length of the static system + tool-schema prefix.
+
+    Probes ``messages[:first_non_sys]`` followed by a sentinel user turn when leading
+    system/developer messages or tool schemas exist. Returns ``0`` if no static prefix
+    >= 256 tokens is detected or if template rendering fails.
+    """
+    if not messages or not getattr(tokenizer, "chat_template", None):
+        return 0
+    tkw = dict(template_kwargs or {})
+    first_non_sys = next(
+        (i for i, m in enumerate(messages) if m.get("role") not in ("system", "developer")),
+        len(messages),
+    )
+    if first_non_sys == 0 and not tkw.get("tools"):
+        return 0
+    probe_msgs = list(messages[:first_non_sys]) + [
+        {"role": "user", "content": "\x00__dspark_sys_probe__\x00"}
+    ]
+    try:
+        probe_ids = encode_messages(
+            tokenizer, probe_msgs, add_generation_prompt=False, **tkw,
+        )
+    except Exception:  # noqa: BLE001 — template probe is strictly best-effort
+        return 0
+    boundary = _lcp(probe_ids, prompt_ids)
+    return boundary if 256 <= boundary < len(prompt_ids) else 0
+
+
 class Engine:
     """Holds the loaded target/drafter and turns prompt token ids into a GenResult.
 
     All generation goes through :meth:`generate`, which is guarded by a lock so only one
     request decodes at a time. Cumulative throughput stats are kept for ``/metrics``.
     """
+
+    _supports_system_boundary = True
 
     def __init__(
         self,
@@ -414,6 +450,7 @@ class Engine:
         prefix_cache: bool = True,
         prefix_cache_dir: str | None = None,
         prefix_cache_max_ram_mb: int = 0,
+        prefix_cache_persist_dir: str | None = None,
         cap_controller=None,
         sampling_defaults: dict | None = None,
         default_max_tokens: int = 2048,
@@ -505,7 +542,8 @@ class Engine:
         # (e.g. {"enable_thinking": False} to silence Qwen3's <think> blocks by default).
         self.template_defaults = dict(template_defaults or {})
         self.prefix = self._build_prefix_cache(
-            prefix_cache, prefix_cache_dir, prefix_cache_max_ram_mb)
+            prefix_cache, prefix_cache_dir, prefix_cache_max_ram_mb,
+            persist_dir=prefix_cache_persist_dir)
         # All MLX work runs on ONE dedicated thread. MLX arrays/ops are thread/stream-affine
         # (mlx-vlm's gemma load even switches the loading thread's default stream to a
         # thread-local one), so models must be LOADED on the same thread that generates —
@@ -527,7 +565,7 @@ class Engine:
             "sum_accept_len": 0.0,   # accept-len weighted by tokens, for a token-weighted mean
         }
 
-    def _build_prefix_cache(self, enabled, l2_dir, max_ram_mb):
+    def _build_prefix_cache(self, enabled, l2_dir, max_ram_mb, persist_dir=None):
         """Enable prefix caching for every mode, in whichever mode this target supports
         (see :mod:`~mlx_dspark.prefix_cache`): **trim** for dense (KVCache) and
         sliding-window targets — which latches to checkpoint the first time a window wraps
@@ -560,6 +598,8 @@ class Engine:
             extra["spill_ident"] = {"model": self.target_repo,
                                     "kv_bits": getattr(self.target, "kv_bits", None),
                                     "mode": self.mode}
+        if persist_dir and "persist_dir" in inspect.signature(PrefixCache.__init__).parameters:
+            extra["persist_dir"] = persist_dir
         return PrefixCache(self.target.make_cache, make_ctx,
                            l2_dir=l2_dir, max_ram_bytes=max(0, max_ram_mb) * 1024 * 1024,
                            slots=self.prefix_cache_slots, checkpoint=checkpoint, **extra)
@@ -721,6 +761,7 @@ class Engine:
         prefix_cache: bool = True,
         prefix_cache_dir: str | None = None,
         prefix_cache_max_ram_mb: int = 0,
+        prefix_cache_persist_dir: str | None = None,
         default_max_tokens: int = 2048,
         max_tokens_cap: int = 32768,
         default_temperature: float | None = None,
@@ -969,6 +1010,7 @@ class Engine:
                   confidence_threshold=confidence_threshold, template_defaults=template_defaults,
                   prefix_cache=prefix_cache, prefix_cache_dir=prefix_cache_dir,
                   prefix_cache_max_ram_mb=prefix_cache_max_ram_mb,
+                  prefix_cache_persist_dir=prefix_cache_persist_dir,
                   cap_controller=cap_controller,
                   sampling_defaults=sampling_defaults,
                   default_max_tokens=default_max_tokens, max_tokens_cap=max_tokens_cap,
@@ -1121,6 +1163,7 @@ class Engine:
         stop: list[str] | None,
         seed: int | None,
         on_text=None,
+        system_boundary: int = 0,
     ) -> GenResult:
         # hop onto the single generation thread (keeps all MLX/cache work same-thread)
         with self._inflight_lock:
@@ -1128,7 +1171,8 @@ class Engine:
         try:
             return self._executor.submit(
                 self._generate_impl, prompt_ids, max_tokens, temperature, top_p, top_k,
-                stop, seed, on_text, presence_penalty, frequency_penalty, logprobs).result()
+                stop, seed, on_text, presence_penalty, frequency_penalty, logprobs,
+                system_boundary).result()
         finally:
             with self._inflight_lock:
                 self._inflight = max(0, self._inflight - 1)
@@ -1184,8 +1228,9 @@ class Engine:
 
     def _generate_impl_inner(self, prompt_ids, max_tokens, temperature, top_p, top_k, stop,
                              seed, on_text, presence_penalty=0.0, frequency_penalty=0.0,
-                             logprobs=None) -> GenResult:
-        run = self._begin_request(prompt_ids, on_text)
+                             logprobs=None, system_boundary: int = 0) -> GenResult:
+        run = self._begin_request(prompt_ids, on_text, system_boundary=system_boundary,
+                                  borrow_kv=True)
         cache, ctx, reuse_len = run.cache, run.ctx, run.reuse_len
         on_text, on_round = run.on_text, run.on_round
         on_prefill, prefill_marks = run.on_prefill, run.prefill_marks
@@ -1242,15 +1287,21 @@ class Engine:
                 )
         except BaseException:                     # never leave a desynced cache behind
             if self.prefix is not None:
+                if cache is not None:
+                    with contextlib.suppress(Exception):
+                        self.prefix.abort_borrowed(cache)
                 self.prefix.reset()
             raise
         finally:
             with self._inflight_lock:
                 self._active_request = None
             self._end_prefill_progress(run)       # clear clients' progress on every exit path
+        if self.prefix is not None and cache is not None:
+            self.prefix.commit_borrowed(cache)
         return self._finish_request(run, res)
 
-    def _begin_request(self, prompt_ids, on_text) -> SimpleNamespace:
+    def _begin_request(self, prompt_ids, on_text, *, system_boundary: int = 0,
+                       borrow_kv: bool = False) -> SimpleNamespace:
         """Everything a generation needs before its loop starts, as one record: the round
         recorder, the prefix-cache plan (caches, reused length, where to snapshot), the
         depth-adjusted cap and the prefill-progress hook. :meth:`_generate_impl_inner` runs a
@@ -1280,6 +1331,9 @@ class Engine:
         on_prefill = None
         prefill_marks = None
         spill_before = self._spill_stats()        # acquire() may reload a spilled slot
+        if self.memory_guard is not None:
+            with contextlib.suppress(Exception):
+                self.memory_guard.on_idle()
         if self.prefix is not None:
             cache, ctx, reuse_len = self.prefix.acquire(prompt_ids)
             if self.prefix.wants_checkpoint():
@@ -1287,9 +1341,10 @@ class Engine:
                 # re-render-unstable tail — see _boundary_probes; also >= 1 below the
                 # boundary so an identical repeat hits, except where few tokens are new:
                 # _stable_boundary), plus interior rungs every
-                # `prefix_cache_rungs` tokens and at the anchor acquire() suggested, so
-                # requests that diverge mid-prompt (new session on the same system prompt,
-                # compacted history) can partially reuse instead of missing outright.
+                # `prefix_cache_rungs` tokens, the detected static `system_boundary`, and
+                # at the anchor acquire() suggested, so requests that diverge mid-prompt
+                # (new session on the same system prompt, compacted history) partially reuse
+                # instead of missing outright.
                 stable = self._stable_boundary(prompt_ids, reuse_len)
                 marks = set()
                 if self.prefix_cache_rungs:
@@ -1298,17 +1353,37 @@ class Engine:
                 anchor = self.prefix.take_anchor()
                 if anchor:
                     marks.add(anchor)
+                sys_b = int(system_boundary or 0)
+                if sys_b and self.prefix.min_reuse <= sys_b < stable:
+                    marks.add(sys_b)
                 marks = {m for m in marks if reuse_len < m < stable}
                 if stable > reuse_len and stable >= self.prefix.min_reuse:
                     marks.add(stable)
                 prefill_marks = sorted(marks)
+                protected = {p for p in (sys_b, anchor) if p and p < stable}
+                min_persist = getattr(self.prefix, "min_persist_tokens", 1024)
+                persist_marks = {
+                    p for p in (sys_b, anchor)
+                    if p and p >= min_persist and (p in marks or p == stable)
+                }
 
-                def on_prefill(c, x, pos, _ids=prompt_ids, _stable=stable):
+                def on_prefill(c, x, pos, _ids=prompt_ids, _stable=stable,
+                               _protected=protected, _persist=persist_marks,
+                               _borrow=borrow_kv):
+                    if pos in _persist and self.prefix.can_persist(pos, _ids):
+                        self.prefix.persist_prefix(c, x, pos, _ids)
                     if pos == _stable:
-                        self.prefix.checkpoint(c, x, pos, _ids)
+                        self.prefix.checkpoint(
+                            c, x, pos, _ids,
+                            borrow_kv=_borrow,
+                            protected_rungs=_protected,
+                        )
                         self._prefill_staging = False     # the staged rungs are committed
                     elif pos < _stable:
-                        self.prefix.rung(c, pos)
+                        if pos in _protected:
+                            self.prefix.rung(c, pos, protected=True)
+                        else:
+                            self.prefix.rung(c, pos)
                 # acquire() may have staged an inherited ladder already; from here until the
                 # checkpoint commits, a WARN shed would wipe it (memory_guard.on_round)
                 self._prefill_staging = bool(prefill_marks)
@@ -2147,14 +2222,17 @@ class BatchEngine:
             return max(0, self._inflight - self._active_batch)
 
     # --- public API (mirrors Engine.generate) ---
+    _supports_system_boundary = True
+
     def generate(self, prompt_ids, *, max_tokens, temperature, top_p=1.0, top_k=0,
                  presence_penalty=0.0, frequency_penalty=0.0, logprobs=None, stop=None,
-                 seed=None, on_text=None) -> GenResult:
+                 seed=None, on_text=None, system_boundary: int = 0) -> GenResult:
         job = _Job(prompt_ids,
                    {"max_tokens": max_tokens, "temperature": temperature,
                     "top_p": top_p, "top_k": top_k, "presence_penalty": presence_penalty,
                     "frequency_penalty": frequency_penalty, "logprobs": logprobs,
-                    "stop": stop or [], "seed": seed}, on_text)
+                    "stop": stop or [], "seed": seed,
+                    "system_boundary": system_boundary}, on_text)
         with self._inflight_lock:
             self._inflight += 1
         try:
@@ -2454,7 +2532,11 @@ class BatchEngine:
         """A request is about to read its prompt: take its prefix-cache plan now (the prefix
         cache serves one prefill at a time, and the session reads prompts one after another)."""
         eng = self.engine
-        plan = req.meta.plan = eng._begin_request(req.prompt_ids, req.meta.job.on_text)
+        plan = req.meta.plan = eng._begin_request(
+            req.prompt_ids, req.meta.job.on_text,
+            system_boundary=int(req.meta.job.params.get("system_boundary") or 0),
+            borrow_kv=False,
+        )
         req.on_text, req.on_round = plan.on_text, plan.on_round
         req.cache, req.ctx, req.reuse_len = plan.cache, plan.ctx, plan.reuse_len
         req.prefill_marks, req.on_prefill = plan.prefill_marks, plan.on_prefill
@@ -2498,7 +2580,7 @@ class BatchEngine:
             job.result = self.engine._generate_impl(
                 job.prompt_ids, p["max_tokens"], p["temperature"], p["top_p"], p["top_k"],
                 p["stop"], p["seed"], job.on_text, p["presence_penalty"], p["frequency_penalty"],
-                p["logprobs"])
+                p["logprobs"], int(p.get("system_boundary") or 0))
             self.batch_stats["serial_requests"] += 1
         except BaseException as e:  # noqa: BLE001
             job.error = e
@@ -2951,13 +3033,16 @@ def make_handler(engine: Engine, api_key: str | None):
 
         def _send_json(self, status: int, obj: dict):
             body = json.dumps(obj).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Connection", "close")
-            self._cors()
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self._cors()
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
         def _send_error(self, status: int, message: str, etype: str = "invalid_request_error"):
             self._send_json(status, {"error": {"message": message, "type": etype,
@@ -3058,6 +3143,8 @@ def make_handler(engine: Engine, api_key: str | None):
                         "download": status.get("download"),
                         # memory-pressure etc. — the OS-level warnings apply with no model too
                         "warnings": system_warnings(system_memory()),
+                        "active_requests": 0,
+                        "queued_requests": 0,
                         "error": status["error"]})
                 # max_draft as a string ("auto" or the pinned/derived cap) so a client can
                 # show the configured knob, not just infer it from round telemetry.
@@ -3685,12 +3772,13 @@ def make_handler(engine: Engine, api_key: str | None):
                     return self._send_error(400, str(e))
             if req.get("tools"):                      # let the template render the tool schemas
                 tkw["tools"] = req["tools"]
+            norm_msgs = normalize_tool_messages(messages)
             try:
-                prompt_ids = encode_messages(
-                    engine.tokenizer, normalize_tool_messages(messages), **tkw)
+                prompt_ids = encode_messages(engine.tokenizer, norm_msgs, **tkw)
             except Exception as e:  # noqa: BLE001 — any template failure is a 400, not a crash
                 return self._send_error(400, f"could not apply chat template: {e}")
-            self._run(req, prompt_ids, chat=True)
+            sys_b = _system_prefix_boundary(engine.tokenizer, norm_msgs, prompt_ids, tkw)
+            self._run(req, prompt_ids, chat=True, system_boundary=sys_b)
 
         def _completions(self, req: dict):
             prompt = req.get("prompt")
@@ -3702,8 +3790,8 @@ def make_handler(engine: Engine, api_key: str | None):
             self._run(req, prompt_ids, chat=False)
 
         # -- Anthropic Messages API (the dialect Claude Code speaks) --
-        def _encode_anthropic(self, req: dict) -> list[int]:
-            """Prompt ids for an Anthropic request. Raises ValueError for a bad body."""
+        def _encode_anthropic_parts(self, req: dict) -> tuple[list[int], list[dict], dict]:
+            """Prompt ids, normalized messages, and template kwargs for an Anthropic request."""
             messages = req.get("messages")
             if not isinstance(messages, list) or not messages:
                 raise ValueError("'messages': must be a non-empty array")
@@ -3713,25 +3801,18 @@ def make_handler(engine: Engine, api_key: str | None):
                 tkw["tools"] = tools
             th = req.get("thinking")
             if isinstance(th, dict) and th.get("type") == "disabled":
-                # Map the request onto the model's own switch rather than only hiding the
-                # output: a reasoning model that isn't asked to think is also much faster,
-                # which is what a client disabling thinking is actually after.
                 tkw["enable_thinking"] = False
-            # Claude Code ships /effort (and --effort) in `output_config.effort`, NOT in
-            # `thinking` — values low/medium/high/xhigh (issue #25). Honor it as a per-request
-            # override of the server's reasoning_effort default. Skip it when thinking is off
-            # (effort is moot — the Qwen3.8 template nests reasoning_effort inside the
-            # enable_thinking branch anyway). map_reasoning_effort clamps to what THIS template
-            # accepts (Claude Code may send "high"; Qwen3.8 -> "medium", issue #19) and an
-            # unknown value keeps the server default rather than 400ing.
             oc = req.get("output_config")
             if (isinstance(oc, dict) and oc.get("effort") is not None
                     and tkw.get("enable_thinking") is not False):
-                # unknown effort (ValueError) falls through -> the server-side default stands
                 with contextlib.suppress(ValueError):
                     _apply_request_effort(engine, tkw, oc["effort"])
             conv = normalize_tool_messages(A.convert_messages(messages, req.get("system")))
-            return encode_messages(engine.tokenizer, conv, **tkw)
+            return encode_messages(engine.tokenizer, conv, **tkw), conv, tkw
+
+        def _encode_anthropic(self, req: dict) -> list[int]:
+            """Prompt ids for an Anthropic request. Raises ValueError for a bad body."""
+            return self._encode_anthropic_parts(req)[0]
 
         def _anthropic_prompt(self, req: dict):
             """(prompt_ids, None) or (None, error_response_already_sent)."""
@@ -3744,9 +3825,13 @@ def make_handler(engine: Engine, api_key: str | None):
                     400, A.error_body(f"could not apply chat template: {e}"))
 
         def _messages(self, req: dict):
-            prompt_ids, err = self._anthropic_prompt(req)
-            if prompt_ids is None:
-                return err
+            try:
+                prompt_ids, conv, tkw = self._encode_anthropic_parts(req)
+            except ValueError as e:
+                return self._send_json(400, A.error_body(str(e)))
+            except Exception as e:  # noqa: BLE001 — template failures are the client's problem
+                return self._send_json(
+                    400, A.error_body(f"could not apply chat template: {e}"))
             window = getattr(engine, "context_window", None)
             max_tokens = _output_budget(engine, len(prompt_ids), req.get("max_tokens"), window)
             if max_tokens is None:
@@ -3758,6 +3843,9 @@ def make_handler(engine: Engine, api_key: str | None):
                 "temperature": temperature, "top_p": top_p, "top_k": top_k,
                 "stop": A.norm_stop_sequences(req), "seed": None,
             }
+            sys_b = _system_prefix_boundary(engine.tokenizer, conv, prompt_ids, tkw)
+            if sys_b > 0 and getattr(engine, "_supports_system_boundary", False):
+                params["system_boundary"] = sys_b
             model = req.get("model") or engine.model_id
             # A reasoning model emits <think>…</think> whatever the request says; `thinking`
             # only decides whether that becomes a thinking block or is dropped. Absent means
@@ -3868,9 +3956,9 @@ def make_handler(engine: Engine, api_key: str | None):
                     _apply_request_effort(engine, tkw, reasoning["effort"])
                 except ValueError as e:
                     return self._send_json(400, R.error_body(str(e)))
+            norm_msgs = normalize_tool_messages(messages)
             try:
-                prompt_ids = encode_messages(
-                    engine.tokenizer, normalize_tool_messages(messages), **tkw)
+                prompt_ids = encode_messages(engine.tokenizer, norm_msgs, **tkw)
             except Exception as e:  # noqa: BLE001 — any template failure is a 400, not a crash
                 return self._send_json(400, R.error_body(f"could not apply chat template: {e}"))
             window = getattr(engine, "context_window", None)
@@ -3886,6 +3974,9 @@ def make_handler(engine: Engine, api_key: str | None):
                 "temperature": temperature, "top_p": top_p, "top_k": top_k,
                 "stop": [], "seed": None,
             }
+            sys_b = _system_prefix_boundary(engine.tokenizer, norm_msgs, prompt_ids, tkw)
+            if sys_b > 0 and getattr(engine, "_supports_system_boundary", False):
+                params["system_boundary"] = sys_b
             model = req.get("model") or engine.model_id
             resp_id = "resp_" + uuid.uuid4().hex
             created = int(time.time())
@@ -3967,7 +4058,8 @@ def make_handler(engine: Engine, api_key: str | None):
                                                tool_calls=parsed):
                 self._sse(payload, name)
 
-        def _run(self, req: dict, prompt_ids: list[int], *, chat: bool):
+        def _run(self, req: dict, prompt_ids: list[int], *, chat: bool,
+                 system_boundary: int = 0):
             window = getattr(engine, "context_window", None)
             max_tokens = _output_budget(
                 engine, len(prompt_ids),
@@ -3990,6 +4082,8 @@ def make_handler(engine: Engine, api_key: str | None):
                 "stop": _norm_stop(req.get("stop")),
                 "seed": req.get("seed"),
             }
+            if system_boundary > 0 and getattr(engine, "_supports_system_boundary", False):
+                params["system_boundary"] = system_boundary
             # logprobs: chat sends {logprobs: bool, top_logprobs: int}; completions {logprobs: int}
             if chat:
                 params["logprobs"] = (int(req.get("top_logprobs") or 0)

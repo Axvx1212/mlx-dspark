@@ -1279,3 +1279,210 @@ def test_trim_slot_spill_round_trip_and_failed_reload(tmp_path):
     st = pc.info()["spill"]
     assert st["reloads"] == 1 and st["reload_failures"] == 1
     assert sorted(f for f in os.listdir(d) if f != ".lock") == []
+
+
+def test_exact_kv_zero_copy_and_rung_trim_mutation_isolation():
+    """Exact-trimmed ``KVCache`` snapshots restore zero-copy without mutating the snapshot
+    on subsequent appends, including after trimming back to an interior rung."""
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    def mk():
+        return [KVCache(), ArraysCache(size=2)]
+
+    pc = PrefixCache(mk, min_reuse=4, checkpoint=True)
+    prompt = list(range(100))
+    c, _, _ = pc.acquire(prompt)
+    k = mx.arange(40 * 8, dtype=mx.bfloat16).reshape(1, 2, 40, 4)
+    c[0].update_and_fetch(k, k)
+    c[1][0] = mx.zeros((1, 2, 8), dtype=mx.bfloat16)
+    c[1][1] = mx.zeros((1, 2, 4, 4), dtype=mx.float32)
+    mx.eval(_arrays([x.state for x in c]))
+    pc.rung(c, 40)
+    k2 = mx.arange(30 * 8, dtype=mx.bfloat16).reshape(1, 2, 30, 4) + 500
+    c[0].update_and_fetch(k2, k2)
+    mx.eval(_arrays([x.state for x in c]))
+    pc.checkpoint(c, None, 70, prompt)
+
+    slot = pc._slots[0]
+    (snap_k, _, snap_off), _ = slot.snapshot[0][0]
+    assert snap_off == 70 and int(snap_k.shape[2]) == 70
+    saved_copy = mx.array(snap_k)
+    mx.eval(saved_copy)
+
+    # Full restore is zero-copy and appending does not touch snap_k.
+    r_full, _, reuse_full = pc.acquire(prompt[:70] + [999])
+    assert reuse_full == 70 and r_full[0].keys is snap_k
+    r_full[0].update_and_fetch(mx.full((1, 2, 1, 4), 777, dtype=mx.bfloat16),
+                               mx.full((1, 2, 1, 4), 777, dtype=mx.bfloat16))
+    mx.eval(r_full[0].keys)
+    assert mx.array_equal(snap_k, saved_copy).item()
+
+    # Rung restore trims exact length so appending does not overwrite snap_k[40:].
+    r_rung, _, reuse_rung = pc.acquire(prompt[:50] + [888] * 10)
+    assert reuse_rung == 40 and int(r_rung[0].keys.shape[2]) == 40
+    r_rung[0].update_and_fetch(mx.full((1, 2, 1, 4), 999, dtype=mx.bfloat16),
+                               mx.full((1, 2, 1, 4), 999, dtype=mx.bfloat16))
+    mx.eval(r_rung[0].keys)
+    assert mx.array_equal(snap_k, saved_copy).item()
+
+
+def test_borrow_kv_commit_and_abort():
+    """``borrow_kv=True`` borrows live ``KVCache`` layers during decode (0 copy at prefill
+    end), hides the borrowed slot from ``acquire()``, commits cleanly (handling both <=512
+    and >512 decode tails), and drops cleanly on abort."""
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    def mk():
+        return [KVCache(), ArraysCache(size=1)]
+
+    pc = PrefixCache(mk, min_reuse=4, checkpoint=True)
+    p1 = list(range(50))
+    c1, _, _ = pc.acquire(p1)
+    k_p = mx.ones((1, 2, 40, 4), dtype=mx.bfloat16)
+    c1[0].update_and_fetch(k_p, k_p)
+    c1[1][0] = mx.zeros((1, 2, 4), dtype=mx.bfloat16)
+    mx.eval(_arrays([x.state for x in c1]))
+    pc.checkpoint(c1, None, 40, p1, borrow_kv=True)
+    assert pc._slots[0].borrowed is not None
+    assert pc.acquire(p1 + [100])[2] == 0          # hidden while borrowed
+
+    # Simulate decode writing 10 more tokens (tail <= 512).
+    c1[0].update_and_fetch(mx.full((1, 2, 10, 4), 2, dtype=mx.bfloat16),
+                           mx.full((1, 2, 10, 4), 2, dtype=mx.bfloat16))
+    mx.eval(c1[0].keys)
+    assert pc.commit_borrowed(c1) is True
+    assert pc._slots[0].borrowed is None
+    assert c1[0].keys is None and c1[0].offset == 0
+    assert int(pc._slots[0].snapshot[0][0][0][0].shape[2]) == 40
+    assert pc.acquire(p1[:40] + [200])[2] == 40
+
+    # Long decode tail (> 512) triggers contiguous copy so oversized buffer frees.
+    p2 = list(range(1000, 1050))
+    c2, _, _ = pc.acquire(p2)
+    c2[0].update_and_fetch(mx.ones((1, 2, 40, 4), dtype=mx.bfloat16),
+                           mx.ones((1, 2, 40, 4), dtype=mx.bfloat16))
+    c2[1][0] = mx.zeros((1, 2, 4), dtype=mx.bfloat16)
+    mx.eval(_arrays([x.state for x in c2]))
+    pc.checkpoint(c2, None, 40, p2, borrow_kv=True)
+    c2[0].update_and_fetch(mx.full((1, 2, 600, 4), 3, dtype=mx.bfloat16),
+                           mx.full((1, 2, 600, 4), 3, dtype=mx.bfloat16))
+    mx.eval(c2[0].keys)
+    assert pc.commit_borrowed(c2) is True
+    assert int(pc._slots[0].snapshot[0][0][0][0].shape[2]) == 40
+
+    # Abort drops the borrowed slot cleanly.
+    p3 = list(range(2000, 2050))
+    c3, _, _ = pc.acquire(p3)
+    c3[0].update_and_fetch(mx.ones((1, 2, 40, 4), dtype=mx.bfloat16),
+                           mx.ones((1, 2, 40, 4), dtype=mx.bfloat16))
+    c3[1][0] = mx.zeros((1, 2, 4), dtype=mx.bfloat16)
+    mx.eval(_arrays([x.state for x in c3]))
+    pc.checkpoint(c3, None, 40, p3, borrow_kv=True)
+    pc.abort_borrowed(c3)
+    assert all(s.tokens != p3[:40] for s in pc._slots)
+
+
+def test_protected_rungs_survive_cap_and_warn_shed():
+    """Protected rungs (system boundary + anchor) survive both ``_cap_rungs`` and WARN sheds."""
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    def mk():
+        return [KVCache(), ArraysCache(size=1)]
+
+    pc = PrefixCache(mk, min_reuse=4, checkpoint=True, max_rungs=3, warn_keep_rungs=1)
+    prompt = list(range(200))
+    c, _, _ = pc.acquire(prompt)
+    c[1][0] = mx.zeros((1, 2, 4), dtype=mx.bfloat16)
+    for pos in (10, 20, 40, 60, 80, 100):
+        k = mx.ones((1, 2, pos - c[0].offset, 4), dtype=mx.bfloat16)
+        c[0].update_and_fetch(k, k)
+        mx.eval(_arrays([x.state for x in c]))
+        pc.rung(c, pos, protected=(pos in (60, 100)))
+    k = mx.ones((1, 2, 140 - c[0].offset, 4), dtype=mx.bfloat16)
+    c[0].update_and_fetch(k, k)
+    mx.eval(_arrays([x.state for x in c]))
+    pc.checkpoint(c, None, 140, prompt)
+    assert {60, 100}.issubset(set(pc._slots[0].rung_positions))
+    assert len(pc._slots[0].rung_positions) == 3
+
+    pc.shed("warn")
+    assert {60, 100}.issubset(set(pc._slots[0].rung_positions))
+
+
+def test_persistent_prefix_cache_across_restart_and_invariants(tmp_path):
+    """Persistent static prefixes survive across ``PrefixCache`` instances, reloads, folds,
+    ``reset()``, and ``CRITICAL`` sheds; reject ``ident`` mismatch; and enforce LRU cap."""
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    def mk():
+        return [KVCache(), ArraysCache(size=1)]
+
+    pdir = str(tmp_path / "persist")
+    pc1 = PrefixCache(
+        mk, min_reuse=4, checkpoint=True, slots=2,
+        persist_dir=pdir, max_persist_slots=2, min_persist_tokens=16,
+        spill_ident={"model": "test/m1", "mode": "dflash"},
+    )
+    sys_p = list(range(100, 140))
+    c1, _, _ = pc1.acquire(sys_p)
+    k = mx.arange(32 * 8, dtype=mx.bfloat16).reshape(1, 2, 32, 4)
+    c1[0].update_and_fetch(k, k)
+    c1[1][0] = mx.full((1, 2, 4), 5, dtype=mx.bfloat16)
+    mx.eval(_arrays([x.state for x in c1]))
+    assert pc1.can_persist(32, sys_p)
+    assert pc1.persist_prefix(c1, None, 32, sys_p)
+    assert not pc1.can_persist(32, sys_p)
+    key = _tokens_digest(sys_p[:32])[:16]
+    mpath = os.path.join(pdir, f"persist_{key}.meta.json")
+    spath = os.path.join(pdir, f"persist_{key}.safetensors")
+    assert _mode(mpath) == 0o600 and _mode(spath) == 0o600
+
+    # Brand-new PrefixCache instance loads the saved prefix with 0 RAM until matched.
+    pc2 = PrefixCache(
+        mk, min_reuse=4, checkpoint=True, slots=2,
+        persist_dir=pdir, max_persist_slots=2, min_persist_tokens=16,
+        spill_ident={"model": "test/m1", "mode": "dflash"},
+    )
+    assert len(pc2._slots) == 1 and pc2._slots[0].spilled and pc2._slots[0].persistent
+    got, _, reuse = pc2.acquire(sys_p[:32] + [999, 1000])
+    assert reuse == 32
+    assert mx.array_equal(got[0].keys[..., :32, :], k).item()
+    assert mx.array_equal(got[1][0], mx.full((1, 2, 4), 5, dtype=mx.bfloat16)).item()
+    assert os.path.isfile(mpath) and os.path.isfile(spath)   # NOT deleted on reload!
+
+    # Extending/folding, reset(), and CRITICAL shed must NOT delete persistent files.
+    got[0].update_and_fetch(mx.zeros((1, 2, 8, 4), dtype=mx.bfloat16),
+                            mx.zeros((1, 2, 8, 4), dtype=mx.bfloat16))
+    pc2.checkpoint(got, None, 40, sys_p[:32] + list(range(500, 510)))
+    pc2.shed("critical")
+    pc2.reset()
+    assert os.path.isfile(mpath) and os.path.isfile(spath)
+
+    # Ident mismatch is ignored cleanly.
+    pc_wrong = PrefixCache(
+        mk, min_reuse=4, checkpoint=True, slots=2,
+        persist_dir=pdir, max_persist_slots=2, min_persist_tokens=16,
+        spill_ident={"model": "other/m2", "mode": "dflash"},
+    )
+    assert pc_wrong._slots == []
+
+    # LRU cap (max_persist_slots=2) prunes the oldest entry when a 3rd is persisted.
+    import time as _t
+
+    for i in (1, 2):
+        _t.sleep(0.02)
+        px = list(range(i * 1000, i * 1000 + 32))
+        cx, _, _ = pc1.acquire(px)
+        cx[0].update_and_fetch(k, k)
+        cx[1][0] = mx.zeros((1, 2, 4), dtype=mx.bfloat16)
+        mx.eval(_arrays([x.state for x in cx]))
+        assert pc1.persist_prefix(cx, None, 32, px)
+    metas = [n for n in os.listdir(pdir) if n.endswith(".meta.json")]
+    assert len(metas) == 2
+    assert not os.path.exists(mpath)
+
+
+def _tokens_digest(tokens):
+    from mlx_dspark.prefix_cache import _tokens_digest as _td
+
+    return _td(tokens)

@@ -305,13 +305,11 @@ def test_restore_of_a_trimmed_window_then_one_row_round_matches_skipped_fresh_pa
     assert nxt.shape == (1, 3, 32) and all(c.offset == n + 1 for c in dcache)
 
 
-def test_stream_proj_multichunk_parity_and_window_cleanup(monkeypatch):
+def test_stream_proj_multichunk_parity_and_window_cleanup(monkeypatch, tmp_path):
     """Full-attention DFlash head (``stream_proj=True``) across multiple prefill chunks with
-    ``prefill_marks`` ending at ``len(prompt) - 1``: matches ``greedy_generate`` exactly on
-    both cold Turn 1 and prefix-cache-restored Turn 2, skips redundant ``_mark(len(ids))``,
-    eagerly evaluates ``dcache``, and drops ``window.k`` after non-batched prefill while
-    leaving the checkpointed snapshot intact."""
-    import mlx.nn as nn
+    ``prefill_marks`` ending at ``len(prompt) - 1``: captures zero-copy ``dcache_snap`` on
+    the slot, matches ``greedy_generate`` exactly on cold Turn 1, restored Turn 2 (with zero
+    full-prefix ``append_ctx`` recompute!), rung restore, and L2 spill/reload."""
     from test_tree import _tiny_dense, _Tok
 
     from mlx_dspark import generate as gen
@@ -341,16 +339,16 @@ def test_stream_proj_multichunk_parity_and_window_cleanup(monkeypatch):
     drafter.bind(t.model)
     mx.eval(drafter.parameters())
 
-    # Spy on dcache eval by wrapping append_ctx to confirm it's invoked per chunk and eval'd.
     orig_append = drafter.append_ctx
-    eval_seen = []
+    append_rows = []
 
     def spy_append(h, dcache):
+        append_rows.append(int(h.shape[1]))
         orig_append(h, dcache)
-        eval_seen.append(dcache[-1].rows)
 
     monkeypatch.setattr(drafter, "append_ctx", spy_append)
-    pc = PrefixCache(t.make_cache, drafter.make_ctx_cache, min_reuse=4, checkpoint=True)
+    pc = PrefixCache(t.make_cache, drafter.make_ctx_cache, min_reuse=4, checkpoint=True,
+                     l2_dir=str(tmp_path), max_ram_bytes=1)
 
     prompt1 = [3 + (i * 7) % 40 for i in range(17)]
     stable1 = len(prompt1) - 1
@@ -373,14 +371,19 @@ def test_stream_proj_multichunk_parity_and_window_cleanup(monkeypatch):
     )
     assert res1.token_ids == ref1
     assert seen_marks == marks1                 # skipped redundant _mark(len(ids))
-    assert x1[0].k is None                      # dropped from live handle after prefill
-    assert pc._slots[0].snapshot[1][0][0].shape[1] == stable1   # snapshot intact!
-    assert len(eval_seen) >= 3                  # appended incrementally across chunks
+    assert x1[0].k is None                      # no full-history unprojected window kept
+    assert getattr(x1[0], "_dcache_snap", None) is None
+    assert getattr(x1[0], "_dcache_provider", None) is None
+    dsnap = pc._slots[0].dcache_snap
+    assert dsnap is not None and dsnap["end"] == stable1
+    assert dsnap["layers"][-1][0].shape[2] == stable1 - 1  # full-attn layer holds [0..pos-1)
+    assert len(append_rows) >= 3                # appended incrementally across chunks
 
-    # Turn 2 extends prompt1 -> hits checkpoint at stable1, restores full-attn window, matches greedy.
+    # Turn 2 extends prompt1 -> restores dcache_snap directly (only 1-row tail appended!).
     prompt2 = prompt1 + [11, 13, 17, 19, 23, 29]
     stable2 = len(prompt2) - 1
     seen_marks.clear()
+    append_rows.clear()
 
     def on_prefill2(c, x, pos):
         seen_marks.append(pos)
@@ -396,8 +399,38 @@ def test_stream_proj_multichunk_parity_and_window_cleanup(monkeypatch):
     )
     assert res2.token_ids == ref2
     assert seen_marks == [stable2]
-    assert x2[0].k is None
-    assert pc._slots[0].snapshot[1][0][0].shape[1] == stable2
+    assert append_rows[0] == 1                  # ONLY 1-row tail_proj, NOT 16-row prefix!
+    assert pc._slots[0].dcache_snap["end"] == stable2
+
+    # Rung restore trims dcache_snap cleanly and matches greedy.
+    prompt_r = prompt1[:10] + [2, 4, 6, 8, 10]
+    cr, xr, rr = pc.acquire(prompt_r)
+    assert rr == 8
+    assert xr[0]._dcache_snap["end"] == 8
+    ref_r = gen.greedy_generate(t, _Tok(), prompt_ids=prompt_r, max_new_tokens=12).token_ids
+    res_r = gen.dflash_generate(
+        t, _Tok(), drafter, prompt_ids=prompt_r, cache=cr, ctx_caches=xr, reuse_len=rr,
+        max_new_tokens=12, max_draft_tokens=3,
+    )
+    assert res_r.token_ids == ref_r
+
+    # L2 spill/reload round-trip preserves dcache_snap.
+    other = [30 + i for i in range(15)]
+    co, xo, _ = pc.acquire(other)
+    pc.checkpoint(co, xo, 14, other)
+    spilled_slot = next(s for s in pc._slots if s.tokens == prompt2[:stable2])
+    assert spilled_slot.spilled and spilled_slot.dcache_snap is None
+    c_sp, x_sp, r_sp = pc.acquire(prompt2 + [31, 32])
+    assert r_sp == stable2
+    assert x_sp[0]._dcache_snap is not None and x_sp[0]._dcache_snap["end"] == stable2
+    res_sp = gen.dflash_generate(
+        t, _Tok(), drafter, prompt_ids=prompt2 + [31, 32], cache=c_sp, ctx_caches=x_sp,
+        reuse_len=r_sp, max_new_tokens=8, max_draft_tokens=3,
+    )
+    ref_sp = gen.greedy_generate(
+        t, _Tok(), prompt_ids=prompt2 + [31, 32], max_new_tokens=8,
+    ).token_ids
+    assert res_sp.token_ids == ref_sp
 
 
 def test_checkpoint_frees_old_snapshot_before_copy_and_dflash_ctx_zero_copy(monkeypatch):

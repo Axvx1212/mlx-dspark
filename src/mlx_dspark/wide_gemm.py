@@ -405,7 +405,7 @@ def wide_matmul(min_rows: int | None, shapes=None, cpu_split: dict | None = None
 
                 if (mask == "causal" and isinstance(keys, mx.array)
                         and (cache is None or not hasattr(cache, "bits"))
-                        and int(keys.shape[2]) > L >= 1024):
+                        and int(keys.shape[2]) > L >= 512):
                     output = eng.sdpa(queries, keys, values, scale=self.scale)
                     if output is None:
                         from .sdpa_split import prefill_sdpa

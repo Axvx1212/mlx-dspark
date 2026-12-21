@@ -184,6 +184,29 @@ def _flatten_arrays(obj, out: list[mx.array]) -> None:
             _flatten_arrays(item, out)
 
 
+def _default_preferred_chunk(total_bytes: int | None = None) -> int:
+    """Default ANE prefill chunk size: cap to 2048 on <=24 GB Macs to halve transient RAM
+    and run memory-guard / cache-clear checks twice as often."""
+    raw = os.environ.get("MLX_DSPARK_ANE_PREFILL_CHUNK", "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    if total_bytes is None:
+        try:
+            from .roofline import system_memory
+
+            total_bytes = int(system_memory().get("total_bytes") or 0)
+        except Exception:  # noqa: BLE001 — fallback safely
+            total_bytes = 0
+    if total_bytes and total_bytes <= 24 * (1024 ** 3):
+        return 2048
+    return 4096
+
+
 class ANEPrefillEngine:
     """Zero-copy CoreML ANE + Metal GPU hybrid co-prefill runner."""
 
@@ -264,8 +287,8 @@ class ANEPrefillEngine:
         self._pending_out: dict[tuple, mx.array] = {}
         # (id(x), x_ref, x16_buf, cached_m, scale)
         self._last_inp_cache: tuple[int, mx.array, mx.array, int, mx.array] | None = None
-        # Optional tuned prefill chunk size (set after sweep / kept conservative default).
-        self.preferred_chunk: int = 4096
+        # Optional tuned prefill chunk size (2048 on <=24 GB Macs, 4096 above).
+        self.preferred_chunk: int = _default_preferred_chunk()
         # Set by :meth:`suspend` (the memory guard's CRITICAL shed); cleared only by
         # :meth:`prepare_for_model`, i.e. the next model load. While set, :meth:`matmul`
         # and :meth:`mlp` fall back to the GPU and no CoreML model is (re)loaded.

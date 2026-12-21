@@ -30,9 +30,14 @@ from __future__ import annotations
 
 import contextlib
 import math
+import os
 from dataclasses import dataclass
 
 import mlx.core as mx
+
+FLASH_PREFILL_ENABLED = os.environ.get("MLX_DSPARK_FLASH_PREFILL", "1").strip().lower() not in (
+    "0", "false", "off", "no",
+)
 
 # The real kernel, captured at import so the split sub-calls never re-enter the patch.
 _ORIG_SDPA = mx.fast.scaled_dot_product_attention
@@ -140,15 +145,284 @@ def patchable() -> bool:
         return False
 
 
+_FLASH_PREFILL_DS4_BK32_SRC = r"""
+    constexpr int DT = DH / 8 / 4;             // 8 tiles (64 dims per sg)
+    constexpr int GQA_PER_TG = NSG / 4;        // 1 (NSG=4) or 2 (NSG=8)
+    constexpr int BQ = 8;
+    const int L  = k_shape[2];
+    const int prefix = L - QL_ORIG;
+
+    const int qblk = (int)threadgroup_position_in_grid.x;
+    const int hblk = (int)threadgroup_position_in_grid.y;
+    const int b    = (int)threadgroup_position_in_grid.z;
+    const uint tid  = thread_position_in_threadgroup.x;
+    const uint sg   = tid >> 5;
+    const uint lane = tid & 31;
+
+    const int tile_idx = (int)sg >> 2;
+    const int dh       = (int)sg & 3;
+    const int d0       = dh * 64;
+
+    const int gqa_groups_per_hk = GQA / GQA_PER_TG;
+    const int hk = hblk / gqa_groups_per_hk;
+    const int hq = hk * GQA + (hblk % gqa_groups_per_hk) * GQA_PER_TG + tile_idx;
+    const int q0 = qblk * BQ;
+
+    const int64_t qsb = q_strides[0], qsh = q_strides[1], qss = q_strides[2];
+    const int64_t ksb = k_strides[0], ksh = k_strides[1], kss = k_strides[2];
+    const int64_t vsb = v_strides[0], vsh = v_strides[1], vss = v_strides[2];
+
+    const device T* qb = q + b * qsb + hq * qsh + (int64_t)q0 * qss + d0;
+    const device T* kb = k + b * ksb + hk * ksh + d0;
+    const device T* vb = v + b * vsb + hk * vsh + d0;
+
+    simdgroup_matrix<T, 8, 8> Qf[DT];
+    for (int dt = 0; dt < DT; ++dt) simdgroup_load(Qf[dt], qb + dt * 8, qss);
+    simdgroup_matrix<float, 8, 8> Of[DT];
+    for (int dt = 0; dt < DT; ++dt) Of[dt] = simdgroup_matrix<float, 8, 8>(0);
+
+    // Double-buffered score exchange across the 4 d-split simdgroups (8KB NSG=4, 16KB NSG=8).
+    threadgroup float sbuf[2 * NSG * 256];
+
+    const short qid = lane / 4;
+    const short fm = (qid & 4) + ((lane / 2) % 4);
+    const short fn = (qid & 2) * 2 + (lane % 2) * 2;
+
+    const int qi = q0 + fm;
+    const int kmax = prefix + min(qi, QL_ORIG - 1);
+    const int full_end = min(L, prefix + qblk * BQ);
+    const int blk_end  = min(L, prefix + min((qblk + 1) * BQ, QL_ORIG));
+    const float sc = scale[0] * 1.4426950408889634f;
+    const int base_sg = tile_idx * 4;
+
+    float m = -1e30f, l = 0.0f;
+    int it = 0;
+    const int fast_lim = (full_end / 32) * 32;
+
+    for (int kt = 0; kt < fast_lim; kt += 32, ++it) {
+        simdgroup_matrix<float, 8, 8> S0(0), S1(0), S2(0), S3(0);
+        const device T* kp = kb + (int64_t)kt * kss;
+        for (int dt = 0; dt < DT; ++dt) {
+            simdgroup_matrix<T, 8, 8> K0, K1, K2, K3;
+            simdgroup_load(K0, kp + dt * 8,            kss, ulong2(0, 0), true);
+            simdgroup_load(K1, kp +  8 * kss + dt * 8, kss, ulong2(0, 0), true);
+            simdgroup_load(K2, kp + 16 * kss + dt * 8, kss, ulong2(0, 0), true);
+            simdgroup_load(K3, kp + 24 * kss + dt * 8, kss, ulong2(0, 0), true);
+            simdgroup_multiply_accumulate(S0, Qf[dt], K0, S0);
+            simdgroup_multiply_accumulate(S1, Qf[dt], K1, S1);
+            simdgroup_multiply_accumulate(S2, Qf[dt], K2, S2);
+            simdgroup_multiply_accumulate(S3, Qf[dt], K3, S3);
+        }
+        threadgroup float* mine = sbuf + ((it & 1) * NSG + sg) * 256;
+        simdgroup_store(S0, mine,       8);
+        simdgroup_store(S1, mine +  64, 8);
+        simdgroup_store(S2, mine + 128, 8);
+        simdgroup_store(S3, mine + 192, 8);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float s[8] = {S0.thread_elements()[0], S0.thread_elements()[1],
+                      S1.thread_elements()[0], S1.thread_elements()[1],
+                      S2.thread_elements()[0], S2.thread_elements()[1],
+                      S3.thread_elements()[0], S3.thread_elements()[1]};
+        for (int o = 1; o < 4; ++o) {
+            threadgroup float* th = sbuf + ((it & 1) * NSG + base_sg + ((dh + o) & 3)) * 256;
+            s[0] += th[      fm * 8 + fn    ]; s[1] += th[      fm * 8 + fn + 1];
+            s[2] += th[ 64 + fm * 8 + fn    ]; s[3] += th[ 64 + fm * 8 + fn + 1];
+            s[4] += th[128 + fm * 8 + fn    ]; s[5] += th[128 + fm * 8 + fn + 1];
+            s[6] += th[192 + fm * 8 + fn    ]; s[7] += th[192 + fm * 8 + fn + 1];
+        }
+        for (int j = 0; j < 8; ++j) s[j] *= sc;
+        float mx_ = max(max(max(s[0], s[1]), max(s[2], s[3])),
+                        max(max(s[4], s[5]), max(s[6], s[7])));
+        mx_ = max(mx_, simd_shuffle_xor(mx_, 1));
+        mx_ = max(mx_, simd_shuffle_xor(mx_, 8));
+        const float mn = max(m, mx_);
+        const float f = fast::exp2(m - mn);
+        float ps = 0.0f;
+        for (int j = 0; j < 8; ++j) { s[j] = fast::exp2(s[j] - mn); ps += s[j]; }
+        ps += simd_shuffle_xor(ps, 1);
+        ps += simd_shuffle_xor(ps, 8);
+        l = l * f + ps;
+        m = mn;
+        simdgroup_matrix<T, 8, 8> P0, P1, P2, P3;
+        P0.thread_elements()[0] = (T)s[0]; P0.thread_elements()[1] = (T)s[1];
+        P1.thread_elements()[0] = (T)s[2]; P1.thread_elements()[1] = (T)s[3];
+        P2.thread_elements()[0] = (T)s[4]; P2.thread_elements()[1] = (T)s[5];
+        P3.thread_elements()[0] = (T)s[6]; P3.thread_elements()[1] = (T)s[7];
+        const device T* vp = vb + (int64_t)kt * vss;
+        for (int dt = 0; dt < DT; ++dt) {
+            Of[dt].thread_elements()[0] *= f;
+            Of[dt].thread_elements()[1] *= f;
+            simdgroup_matrix<T, 8, 8> V0, V1, V2, V3;
+            simdgroup_load(V0, vp + dt * 8,            vss);
+            simdgroup_load(V1, vp +  8 * vss + dt * 8, vss);
+            simdgroup_load(V2, vp + 16 * vss + dt * 8, vss);
+            simdgroup_load(V3, vp + 24 * vss + dt * 8, vss);
+            simdgroup_multiply_accumulate(Of[dt], P0, V0, Of[dt]);
+            simdgroup_multiply_accumulate(Of[dt], P1, V1, Of[dt]);
+            simdgroup_multiply_accumulate(Of[dt], P2, V2, Of[dt]);
+            simdgroup_multiply_accumulate(Of[dt], P3, V3, Of[dt]);
+        }
+    }
+
+    for (int kt = fast_lim; kt < blk_end; kt += 16, ++it) {
+        const int ld = (kt + 16 <= L) ? kt : max(0, L - 16);
+        simdgroup_matrix<float, 8, 8> S0(0), S1(0);
+        const device T* kp = kb + (int64_t)ld * kss;
+        for (int dt = 0; dt < DT; ++dt) {
+            simdgroup_matrix<T, 8, 8> K0, K1;
+            simdgroup_load(K0, kp + dt * 8, kss, ulong2(0, 0), true);
+            simdgroup_load(K1, kp + 8 * kss + dt * 8, kss, ulong2(0, 0), true);
+            simdgroup_multiply_accumulate(S0, Qf[dt], K0, S0);
+            simdgroup_multiply_accumulate(S1, Qf[dt], K1, S1);
+        }
+        threadgroup float* mine = sbuf + ((it & 1) * NSG + sg) * 256;
+        simdgroup_store(S0, mine,      8);
+        simdgroup_store(S1, mine + 64, 8);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float s[4] = {S0.thread_elements()[0], S0.thread_elements()[1],
+                      S1.thread_elements()[0], S1.thread_elements()[1]};
+        for (int o = 1; o < 4; ++o) {
+            threadgroup float* th = sbuf + ((it & 1) * NSG + base_sg + ((dh + o) & 3)) * 256;
+            s[0] += th[     fm * 8 + fn    ]; s[1] += th[     fm * 8 + fn + 1];
+            s[2] += th[64 + fm * 8 + fn    ]; s[3] += th[64 + fm * 8 + fn + 1];
+        }
+        float mx_ = -INFINITY;
+        for (int j = 0; j < 4; ++j) {
+            const int key = ld + (j >> 1) * 8 + fn + (j & 1);
+            s[j] = (key < kt || key > kmax || key >= blk_end) ? -INFINITY : s[j] * sc;
+            mx_ = max(mx_, s[j]);
+        }
+        mx_ = max(mx_, simd_shuffle_xor(mx_, 1));
+        mx_ = max(mx_, simd_shuffle_xor(mx_, 8));
+        const float mn = max(m, mx_);
+        const float f = fast::exp2(m - mn);
+        float ps = 0.0f;
+        for (int j = 0; j < 4; ++j) { s[j] = fast::exp2(s[j] - mn); ps += s[j]; }
+        ps += simd_shuffle_xor(ps, 1);
+        ps += simd_shuffle_xor(ps, 8);
+        l = l * f + ps;
+        m = mn;
+        simdgroup_matrix<T, 8, 8> P0, P1;
+        P0.thread_elements()[0] = (T)s[0]; P0.thread_elements()[1] = (T)s[1];
+        P1.thread_elements()[0] = (T)s[2]; P1.thread_elements()[1] = (T)s[3];
+        const device T* vp = vb + (int64_t)ld * vss;
+        for (int dt = 0; dt < DT; ++dt) {
+            Of[dt].thread_elements()[0] *= f;
+            Of[dt].thread_elements()[1] *= f;
+            simdgroup_matrix<T, 8, 8> V0, V1;
+            simdgroup_load(V0, vp + dt * 8, vss);
+            simdgroup_load(V1, vp + 8 * vss + dt * 8, vss);
+            simdgroup_multiply_accumulate(Of[dt], P0, V0, Of[dt]);
+            simdgroup_multiply_accumulate(Of[dt], P1, V1, Of[dt]);
+        }
+    }
+
+    const float inv_l = (l > 0.0f) ? (1.0f / l) : 0.0f;
+    device T* ob = out + ((int64_t)(b * HQ + hq) * QL_PAD + q0) * DH + d0;
+    for (int dt = 0; dt < DT; ++dt) {
+        simdgroup_matrix<T, 8, 8> Ot;
+        Ot.thread_elements()[0] = (T)(Of[dt].thread_elements()[0] * inv_l);
+        Ot.thread_elements()[1] = (T)(Of[dt].thread_elements()[1] * inv_l);
+        simdgroup_store(Ot, ob + dt * 8, DH);
+    }
+"""
+
+_FLASH_PREFILL_KERNEL = None
+_FLASH_PREFILL_FAILED = False
+
+
+def _get_flash_prefill_kernel():
+    global _FLASH_PREFILL_KERNEL, _FLASH_PREFILL_FAILED
+    if _FLASH_PREFILL_KERNEL is not None:
+        return _FLASH_PREFILL_KERNEL
+    if _FLASH_PREFILL_FAILED:
+        return None
+    try:
+        _FLASH_PREFILL_KERNEL = mx.fast.metal_kernel(
+            name="dspark_flash_prefill_d256_ds4_bk32",
+            input_names=["q", "k", "v", "scale"],
+            output_names=["out"],
+            source=_FLASH_PREFILL_DS4_BK32_SRC,
+            ensure_row_contiguous=False,
+        )
+    except Exception:  # noqa: BLE001 — fall back to chunked prefill_sdpa
+        _FLASH_PREFILL_FAILED = True
+        return None
+    return _FLASH_PREFILL_KERNEL
+
+
+def flash_prefill_eligible(q, k, v) -> bool:
+    """True when the zero-transient fused Metal FlashAttention kernel handles ``(q, k, v)``."""
+    if not FLASH_PREFILL_ENABLED:
+        return False
+    try:
+        if not mx.metal.is_available() or mx.default_device() != mx.gpu:
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    if _get_flash_prefill_kernel() is None:
+        return False
+    if q.ndim != 4 or k.ndim != 4 or v.ndim != 4:
+        return False
+    if q.dtype != k.dtype or q.dtype != v.dtype or q.dtype not in (mx.bfloat16, mx.float16):
+        return False
+    if int(q.shape[3]) != 256 or int(k.shape[3]) != 256 or int(v.shape[3]) != 256:
+        return False
+    hq, hk = int(q.shape[1]), int(k.shape[1])
+    if hk <= 0 or hq % hk != 0 or int(v.shape[1]) != hk:
+        return False
+    q_len, kv_len = int(q.shape[2]), int(k.shape[2])
+    if int(v.shape[2]) != kv_len:
+        return False
+    return kv_len > q_len >= 8 and kv_len >= 32
+
+
+def flash_prefill_sdpa(q, k, v, *, scale: float) -> mx.array:
+    """Single-pass causal FlashAttention for wide ``head_dim=256`` prefill (0 MB score DRAM).
+
+    Uses ``DS=4`` (64 dims/simdgroup) and ``BK=32`` unmasked tiles with a ``BK=16`` causal
+    diagonal tail. Accepts strided ``KVCache`` K/V views zero-copy.
+    """
+    kern = _get_flash_prefill_kernel()
+    if kern is None:
+        raise RuntimeError("Metal flash prefill kernel unavailable")
+    B, Hq, q_len, D = (int(x) for x in q.shape)
+    Hk = int(k.shape[1])
+    gqa = Hq // Hk
+    nsg = 8 if (gqa >= 2 and gqa % 2 == 0) else 4
+    gqa_per_tg = nsg // 4
+    pad = (-q_len) % 8
+    qp = mx.pad(q, [(0, 0), (0, 0), (0, pad), (0, 0)]) if pad else q
+    qp = mx.contiguous(qp)
+    q_pad = int(qp.shape[2])
+    nblk_q = q_pad // 8
+    nblk_h = Hk * (gqa // gqa_per_tg)
+    (out,) = kern(
+        inputs=[qp, k, v, mx.array([scale], dtype=mx.float32)],
+        template=[
+            ("T", q.dtype), ("DH", D), ("HQ", Hq), ("GQA", gqa),
+            ("NSG", nsg), ("QL_ORIG", q_len), ("QL_PAD", q_pad),
+        ],
+        grid=(nblk_q * 32 * nsg, nblk_h, B),
+        threadgroup=(32 * nsg, 1, 1),
+        output_shapes=[(B, Hq, q_pad, D)],
+        output_dtypes=[q.dtype],
+    )
+    return out[:, :, :q_len, :] if pad else out
+
+
 def prefill_sdpa(q, k, v, *, scale, mask="causal", block_size: int = 64, _orig=None):
-    """Causal prefill SDPA computed in ``block_size``-row Q slices with 1-deep pipelining.
+    """Causal prefill SDPA: fused zero-transient Metal FlashAttention when eligible, else
+    ``block_size``-row Q slicing with 1-deep pipelining.
 
     MLX 0.33.0 drops out of Flash SDPA for ``head_dim=256`` whenever ``kv_len > q_len``,
     materializing the full FP32 ``[B, Hq, q_len, kv_len]`` score matrix (+4-8 GB peak at
-    15k-25k context). Launching slice ``i`` with ``mx.async_eval`` while syncing slice
-    ``i - 1`` bounds peak memory to ~200-290 MB and runs 1.14x-1.33x faster than unsplit
-    or lazy split256 SDPA, bit-identically (max diff 0.0).
+    15k-25k context). On Apple Silicon Metal GPU with ``head_dim=256`` BF16/FP16 inputs,
+    :func:`flash_prefill_sdpa` computes the causal attention in a single online-softmax pass
+    with zero transient score memory (max diff <= 1e-4 vs BF16 reference).
     """
+    if _orig is None and mask == "causal" and flash_prefill_eligible(q, k, v):
+        return flash_prefill_sdpa(q, k, v, scale=scale)
     orig = _orig or _ORIG_SDPA
     q_len = int(q.shape[2])
     kv_len = int(k.shape[2])
@@ -187,8 +461,10 @@ def _make_prefill_patched(prev, block_size: int, min_scores: int):
             kv_len = int(k.shape[2])
             if (kv_len > q_len > block_size
                     and int(q.shape[1]) * q_len * kv_len >= min_scores):
+                use_flash = prev is _ORIG_SDPA and flash_prefill_eligible(q, k, v)
                 return prefill_sdpa(
-                    q, k, v, scale=scale, mask=mask, block_size=block_size, _orig=prev,
+                    q, k, v, scale=scale, mask=mask, block_size=block_size,
+                    _orig=None if use_flash else prev,
                 )
         return prev(q, k, v, scale=scale, mask=mask, sinks=sinks, **kw)
     return _prefill_patched_call

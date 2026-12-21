@@ -602,7 +602,9 @@ def apply_cache_limit(limit_mb: int | None = None) -> int | None:
                 mem_bytes = int(mx.device_info().get("memory_size") or 0)
             except Exception:  # noqa: BLE001 — headless/mocked environment
                 mem_bytes = 0
-            if mem_bytes <= 0 or mem_bytes <= 26_000_000_000:
+            if 0 < mem_bytes <= 18_000_000_000:
+                limit_mb = 256
+            elif mem_bytes <= 0 or mem_bytes <= 26_000_000_000:
                 limit_mb = 512
             elif mem_bytes <= 52_000_000_000:
                 limit_mb = 1024

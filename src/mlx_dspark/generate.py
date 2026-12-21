@@ -679,6 +679,53 @@ def greedy_generate(
     )
 
 
+def _capture_dcache_snap(dcache, tail_proj, end: int) -> dict:
+    """Capture exact-trimmed, zero-spare-row drafter KV arrays for zero-copy restore."""
+    layers = []
+    arrs: list = []
+    for c in dcache:
+        if c.keys is not None and c._end > c._start:
+            k = mx.contiguous(c.keys[..., c._start:c._end, :])
+            v = mx.contiguous(c.values[..., c._start:c._end, :])
+            arrs.extend((k, v))
+            layers.append((k, v, int(c.offset), c.max_size))
+        else:
+            layers.append((None, None, int(c.offset), c.max_size))
+    tp = None
+    if tail_proj is not None:
+        tp = mx.contiguous(tail_proj)
+        arrs.append(tp)
+    if arrs:
+        mx.eval(arrs)
+    return {"end": int(end), "layers": layers, "tail_proj": tp}
+
+
+def _restore_dcache_from_snap(dcache, dsnap: dict, drafter) -> bool:
+    """Restore drafter ``CtxWindowCache`` layers zero-copy from a ``dcache_snap`` dict."""
+    if not isinstance(dsnap, dict):
+        return False
+    layers = dsnap.get("layers")
+    if not isinstance(layers, list) or len(layers) != len(dcache):
+        return False
+    if not all(hasattr(c, "keys") and hasattr(c, "values")
+               and hasattr(c, "_start") and hasattr(c, "_end") and hasattr(c, "offset")
+               for c in dcache):
+        return False
+    for c, (k, v, off, _ms) in zip(dcache, layers):
+        c.keys = k
+        c.values = v
+        c._start = 0
+        c._end = int(k.shape[2]) if k is not None else 0
+        c.offset = int(off)
+    tp = dsnap.get("tail_proj")
+    if tp is not None:
+        drafter.append_ctx(tp, dcache)
+        d_arrs = _dcache_arrays(dcache)
+        if d_arrs:
+            mx.eval(d_arrs)
+    return True
+
+
 def _dflash_head_logits(drafter, block, target_hidden, cache, cap: int):
     """Non-selector DFlash 1 forward slicing hidden BEFORE ``lm_head`` so unused block slots
     never pay the vocab projection (bit-identical to ``drafter(...)[0][:cap]``)."""
@@ -845,7 +892,14 @@ def dflash_generate(
     # and self-heals as rounds append (correctness is the target's job either way). The
     # preset offsets reproduce the fresh path's skip bookkeeping (z-lab's own pattern). ---
     restored = None
-    if reuse_len and window is not None and window.rows and window.end == reuse_len:
+    restored_from_snap = False
+    dsnap_in = getattr(window, "_dcache_snap", None) if window is not None else None
+    if reuse_len and dsnap_in is not None and int(dsnap_in.get("end", -1)) == reuse_len:
+        if _restore_dcache_from_snap(dcache, dsnap_in, drafter):
+            restored_from_snap = True
+            window._dcache_snap = None
+    if (not restored_from_snap
+            and reuse_len and window is not None and window.rows and window.end == reuse_len):
         restored = window.k
         for c in dcache:
             skip_ctx(c, window.start)
@@ -892,6 +946,13 @@ def dflash_generate(
     stream_proj = (keep_ctx is None
                    and hasattr(drafter, "project_ctx")
                    and hasattr(drafter, "append_ctx"))
+    use_dcache_snap = (
+        stream_proj
+        and not track
+        and window is not None
+        and on_prefill is not None
+        and all(hasattr(c, "_start") and hasattr(c, "_end") for c in dcache)
+    )
     acc: list = []
     proj_acc: list = []
     stream_state: dict = {"tail_raw": None, "tail_proj": None}
@@ -909,7 +970,7 @@ def dflash_generate(
                     stream_state["tail_raw"] = None
                     stream_state["tail_proj"] = None
                 h_cur = drafter.project_ctx(fused)
-                if on_prefill is not None:
+                if on_prefill is not None and not use_dcache_snap:
                     proj_acc.append(h_cur)
                 if int(fused.shape[1]) > 1:
                     h_body = h_cur[:, :-1, :]
@@ -925,7 +986,7 @@ def dflash_generate(
                 stream_state["tail_raw"] = tail_raw
                 stream_state["tail_proj"] = tail_proj
                 to_eval = [tail_raw, tail_proj, *_dcache_arrays(dcache)]
-                if on_prefill is not None:
+                if on_prefill is not None and not use_dcache_snap:
                     to_eval.append(h_cur)
                 mx.eval(to_eval)
                 return
@@ -949,6 +1010,18 @@ def dflash_generate(
 
     def _mark(pos):
         nonlocal restored
+        if window is not None and use_dcache_snap:
+            window.k = None
+            window.v = mx.array([pos], dtype=mx.int32)
+            window._dcache_provider = lambda _pos=pos: _capture_dcache_snap(
+                dcache, stream_state.get("tail_proj"), _pos,
+            )
+            try:
+                if on_prefill is not None:
+                    on_prefill(cache, ctx_caches, pos)
+            finally:
+                window._dcache_provider = None
+            return
         if window is not None:
             if stream_proj:
                 if proj_acc:
@@ -989,6 +1062,10 @@ def dflash_generate(
     restored = None
     if window is not None and not track and on_prefill is not None:
         window.k = None
+        if hasattr(window, "_dcache_snap"):
+            window._dcache_snap = None
+        if hasattr(window, "_dcache_provider"):
+            window._dcache_provider = None
     if trimmed["dropped"]:
         # Rows the bound discarded would have been skipped inside append_ctx anyway; its
         # skip logic advances the cache's absolute position past them so rope positions

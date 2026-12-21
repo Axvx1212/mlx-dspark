@@ -429,7 +429,7 @@ def test_apply_cache_limit_env_and_auto_sizing(monkeypatch):
 
     # Auto-sizing by unified memory
     monkeypatch.delenv("MLX_DSPARK_CACHE_LIMIT_MB", raising=False)
-    for mem_gb, want_mb in ((16, 512), (32, 1024), (64, 2048)):
+    for mem_gb, want_mb in ((16, 256), (24, 512), (32, 1024), (64, 2048)):
         monkeypatch.setattr(mx, "device_info", lambda g=mem_gb: {"memory_size": g * 1024**3})
         got = ld.apply_cache_limit()
         assert got == want_mb * 1024 * 1024

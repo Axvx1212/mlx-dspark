@@ -1868,3 +1868,98 @@ S.run_server(eng, host="127.0.0.1", port=0)
         if proc.poll() is None:
             proc.kill()
     assert marker.read_text() == "ok"
+
+
+def test_system_prefix_boundary_and_protected_rung_hit(tmp_path):
+    """Static system prompts (< 8192) plant a protected rung at ``system_boundary`` so a new
+    thread reuses 100% of the system prompt even after a ``WARN`` shed."""
+    import mlx.core as mx
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    from mlx_dspark.prefix_cache import PrefixCache
+
+    class _SysTok:
+        chat_template = "mock"
+
+        def apply_chat_template(self, messages, add_generation_prompt=True, **kw):
+            ids = []
+            for m in messages:
+                role_id = 1 if m.get("role") == "system" else 2
+                ids.append(role_id)
+                ids.extend(ord(c) for c in str(m.get("content", "")))
+                ids.append(0)
+            if add_generation_prompt:
+                ids.append(999)
+            return ids
+
+    tok = _SysTok()
+    sys_text = "S" * 400
+    msgs = [{"role": "system", "content": sys_text}, {"role": "user", "content": "first"}]
+    prompt1 = S.encode_messages(tok, msgs)
+    b = S._system_prefix_boundary(tok, msgs, prompt1)
+    assert b == 403  # [role=1] + 400*'S' + [0] + [role=2]
+
+    def mk():
+        return [KVCache(), ArraysCache(size=1)]
+
+    pc = PrefixCache(mk, min_reuse=16, checkpoint=True,
+                     persist_dir=str(tmp_path / "persist"), min_persist_tokens=256)
+    eng = S.Engine(
+        target=SimpleNamespace(make_cache=mk),
+        tokenizer=tok,
+        drafter=None,
+        mode="baseline",
+        model_id="m",
+        target_repo="t",
+        drafter_repo=None,
+        max_draft_tokens=None,
+        prefix_cache=True,
+    )
+    eng.prefix = pc
+    eng.prefix_cache_rungs = 8192
+    eng._boundary_probes_cache = [([999], 1)]
+
+    run1 = eng._begin_request(prompt1, None, system_boundary=b, borrow_kv=True)
+    assert b in run1.prefill_marks
+    c1 = run1.cache
+    k = mx.ones((1, 2, b, 4), dtype=mx.bfloat16)
+    c1[0].update_and_fetch(k, k)
+    c1[1][0] = mx.zeros((1, 2, 4), dtype=mx.bfloat16)
+    mx.eval(c1[0].keys, c1[1][0])
+    run1.on_prefill(c1, None, b)
+    tail = len(prompt1) - 1 - b
+    c1[0].update_and_fetch(mx.ones((1, 2, tail, 4), dtype=mx.bfloat16),
+                           mx.ones((1, 2, tail, 4), dtype=mx.bfloat16))
+    mx.eval(c1[0].keys)
+    run1.on_prefill(c1, None, len(prompt1) - 1)
+    assert pc.commit_borrowed(c1) is True
+
+    # WARN shed must keep the protected system_boundary rung intact.
+    pc.shed("warn")
+    prompt2 = S.encode_messages(
+        tok, [{"role": "system", "content": sys_text}, {"role": "user", "content": "second"}],
+    )
+    run2 = eng._begin_request(prompt2, None, system_boundary=b, borrow_kv=True)
+    assert run2.reuse_len == b
+    assert pc.persist_dir and len(pc._persisted_keys) == 1
+
+
+def test_health_no_model_includes_active_and_queued_and_swallows_broken_pipe():
+    """Non-ready ``/health`` includes ``active_requests: 0`` / ``queued_requests: 0``, and
+    ``_send_json`` silently ignores ``BrokenPipeError``."""
+    holder = S.EngineHolder(None, {})
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), S.make_handler(holder, api_key=None))
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        h = _get(f"http://127.0.0.1:{port}", "/health")
+        assert h["status"] == "no_model"
+        assert h["active_requests"] == 0 and h["queued_requests"] == 0
+        # Abruptly close socket mid-request to exercise BrokenPipeError handling.
+        sock = socket.create_connection(("127.0.0.1", port))
+        sock.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        sock.close()
+        time.sleep(0.05)
+    finally:
+        httpd.shutdown()

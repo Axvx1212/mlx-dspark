@@ -169,8 +169,40 @@ def _meta(c):
     return getattr(c, "meta_state", None)
 
 
+def _is_exact_kv_layer(c) -> bool:
+    """True for plain ``mlx_lm`` ``KVCache`` layers safe for zero-copy exact-length sharing."""
+    return (type(c).__name__ == "KVCache"
+            and hasattr(c, "keys") and hasattr(c, "values") and hasattr(c, "offset"))
+
+
+_BORROWED_KV = object()
+
+
+def _exact_kv_state(state):
+    """Trim spare ``step = 256`` padding from a ``KVCache`` state tuple so it is immutable
+    under ``KVCache.update_and_fetch`` (which always reallocates when ``offset + s > len``)."""
+    if (isinstance(state, tuple) and len(state) == 3
+            and isinstance(state[0], mx.array) and isinstance(state[1], mx.array)
+            and isinstance(state[2], int)):
+        k, v, off = state
+        if off <= 0:
+            return (None, None, 0)
+        if int(k.shape[2]) > off:
+            k = mx.contiguous(k[..., :off, :])
+            v = mx.contiguous(v[..., :off, :])
+        return (k, v, off)
+    return _copy_tree(state)
+
+
 def _set_state(c, state, meta) -> None:
-    c.state = _copy_tree(state)
+    if (_is_exact_kv_layer(c) and isinstance(state, tuple) and len(state) == 3
+            and isinstance(state[0], mx.array) and isinstance(state[1], mx.array)
+            and isinstance(state[2], int)
+            and int(state[0].shape[2]) == state[2]
+            and int(state[1].shape[2]) == state[2]):
+        c.state = state
+    else:
+        c.state = _copy_tree(state)
     if meta:            # before 0.32 a rotating cache's offset/_idx (and the like) ride here
         c.meta_state = meta
 
@@ -207,8 +239,70 @@ def _is_immutable_ctx(c) -> bool:
     return type(c).__name__ == "DFlashCtxWindow"
 
 
-def _snapshot(cache, ctx):
-    snap = [(_copy_tree(c.state), _meta(c)) for c in cache]
+def _extract_dcache_snap(ctx) -> dict | None:
+    if not ctx:
+        return None
+    holder = ctx[0]
+    provider = getattr(holder, "_dcache_provider", None)
+    if callable(provider):
+        return provider()
+    dsnap = getattr(holder, "_dcache_snap", None)
+    return dsnap if isinstance(dsnap, dict) else None
+
+
+def _trim_dcache_snap(dsnap: dict | None, n: int) -> dict | None:
+    if not isinstance(dsnap, dict):
+        return None
+    if n >= int(dsnap.get("end", 0)):
+        return dsnap
+    trimmed_layers = []
+    for k, v, off, max_size in dsnap.get("layers", ()):
+        if k is None or not isinstance(k, mx.array):
+            trimmed_layers.append((None, None, int(n), max_size))
+            continue
+        rows = int(k.shape[2])
+        start = int(off) - rows
+        if n <= start:
+            trimmed_layers.append((None, None, int(n), max_size))
+        else:
+            keep = min(rows, int(n) - start)
+            trimmed_layers.append((k[..., :keep, :], v[..., :keep, :], int(n), max_size))
+    return {"end": int(n), "layers": trimmed_layers, "tail_proj": None}
+
+
+def _dcache_snap_bytes(dsnap: dict | None) -> int:
+    if not isinstance(dsnap, dict):
+        return 0
+    total = 0
+    for k, v, _, _ in dsnap.get("layers", ()):
+        if isinstance(k, mx.array):
+            total += k.nbytes
+        if isinstance(v, mx.array):
+            total += v.nbytes
+    tp = dsnap.get("tail_proj")
+    if isinstance(tp, mx.array):
+        total += tp.nbytes
+    return total
+
+
+def _cap_protected(positions: set[int]) -> set[int]:
+    """Keep at most 2 protected rungs per slot (lowest system boundary + highest anchor)."""
+    if len(positions) <= 2:
+        return set(positions)
+    ordered = sorted(positions)
+    return {ordered[0], ordered[-1]}
+
+
+def _snapshot(cache, ctx, *, borrow_kv: bool = False):
+    snap = []
+    for c in cache:
+        if (borrow_kv and _is_exact_kv_layer(c) and _layer_trimmable(c)
+                and getattr(c, "keys", None) is not None):
+            snap.append((_BORROWED_KV, _meta(c)))
+        elif _is_exact_kv_layer(c) and getattr(c, "keys", None) is not None:
+            snap.append((_exact_kv_state(c.state), _meta(c)))
+        else:
+            snap.append((_copy_tree(c.state), _meta(c)))
     snap_ctx = None if ctx is None else [
         (c.k, c.v) if _is_immutable_ctx(c) else (_copy_tree(c.k), _copy_tree(c.v))
         for c in ctx
@@ -323,6 +417,7 @@ _SPILL_DIR_RE = re.compile(r"^\.?pc-(\d{1,10})-[0-9a-f]+(\.new)?$")
 _SPILL_FILE_RE = re.compile(r"^(checkpoint|target|ctx)_cache_\d+\.safetensors(\.tmp\d*)?$")
 _SPILL_LOCK = ".lock"
 _SPILL_FORMAT = 2
+_PERSIST_FORMAT = 1
 _SPILL_RETRY_S = 60.0               # pause after a failed write (see PrefixCache._maybe_spill)
 
 
@@ -468,18 +563,21 @@ class _Slot:
     positions where the non-trimmable layer states were captured, enabling partial reuse
     below the boundary (trimmable layers come from ``snapshot`` trimmed back)."""
 
-    __slots__ = ("cache", "ctx", "is_checkpoint", "last_fold", "nontrim", "rung_positions",
+    __slots__ = ("borrowed", "cache", "ctx", "dcache_snap", "is_checkpoint", "last_fold",
+                 "nontrim", "persist_key", "persistent", "protected_rungs", "rung_positions",
                  "rungs", "sid", "snapshot", "spilled", "tokens")
 
     def __init__(self, tokens, cache, ctx, sid: int, snapshot=None, rungs=None,
-                 nontrim=None):
+                 nontrim=None, dcache_snap=None, protected_rungs=None,
+                 persistent: bool = False, persist_key: str | None = None,
+                 borrowed=None, is_checkpoint: bool | None = None):
         self.tokens: list[int] = tokens
         self.cache = cache            # None while spilled to disk, or for a checkpoint slot
         self.ctx = ctx
         self.spilled = False
         self.sid = sid                # unique id -> distinct spill filenames
         self.snapshot = snapshot      # None when trim slot OR while spilled to disk
-        self.is_checkpoint: bool = snapshot is not None
+        self.is_checkpoint: bool = (snapshot is not None) if is_checkpoint is None else is_checkpoint
         self.rungs: dict = rungs or {}   # pos -> [(layer_idx, state, meta_state)]
         self.rung_positions: list[int] = sorted(self.rungs)
         self.nontrim: list[int] = nontrim or []   # layer idxs non-trimmable at snapshot time
@@ -487,6 +585,11 @@ class _Slot:
         # previous request of the same conversation, now a rung (None if nothing was folded).
         # A WARN shed and the rung cap both keep it; see PrefixCache.shed.
         self.last_fold: int | None = None
+        self.dcache_snap: dict | None = dcache_snap
+        self.protected_rungs: set[int] = _cap_protected(set(protected_rungs or ()))
+        self.persistent: bool = persistent
+        self.persist_key: str | None = persist_key
+        self.borrowed = borrowed      # None or (live_cache, n_prompt) during decode
 
 
 def _released(*_args, **_kwargs):
@@ -499,7 +602,9 @@ class PrefixCache:
     def __init__(self, make_cache, make_ctx=None, *, min_reuse: int = 16,
                  l2_dir: str | None = None, max_ram_bytes: int = 0, slots: int = 2,
                  checkpoint: bool = False, max_rungs: int = 8, warn_keep_rungs: int = 2,
-                 min_slot_tokens: int = 1024, spill_ident: dict | None = None, log=None):
+                 min_slot_tokens: int = 1024, spill_ident: dict | None = None,
+                 persist_dir: str | None = None, max_persist_slots: int = 4,
+                 min_persist_tokens: int = 1024, log=None):
         self.make_cache = make_cache          # () -> list[target layer cache]
         self.make_ctx = make_ctx              # () -> list[CtxCache] | None (None for baseline)
         self.min_reuse = max(1, min_reuse)
@@ -518,6 +623,7 @@ class PrefixCache:
         self._slots: list[_Slot] = []         # most-recently-used first
         self._next_sid = 0
         self._pending_rungs: dict = {}        # pos -> capture, staged during this prefill
+        self._pending_protected: set[int] = set()
         self._anchor = 0                      # LCP the server should snapshot at (see acquire)
         self._log = log or _default_log
         # L2 spill: written into the manifest of every spill file and checked on reload.
@@ -534,6 +640,11 @@ class PrefixCache:
         self._spill_paused_until = 0.0        # see _maybe_spill
         self._spill: _SpillDir | None = None
         self._spill_finalizer = None
+        self.persist_dir = persist_dir
+        self.max_persist_slots = max(1, max_persist_slots)
+        self.min_persist_tokens = max(1, min_persist_tokens)
+        self._persisted_keys: set[str] = set()
+        self.persist_reloads = 0
         if l2_dir:
             try:
                 self._spill = _SpillDir(l2_dir)
@@ -548,6 +659,8 @@ class PrefixCache:
                 if self._spill.swept:
                     self._say(f"prefix cache: removed {self._spill.swept} spill dir(s)/file(s) "
                               f"left by exited processes from {l2_dir}")
+        if self.persist_dir:
+            self._init_persist_dir()
 
     # -- public API (engine calls these under its generation lock) --
     def acquire(self, prompt_ids: list[int]):
@@ -557,6 +670,7 @@ class PrefixCache:
         (every restore is a copy). Also stages the anchor suggestion (:meth:`take_anchor`)
         and drops any rungs a failed previous generation left pending."""
         self._pending_rungs = {}
+        self._pending_protected = set()
         while True:                    # again only after dropping a slot whose reload failed
             best, best_len, best_rung, best_lcp = self._best_match(prompt_ids)
             self._anchor = 0
@@ -573,6 +687,8 @@ class PrefixCache:
                     continue
                 if best_rung is None:
                     cache, ctx = _restore(self.make_cache, self.make_ctx, best.snapshot)
+                    if ctx and best.dcache_snap is not None:
+                        ctx[0]._dcache_snap = best.dcache_snap
                 else:
                     cache, ctx = self._restore_rung(best, best_rung)
                     if cache is None:            # a non-captured layer can't roll back
@@ -590,6 +706,9 @@ class PrefixCache:
                     for r, cap in best.rungs.items():
                         if r <= best_rung:
                             self._pending_rungs.setdefault(r, cap)
+                    for r in best.protected_rungs:
+                        if r <= best_rung:
+                            self._pending_protected.add(r)
                 self._slots.remove(best)
                 self._slots.insert(0, best)          # LRU touch
                 self._maybe_spill()
@@ -613,6 +732,8 @@ class PrefixCache:
         """``(slot, reuse_len, rung or None, longest LCP over all slots)`` for this prompt."""
         best, best_len, best_rung, best_lcp = None, 0, None, 0
         for slot in self._slots:
+            if slot.borrowed is not None:
+                continue
             lcp = _lcp(slot.tokens, prompt_ids)
             best_lcp = max(best_lcp, lcp)
             rung = None
@@ -642,7 +763,7 @@ class PrefixCache:
         a, self._anchor = self._anchor, 0
         return a
 
-    def rung(self, cache, pos: int) -> None:
+    def rung(self, cache, pos: int, *, protected: bool = False) -> None:
         """Stage an interior snapshot at ``pos`` (mid-prefill, caches hold exactly the first
         ``pos`` tokens). Only non-trimmable layer states are captured — the rest of a partial
         restore comes from the owning slot's boundary snapshot, trimmed. Attached to the slot
@@ -650,22 +771,30 @@ class PrefixCache:
         if not self.checkpoint_mode or pos < self.min_reuse:
             return
         self._pending_rungs[pos] = _rung_capture(cache)
+        if protected:
+            self._pending_protected.add(pos)
 
-    def checkpoint(self, cache, ctx, n_prompt: int, prompt_ids: list[int]) -> None:
+    def checkpoint(self, cache, ctx, n_prompt: int, prompt_ids: list[int],
+                   *, borrow_kv: bool = False, protected_rungs=None) -> None:
         """Snapshot the caches at ``n_prompt`` — the ``on_prefill`` hook at the stable
         boundary. Only the first ``n_prompt`` tokens are in the caches at this point, by
         construction: the loops split prefill at the server's marks. Absorbs this prefill's
         staged rungs, and collapses any older slot whose boundary this prompt extends into a
         rung of the new slot (one slot per conversation, with a ladder of past boundaries)."""
         pending, self._pending_rungs = self._pending_rungs, {}
+        pending_prot, self._pending_protected = self._pending_protected, set()
         if not self.checkpoint_mode or n_prompt < self.min_reuse:
             return
         tokens = list(prompt_ids[:n_prompt])
         rungs = {r: cap for r, cap in pending.items() if self.min_reuse <= r < n_prompt}
+        prot_in = {int(r) for r in (protected_rungs or ()) if self.min_reuse <= int(r) < n_prompt}
+        prot_in.update(r for r in pending_prot if self.min_reuse <= r < n_prompt)
         for slot in self._slots:                 # already have this exact boundary
             if slot.is_checkpoint and slot.tokens == tokens:
                 if not slot.spilled:
                     slot.rungs.update(rungs)
+                    if prot_in:
+                        slot.protected_rungs = _cap_protected(slot.protected_rungs | prot_in)
                     self._cap_rungs(slot)
                 return
         if self._short_prompt_would_evict_long(n_prompt):
@@ -673,7 +802,7 @@ class PrefixCache:
         nontrim = [i for i, c in enumerate(cache) if not _layer_trimmable(c)]
         last_fold = None
         olds = [s for s in self._slots
-                if s.is_checkpoint and len(s.tokens) < n_prompt
+                if s.is_checkpoint and s.borrowed is None and len(s.tokens) < n_prompt
                 and tokens[:len(s.tokens)] == s.tokens]
         old = snap = None
         for old in olds:
@@ -686,22 +815,34 @@ class PrefixCache:
                 continue
             for r, cap in old.rungs.items():
                 rungs.setdefault(r, cap)
+            prot_in.update(r for r in old.protected_rungs if self.min_reuse <= r < n_prompt)
             b = len(old.tokens)
             if b >= self.min_reuse and b not in rungs:
                 snap, _ = old.snapshot
                 rungs[b] = [(i, snap[i][0], snap[i][1]) for i in old.nontrim]
                 snap = None
+            if old.persistent and b >= self.min_reuse:
+                prot_in.add(b)
             if b in rungs and (last_fold is None or b > last_fold):
                 last_fold = b                    # the request this prompt directly extends
             old.snapshot = None
+            old.dcache_snap = None
             old.rungs = {}
             self._slots.remove(old)
             self._evict(old)
         # Drop superseded slots before _snapshot() copies the live cache (avoids 3x peak).
         olds.clear()
         old = snap = None
-        slot = _Slot(tokens, None, None, self._next_sid, snapshot=_snapshot(cache, ctx),
-                     rungs=rungs, nontrim=nontrim)
+        dsnap = _extract_dcache_snap(ctx)
+        snapshot = _snapshot(cache, ctx, borrow_kv=True) if borrow_kv else _snapshot(cache, ctx)
+        borrowed = (
+            (cache, int(n_prompt))
+            if borrow_kv and any(st is _BORROWED_KV for st, _ in snapshot[0])
+            else None
+        )
+        slot = _Slot(tokens, None, None, self._next_sid, snapshot=snapshot,
+                     rungs=rungs, nontrim=nontrim, dcache_snap=dsnap,
+                     protected_rungs=prot_in, borrowed=borrowed)
         slot.last_fold = last_fold               # set before _cap_rungs, which protects it
         self._next_sid += 1
         self._slots.insert(0, slot)
@@ -709,6 +850,59 @@ class PrefixCache:
         while len(self._slots) > self.max_slots:
             self._evict(self._slots.pop())
         self._maybe_spill()
+
+    def commit_borrowed(self, cache) -> bool:
+        """Finalize a borrowed hybrid ``KVCache`` checkout after decode finishes.
+
+        Trims spare decode rows cleanly (zero-copy when tail <= 512 rows, else contiguous
+        copy so long decode tails are freed) and clears the live handle so only the slot owns
+        the buffers.
+        """
+        for slot in list(self._slots):
+            if slot.borrowed is None or slot.borrowed[0] is not cache:
+                continue
+            _, n_prompt = slot.borrowed
+            snap, snap_ctx = slot.snapshot
+            to_eval = []
+            for i, (state, meta) in enumerate(snap):
+                if state is not _BORROWED_KV:
+                    continue
+                if i >= len(cache):
+                    self._slots.remove(slot)
+                    self._evict(slot)
+                    return False
+                c = cache[i]
+                if (c.keys is None or c.values is None
+                        or int(c.offset) < n_prompt or int(c.keys.shape[2]) < n_prompt):
+                    self._slots.remove(slot)
+                    self._evict(slot)
+                    return False
+                k_view = c.keys[..., :n_prompt, :]
+                v_view = c.values[..., :n_prompt, :]
+                if int(c.keys.shape[2]) - n_prompt > 512:
+                    k_exact = mx.contiguous(k_view)
+                    v_exact = mx.contiguous(v_view)
+                    to_eval.extend((k_exact, v_exact))
+                else:
+                    k_exact, v_exact = k_view, v_view
+                snap[i] = ((k_exact, v_exact, int(n_prompt)), meta)
+                c.keys = c.values = None
+                c.offset = 0
+            if to_eval:
+                mx.eval(to_eval)
+            slot.snapshot = (snap, snap_ctx)
+            slot.borrowed = None
+            self._maybe_spill()
+            return True
+        return False
+
+    def abort_borrowed(self, cache) -> None:
+        """Drop any slot borrowing ``cache`` after a failed generation."""
+        for slot in list(self._slots):
+            if slot.borrowed is not None and slot.borrowed[0] is cache:
+                slot.borrowed = None
+                self._slots.remove(slot)
+                self._evict(slot)
 
     def store(self, cache, ctx, prompt_ids: list[int], token_ids: list[int]) -> None:
         # the cache holds KV for the prompt + every generated token EXCEPT the last (that one is
@@ -747,6 +941,7 @@ class PrefixCache:
     def reset(self) -> None:
         self._slots = []
         self._pending_rungs = {}
+        self._pending_protected = set()
         self._anchor = 0
         self._clear_spill_files()
 
@@ -817,9 +1012,11 @@ class PrefixCache:
             kept = [s for s in self._slots if s.spilled]
             for s in self._slots:
                 if not s.spilled:
+                    s.borrowed = None
                     self._evict(s)
             self._slots = kept
             self._pending_rungs = {}
+            self._pending_protected = set()
             self._anchor = 0
             action = "emptied"
             if kept:
@@ -829,11 +1026,14 @@ class PrefixCache:
                 if s.spilled:
                     continue
                 keep = set(sorted(s.rungs)[:self.warn_keep_rungs])
-                if self.warn_keep_rungs and s.last_fold in s.rungs:
-                    keep.add(s.last_fold)
+                if self.warn_keep_rungs:
+                    if s.last_fold in s.rungs:
+                        keep.add(s.last_fold)
+                    keep.update(_cap_protected({r for r in s.protected_rungs if r in s.rungs}))
                 s.rungs = {r: s.rungs[r] for r in keep}
                 s.rung_positions = sorted(s.rungs)
             self._pending_rungs = {}
+            self._pending_protected = set()
             self._anchor = 0
             action = (f"rungs dropped (lowest {self.warn_keep_rungs} + last fold kept), "
                       "slots kept" if self.warn_keep_rungs else "rungs dropped, slots kept")
@@ -849,6 +1049,7 @@ class PrefixCache:
                "cached_tokens": len(newest.tokens) if newest else 0,
                "slots": [{"tokens": len(s.tokens), "spilled": s.spilled,
                           "kind": "checkpoint" if s.is_checkpoint else "trim",
+                          **({"persistent": True} if s.persistent else {}),
                           **({"rungs": list(s.rung_positions)} if s.rung_positions else {})}
                          for s in self._slots],
                "hits": self.hits, "partial_hits": self.partial_hits,
@@ -859,6 +1060,10 @@ class PrefixCache:
             out["spill"] = {"dir": spill.path,
                             "spilled_slots": sum(1 for s in self._slots if s.spilled),
                             **self.spill_stats, "last_error": self.spill_last_error}
+        if self.persist_dir:
+            out["persistent"] = {"dir": self.persist_dir,
+                                 "saved": len(self._persisted_keys),
+                                 "reloads": self.persist_reloads}
         return out
 
     # -- internals --
@@ -875,9 +1080,19 @@ class PrefixCache:
             elif not _layer_trimmable(c):
                 return None, None
         _trim_target(cache, r)
+        for c in cache:
+            if (_is_exact_kv_layer(c) and c.keys is not None
+                    and int(c.keys.shape[2]) > int(c.offset)):
+                if int(c.offset) <= 0:
+                    c.keys = c.values = None
+                else:
+                    c.keys = c.keys[..., :int(c.offset), :]
+                    c.values = c.values[..., :int(c.offset), :]
         if ctx is not None:
             for c in ctx:
                 c.trim_to(r)
+            if ctx and slot.dcache_snap is not None:
+                ctx[0]._dcache_snap = _trim_dcache_snap(slot.dcache_snap, r)
         return cache, ctx
 
     def _short_prompt_would_evict_long(self, n_tokens: int) -> bool:
@@ -895,18 +1110,23 @@ class PrefixCache:
         """Bound the ladder's RAM: drop the rung with the smallest gap to its lower
         neighbor until at most ``max_rungs`` remain (keeps the ladder roughly spread —
         the low rungs near a shared system prompt are the reusable ones). Never drops
-        ``slot.last_fold``, which a WARN shed relies on finding (see :meth:`shed`)."""
+        ``slot.last_fold`` or ``slot.protected_rungs`` (capped at 2)."""
+        protected = _cap_protected({r for r in slot.protected_rungs if r in slot.rungs})
         while len(slot.rungs) > self.max_rungs:
             pos = sorted(slot.rungs)
             gaps = [(pos[i] - (pos[i - 1] if i else 0), pos[i])
-                    for i in range(len(pos)) if pos[i] != slot.last_fold]
+                    for i in range(len(pos))
+                    if pos[i] != slot.last_fold and pos[i] not in protected]
+            if not gaps:
+                break
             slot.rungs.pop(min(gaps)[1])
         slot.rung_positions = sorted(slot.rungs)
 
     @staticmethod
     def _slot_ram_bytes(s: _Slot) -> int:
         if s.snapshot is not None:
-            return _snapshot_ram_bytes(s.snapshot) + _rung_ram_bytes(s.rungs)
+            return (_snapshot_ram_bytes(s.snapshot) + _rung_ram_bytes(s.rungs)
+                    + _dcache_snap_bytes(s.dcache_snap))
         return _cache_ram_bytes(s.cache) if s.cache is not None else 0
 
     def _materialize(self, slot: _Slot):
@@ -917,6 +1137,9 @@ class PrefixCache:
         return None, None
 
     def _evict(self, slot: _Slot) -> None:
+        slot.borrowed = None
+        if slot.persistent:
+            return
         if self._spill is None:
             return
         self._remove_spill_files(*self._spill_paths(slot.sid),
@@ -939,7 +1162,14 @@ class PrefixCache:
             if total <= self.max_ram_bytes:
                 break
             nbytes = sizes[id(slot)]
-            if slot.spilled or not nbytes:
+            if slot.spilled or not nbytes or slot.borrowed is not None:
+                continue
+            if slot.persistent and not slot.rungs and self._persist_files_exist(slot.persist_key):
+                slot.snapshot = None
+                slot.dcache_snap = None
+                slot.spilled = True
+                total -= nbytes
+                freed = True
                 continue
             if slot.is_checkpoint:
                 ok = self._save_checkpoint_spill(slot)
@@ -999,6 +1229,31 @@ class PrefixCache:
         with contextlib.suppress(Exception):     # a closed stderr must not fail a request
             self._log(msg)
 
+    def _pack_dcache_snap(self, dsnap: dict | None, arrs: dict[str, mx.array]):
+        if not isinstance(dsnap, dict):
+            return None
+        return {
+            "end": int(dsnap["end"]),
+            "layers": [
+                [_pack_tree(k, f"dc.{i}.k", arrs),
+                 _pack_tree(v, f"dc.{i}.v", arrs),
+                 int(off),
+                 ms]
+                for i, (k, v, off, ms) in enumerate(dsnap.get("layers", ()))
+            ],
+            "tail_proj": _pack_tree(dsnap.get("tail_proj"), "dc.tail", arrs),
+        }
+
+    def _unpack_dcache_snap(self, desc, arrs: dict[str, mx.array]) -> dict | None:
+        if not isinstance(desc, dict):
+            return None
+        layers = [
+            (_unpack_tree(kd, arrs), _unpack_tree(vd, arrs), int(off), ms)
+            for kd, vd, off, ms in desc.get("layers", ())
+        ]
+        tp = _unpack_tree(desc.get("tail_proj"), arrs)
+        return {"end": int(desc["end"]), "layers": layers, "tail_proj": tp}
+
     def _save_checkpoint_spill(self, slot: _Slot) -> bool:
         """Write a checkpoint slot (boundary snapshot + rungs) to its spill file and drop its
         arrays from RAM. On any failure the slot is left as it was (still in RAM), partial
@@ -1013,11 +1268,13 @@ class PrefixCache:
             if snap_ctx is not None:
                 ctx_desc = [[_pack_tree(k, f"c.{i}.k", arrs), _pack_tree(v, f"c.{i}.v", arrs)]
                             for i, (k, v) in enumerate(snap_ctx)]
+            dc_desc = self._pack_dcache_snap(slot.dcache_snap, arrs)
             rungs_desc = {str(pos): [[layer_idx, _pack_tree(state, f"r.{pos}.{layer_idx}", arrs),
                                       meta] for layer_idx, state, meta in cap]
                           for pos, cap in slot.rungs.items()}
             manifest = {**self._spill_header(slot, "checkpoint"), "snap": snap_desc,
-                        "ctx": ctx_desc, "rungs": rungs_desc, "nontrim": slot.nontrim}
+                        "ctx": ctx_desc, "dcache_snap": dc_desc, "rungs": rungs_desc,
+                        "nontrim": slot.nontrim}
             # safetensors requires at least one tensor; all real checkpoints have tensors,
             # but keep a 1-byte sentinel fallback for degenerate unit-test caches.
             if not arrs:
@@ -1034,6 +1291,7 @@ class PrefixCache:
             return False
         slot.rung_positions = sorted(slot.rungs)
         slot.snapshot = None
+        slot.dcache_snap = None
         slot.rungs = {}
         slot.spilled = True
         self.spill_stats["spills"] += 1
@@ -1041,11 +1299,14 @@ class PrefixCache:
         return True
 
     def _load_checkpoint_spill(self, slot: _Slot, fold: bool = False) -> bool:
-        """Read a spilled checkpoint slot back into RAM and delete its file. False if the
+        """Read a spilled checkpoint slot back into RAM and delete its file (except for
+        persistent static-prefix entries, which stay on disk across restarts). False if the
         file is missing, unreadable or not this slot's: the caller treats that as a miss
         and drops the slot. Never raises. ``fold``: the slot is about to become rungs of
         another (see :meth:`checkpoint`), so only its rungs and non-trimmable layer states
         are read; the rest of its snapshot is never used."""
+        if slot.persistent:
+            return self._load_persistent_slot(slot, fold=fold)
         path = self._checkpoint_spill_path(slot.sid)
         try:
             arrs, meta = mx.load(path, return_metadata=True)
@@ -1059,12 +1320,15 @@ class PrefixCache:
             snap_ctx = (None if ctx_desc is None else
                         [(_unpack_tree(k_desc, arrs), _unpack_tree(v_desc, arrs))
                          for k_desc, v_desc in ctx_desc])
+            dsnap = (None if fold else self._unpack_dcache_snap(manifest.get("dcache_snap"), arrs))
             rungs = {int(pos_s): [(int(layer_idx), _unpack_tree(state_desc, arrs), layer_meta)
                                   for layer_idx, state_desc, layer_meta in cap_desc]
                      for pos_s, cap_desc in manifest["rungs"].items()}
             # read what will be used now (mx.load is lazy): the file is deleted below
             used = ([snap[i][0] for i in slot.nontrim] if fold
-                    else [[s for s, _ in snap], snap_ctx])
+                    else [[s for s, _ in snap], snap_ctx,
+                          None if dsnap is None else (
+                              [(k, v) for k, v, _, _ in dsnap["layers"]], dsnap["tail_proj"])])
             _eval_tree([used, [[s for _, s, _ in cap] for cap in rungs.values()]])
         except Exception as e:  # noqa: BLE001
             self._remove_spill_files(path)
@@ -1072,9 +1336,198 @@ class PrefixCache:
             return False
         self._remove_spill_files(path)       # in RAM again; a later spill rewrites it
         slot.snapshot = (snap, snap_ctx)
+        slot.dcache_snap = dsnap
         slot.rungs = rungs
         slot.rung_positions = sorted(rungs)
         slot.spilled = False
+        self.spill_stats["reloads"] += 1
+        return True
+
+    # -- persistent cross-restart static-prefix cache --
+    def _persist_paths(self, key: str) -> tuple[str, str]:
+        return (os.path.join(self.persist_dir, f"persist_{key}.meta.json"),
+                os.path.join(self.persist_dir, f"persist_{key}.safetensors"))
+
+    def _persist_files_exist(self, key: str | None) -> bool:
+        if not self.persist_dir or not key:
+            return False
+        mpath, spath = self._persist_paths(key)
+        return os.path.isfile(mpath) and os.path.isfile(spath)
+
+    def _init_persist_dir(self) -> None:
+        try:
+            os.makedirs(self.persist_dir, mode=0o700, exist_ok=True)
+            entries = []
+            for name in os.listdir(self.persist_dir):
+                if not (name.startswith("persist_") and name.endswith(".meta.json")):
+                    continue
+                mpath = os.path.join(self.persist_dir, name)
+                if not os.path.isfile(mpath):
+                    continue
+                try:
+                    entries.append((os.path.getmtime(mpath), mpath))
+                except OSError:
+                    continue
+            entries.sort(key=lambda t: -t[0])
+            loaded_lens = []
+            limit = min(self.max_persist_slots, self.max_slots)
+            for _, mpath in entries:
+                key = os.path.basename(mpath)[len("persist_"):-len(".meta.json")]
+                spath = os.path.join(self.persist_dir, f"persist_{key}.safetensors")
+                if not os.path.isfile(spath):
+                    continue
+                try:
+                    with open(mpath, encoding="utf-8") as f:
+                        manifest = json.load(f)
+                    if (manifest.get("format") != _PERSIST_FORMAT
+                            or manifest.get("kind") != "persistent_checkpoint"
+                            or manifest.get("ident") != self.spill_ident):
+                        continue
+                    tokens = manifest.get("tokens")
+                    if (not isinstance(tokens, list)
+                            or len(tokens) < self.min_persist_tokens
+                            or _tokens_digest(tokens) != manifest.get("tokens_sha256")):
+                        continue
+                except Exception:  # noqa: BLE001 — skip unreadable entry
+                    continue
+                self._persisted_keys.add(key)
+                if len(loaded_lens) < limit:
+                    slot = _Slot(tokens, None, None, self._next_sid, snapshot=None,
+                                 nontrim=list(manifest.get("nontrim") or ()),
+                                 persistent=True, persist_key=key, is_checkpoint=True)
+                    slot.spilled = True
+                    self._next_sid += 1
+                    self._slots.append(slot)
+                    loaded_lens.append(len(tokens))
+            if loaded_lens:
+                self._say(f"prefix cache: loaded {len(loaded_lens)} persistent static "
+                          f"prefix(es) from {self.persist_dir} (tokens: {loaded_lens})")
+        except Exception as e:  # noqa: BLE001 — optional persistence must never break startup
+            self._say(f"prefix cache: persistent cache disabled, can't use "
+                      f"{self.persist_dir!r} ({type(e).__name__}: {e})")
+            self.persist_dir = None
+
+    def can_persist(self, pos: int, prompt_ids: list[int]) -> bool:
+        """True if ``prompt_ids[:pos]`` qualifies for persistent cross-restart caching and is
+        not already saved on disk."""
+        if not self.persist_dir or not self.checkpoint_mode or pos < self.min_persist_tokens:
+            return False
+        if pos > len(prompt_ids):
+            return False
+        key = _tokens_digest(prompt_ids[:pos])[:16]
+        return key not in self._persisted_keys or not self._persist_files_exist(key)
+
+    def persist_prefix(self, cache, ctx, pos: int, prompt_ids: list[int]) -> bool:
+        """Atomically persist a static prefix checkpoint ``prompt_ids[:pos]`` to
+        ``persist_dir`` so future restarts skip the cold prefill. Never raises."""
+        if not self.persist_dir or not self.checkpoint_mode or pos < self.min_persist_tokens:
+            return False
+        tokens = list(prompt_ids[:pos])
+        sha = _tokens_digest(tokens)
+        key = sha[:16]
+        mpath, spath = self._persist_paths(key)
+        tmp_s = os.path.join(self.persist_dir, f"persist_{key}.tmp.{os.getpid()}.safetensors")
+        tmp_m = os.path.join(self.persist_dir, f"persist_{key}.tmp.{os.getpid()}.meta.json")
+        try:
+            snap, snap_ctx = _snapshot(cache, ctx, borrow_kv=False)
+            dsnap = _extract_dcache_snap(ctx)
+            nontrim = [i for i, c in enumerate(cache) if not _layer_trimmable(c)]
+            arrs: dict[str, mx.array] = {}
+            snap_desc = [[_pack_tree(state, f"s.{i}", arrs), meta]
+                         for i, (state, meta) in enumerate(snap)]
+            ctx_desc = None
+            if snap_ctx is not None:
+                ctx_desc = [[_pack_tree(k, f"c.{i}.k", arrs), _pack_tree(v, f"c.{i}.v", arrs)]
+                            for i, (k, v) in enumerate(snap_ctx)]
+            dc_desc = self._pack_dcache_snap(dsnap, arrs)
+            if not arrs:
+                arrs["__empty__"] = mx.zeros((1,), dtype=mx.uint8)
+            manifest = {
+                "format": _PERSIST_FORMAT,
+                "kind": "persistent_checkpoint",
+                "n_tokens": len(tokens),
+                "tokens_sha256": sha,
+                "tokens": tokens,
+                "ident": self.spill_ident,
+                "snap": snap_desc,
+                "ctx": ctx_desc,
+                "dcache_snap": dc_desc,
+                "nontrim": nontrim,
+            }
+            os.makedirs(self.persist_dir, mode=0o700, exist_ok=True)
+            mx.save_safetensors(tmp_s, arrs)
+            os.chmod(tmp_s, 0o600)
+            with open(tmp_m, "w", encoding="utf-8") as f:
+                json.dump(manifest, f)
+            os.chmod(tmp_m, 0o600)
+            os.replace(tmp_s, spath)
+            os.replace(tmp_m, mpath)
+            nbytes = os.path.getsize(spath)
+            self._persisted_keys.add(key)
+            self._prune_persist_dir()
+            self._say(f"prefix cache: persisted static prefix ({len(tokens)} tok, "
+                      f"{nbytes / 1e6:.0f} MB)")
+            return True
+        except Exception as e:  # noqa: BLE001 — never fail a request on disk errors
+            self._remove_spill_files(tmp_s, tmp_m)
+            self._spill_failed("spill", e, "continuing without persisting static prefix")
+            return False
+
+    def _prune_persist_dir(self) -> None:
+        if not self.persist_dir:
+            return
+        try:
+            metas = []
+            for name in os.listdir(self.persist_dir):
+                if name.startswith("persist_") and name.endswith(".meta.json"):
+                    p = os.path.join(self.persist_dir, name)
+                    with contextlib.suppress(OSError):
+                        metas.append((os.path.getmtime(p), p))
+            metas.sort(key=lambda t: -t[0])
+            for _, p in metas[self.max_persist_slots:]:
+                key = os.path.basename(p)[len("persist_"):-len(".meta.json")]
+                mpath, spath = self._persist_paths(key)
+                self._remove_spill_files(mpath, spath)
+                self._persisted_keys.discard(key)
+        except OSError:
+            pass
+
+    def _load_persistent_slot(self, slot: _Slot, fold: bool = False) -> bool:
+        """Load a persistent static-prefix slot WITHOUT deleting its files on disk."""
+        if not self.persist_dir or not slot.persist_key:
+            return False
+        mpath, spath = self._persist_paths(slot.persist_key)
+        try:
+            with open(mpath, encoding="utf-8") as f:
+                manifest = json.load(f)
+            if (manifest.get("format") != _PERSIST_FORMAT
+                    or manifest.get("kind") != "persistent_checkpoint"
+                    or manifest.get("ident") != self.spill_ident
+                    or manifest.get("n_tokens") != len(slot.tokens)
+                    or manifest.get("tokens_sha256") != _tokens_digest(slot.tokens)):
+                raise _SpillMismatch("persistent prefix manifest mismatch")
+            arrs = mx.load(spath)
+            snap = [(_unpack_tree(state_desc, arrs), layer_meta)
+                    for state_desc, layer_meta in manifest["snap"]]
+            ctx_desc = manifest["ctx"]
+            snap_ctx = (None if ctx_desc is None else
+                        [(_unpack_tree(k_desc, arrs), _unpack_tree(v_desc, arrs))
+                         for k_desc, v_desc in ctx_desc])
+            dsnap = (None if fold else self._unpack_dcache_snap(manifest.get("dcache_snap"), arrs))
+            used = ([snap[i][0] for i in slot.nontrim] if fold
+                    else [[s for s, _ in snap], snap_ctx,
+                          None if dsnap is None else (
+                              [(k, v) for k, v, _, _ in dsnap["layers"]], dsnap["tail_proj"])])
+            _eval_tree(used)
+        except Exception as e:  # noqa: BLE001
+            self._spill_failed("reload", e, "treating persistent prefix as a miss")
+            return False
+        slot.snapshot = (snap, snap_ctx)
+        slot.dcache_snap = dsnap
+        slot.rungs = {}
+        slot.rung_positions = []
+        slot.spilled = False
+        self.persist_reloads += 1
         self.spill_stats["reloads"] += 1
         return True
 

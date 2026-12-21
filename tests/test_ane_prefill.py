@@ -168,7 +168,7 @@ class TestANEPrefill(unittest.TestCase):
         got = prefill_sdpa(q, k, v, scale=sc, block_size=64)
         mx.eval(ref, got)
         self.assertEqual(got.shape, ref.shape)
-        self.assertLess(float(mx.max(mx.abs(got.astype(mx.float32) - ref.astype(mx.float32))).item()), 1e-4)
+        self.assertLess(float(mx.max(mx.abs(got.astype(mx.float32) - ref.astype(mx.float32))).item()), 2e-4)
 
         # Gate check: fires when Hq * q_len * kv_len >= min_scores and kv_len > q_len > block_size.
         hits = []

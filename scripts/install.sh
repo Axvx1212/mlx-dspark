@@ -32,7 +32,9 @@ PREFIX_SLOTS=""
 PREFIX_RUNGS=""
 SPILL_DIR=""
 SPILL_RAM_MB=""
+PERSIST_DIR=""
 NO_SPILL=0
+NO_PERSIST=0
 REASONING_EFFORT=""
 INSTALL_UI=1
 INSTALL_ROUTER=1
@@ -55,7 +57,9 @@ while [[ $# -gt 0 ]]; do
     --prefix-cache-rungs) PREFIX_RUNGS="$2"; shift 2 ;;
     --prefix-cache-dir) SPILL_DIR="$2"; shift 2 ;;
     --prefix-cache-max-ram-mb) SPILL_RAM_MB="$2"; shift 2 ;;
+    --prefix-cache-persist-dir) PERSIST_DIR="$2"; shift 2 ;;
     --no-spill) NO_SPILL=1; shift ;;
+    --no-persist) NO_PERSIST=1; shift ;;
     --no-ui) INSTALL_UI=0; shift ;;
     --no-router) INSTALL_ROUTER=0; shift ;;
     # opt-in sync of the router's inkling-local provider into ~/.pi/agent/models.json;
@@ -70,7 +74,8 @@ while [[ $# -gt 0 ]]; do
       sed -n '2,13p' "$0"
       echo "Flags: --model REPO --mode auto|dspark|dflash|lookup|baseline --port PORT --host HOST --context-window N"
       echo "       --kv-bits 0|4|8 --prefix-cache-slots N --prefix-cache-rungs N --prefix-cache-dir DIR"
-      echo "       --prefix-cache-max-ram-mb MB --no-spill --precision qvgo8|head8|bf16 (Inkling-2-Mini only)"
+      echo "       --prefix-cache-max-ram-mb MB --prefix-cache-persist-dir DIR --no-spill --no-persist"
+      echo "       --precision qvgo8|head8|bf16 (Inkling-2-Mini only)"
       echo "       --reasoning-effort low|medium|high --no-ui --no-router --sync-pi-agent|--no-sync-pi-agent"
       echo "       --no-auto-upgrade --verify [--wait-timeout SEC] --offline"
       exit 0
@@ -93,6 +98,7 @@ case "$PROFILE" in
     # hybrid SDPA co-prefill; SSD spill keeps more 7.5k-token agent prefixes warm across turns.
     : "${MODE:=dflash}" "${KV_BITS:=0}" "${PREFIX_SLOTS:=6}" "${PREFIX_RUNGS:=8192}"
     : "${SPILL_DIR:=$HOME/.cache/mlx_dspark/prefix_spill}" "${SPILL_RAM_MB:=512}"
+    : "${PERSIST_DIR:=$HOME/.cache/mlx_dspark/persistent_prefixes}"
     DEFAULT_SAMPLING=(--default-temperature 0.6 --default-top-p 0.95 --default-top-k 20)
     ;;
   inkling)
@@ -108,6 +114,9 @@ if [[ "$NO_SPILL" -eq 1 ]]; then
   SPILL_DIR=""
   SPILL_RAM_MB=""
 fi
+if [[ "$NO_PERSIST" -eq 1 ]]; then
+  PERSIST_DIR=""
+fi
 
 SERVE_ARGS=(serve --model "$MODEL" --mode "$MODE" --host "$HOST" --port "$PORT"
             --context-window "$CONTEXT_WINDOW")
@@ -117,6 +126,7 @@ if [[ -n "$SPILL_DIR" ]]; then
   SERVE_ARGS+=(--prefix-cache-dir "$SPILL_DIR")
   [[ -n "$SPILL_RAM_MB" ]] && SERVE_ARGS+=(--prefix-cache-max-ram-mb "$SPILL_RAM_MB")
 fi
+[[ -n "$PERSIST_DIR" ]] && SERVE_ARGS+=(--prefix-cache-persist-dir "$PERSIST_DIR")
 SERVE_ARGS+=(--prefix-cache-rungs "$PREFIX_RUNGS" --max-batch 1)
 [[ ${#DEFAULT_SAMPLING[@]} -gt 0 ]] && SERVE_ARGS+=("${DEFAULT_SAMPLING[@]}")
 [[ -n "$REASONING_EFFORT" ]] && SERVE_ARGS+=(--reasoning-effort "$REASONING_EFFORT")
@@ -181,6 +191,10 @@ OFFLINE_XML=""
 if [[ -n "$SPILL_DIR" ]]; then
   mkdir -p "$SPILL_DIR"
   chmod 700 "$SPILL_DIR"
+fi
+if [[ -n "$PERSIST_DIR" ]]; then
+  mkdir -p "$PERSIST_DIR"
+  chmod 700 "$PERSIST_DIR"
 fi
 if [[ -n "$OFFLINE_FLAG" ]]; then
   OFFLINE_XML="		<key>HF_HUB_OFFLINE</key>
