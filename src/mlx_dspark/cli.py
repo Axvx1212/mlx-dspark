@@ -54,7 +54,7 @@ def _parse_max_draft(value: str | None, ap) -> int | str | None:
 
 def cmd_generate(argv: list[str]) -> None:
     from .generate import dflash_generate, greedy_generate, speculative_generate
-    from .load import apply_wired_limit, load_dflash, load_drafter, load_target, resolve_mode
+    from .load import apply_cache_limit, apply_wired_limit, load_dflash, load_drafter, load_target, resolve_mode
     from .lookup import lookup_generate
 
     ap = argparse.ArgumentParser(prog="mlx-dspark generate")
@@ -243,6 +243,7 @@ def cmd_generate(argv: list[str]) -> None:
                                        target_repo=target_repo, drafter_repo=drafter_repo)
         max_draft = None                                   # controller (or mode default) drives
 
+    apply_cache_limit()
     if args.wired_limit:
         apply_wired_limit()
     # prefill wide-GEMM path: dequantize the weight once above a calibrated row count
@@ -785,7 +786,7 @@ def cmd_benchmark(argv: list[str]) -> None:
     import mlx.core as mx
 
     from .generate import dflash_generate, greedy_generate, speculative_generate
-    from .load import apply_wired_limit, load_dflash, load_drafter, load_target, resolve_mode
+    from .load import apply_cache_limit, apply_wired_limit, load_dflash, load_drafter, load_target, resolve_mode
     from .lookup import lookup_generate
 
     ap = argparse.ArgumentParser(prog="mlx-dspark benchmark")
@@ -859,6 +860,7 @@ def cmd_benchmark(argv: list[str]) -> None:
 
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     caps = [c.strip() for c in args.caps.split(",") if c.strip()]
+    apply_cache_limit()
     if args.wired_limit:
         apply_wired_limit()
 

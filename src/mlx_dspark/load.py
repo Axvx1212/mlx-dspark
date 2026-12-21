@@ -574,6 +574,52 @@ def drafter_lineage(repo_or_path: str) -> str:
     return "dflash" if any(a in _DFLASH_ARCHITECTURES for a in archs) else "dspark"
 
 
+def apply_cache_limit(limit_mb: int | None = None) -> int | None:
+    """Cap MLX's retained allocator buffer cache so growing KV caches do not hoard GBs.
+
+    MLX defaults to caching nearly all system RAM (e.g. ~16 GB on a 16 GB Mac). Whenever a
+    ``KVCache`` or ``CtxWindowCache`` grows by ``step = 256`` during long-context prefill or
+    decode, every superseded buffer stays in the size-bucketed free cache and can never be
+    reused by the strictly larger allocation that replaced it.
+
+    Override via ``MLX_DSPARK_CACHE_LIMIT_MB`` (``0``/``off``/``false``/``none`` disables).
+    Returns the applied limit in bytes, or ``None`` if skipped or unsupported.
+    """
+    raw = os.environ.get("MLX_DSPARK_CACHE_LIMIT_MB", "").strip().lower()
+    if raw in ("0", "off", "false", "none"):
+        return None
+    if limit_mb is None:
+        if raw:
+            try:
+                parsed = int(raw)
+                if parsed <= 0:
+                    return None
+                limit_mb = parsed
+            except ValueError:
+                return None
+        else:
+            try:
+                mem_bytes = int(mx.device_info().get("memory_size") or 0)
+            except Exception:  # noqa: BLE001 — headless/mocked environment
+                mem_bytes = 0
+            if mem_bytes <= 0 or mem_bytes <= 26_000_000_000:
+                limit_mb = 512
+            elif mem_bytes <= 52_000_000_000:
+                limit_mb = 1024
+            else:
+                limit_mb = 2048
+    elif limit_mb <= 0:
+        return None
+    limit_bytes = int(limit_mb) * 1024 * 1024
+    try:
+        if hasattr(mx, "set_cache_limit"):
+            mx.set_cache_limit(limit_bytes)
+            return limit_bytes
+    except Exception:  # noqa: BLE001 — a hint, never a failure
+        return None
+    return None
+
+
 def apply_wired_limit() -> None:
     """Wire MLX's recommended working set (what mlx-lm's server does) so multi-GB weights
     stay resident under memory pressure instead of getting paged mid-generation.

@@ -133,6 +133,72 @@ class TestANEPrefill(unittest.TestCase):
         max_diff = float(mx.max(mx.abs(got.astype(mx.float32) - ref.astype(mx.float32))).item())
         self.assertLess(max_diff, 0.05)
 
+    def test_end_chunk_clears_scratch_buffers(self):
+        eng = self._require_ane()
+        mod = _qlinear(4096, 4096, bits=4, dtype=mx.bfloat16)
+        x = (mx.random.normal((1, 1024, 4096)) * 0.1).astype(mx.bfloat16)
+        mx.eval(x)
+        y = eng.matmul(mod, x)
+        self.assertIsNotNone(y)
+        mx.eval(y)
+        # Seed SDPA scratch dicts as well so we verify end_chunk() clears all of them.
+        eng._get_sdpa_out_buf(2)
+        eng._get_sdpa_kv_bufs(4096)
+        self.assertGreater(len(eng._out_bufs), 0)
+        self.assertGreater(len(eng._sdpa_out_bufs), 0)
+        self.assertGreater(len(eng._sdpa_kv_bufs), 0)
+        eng.end_chunk()
+        self.assertEqual(len(eng._out_bufs), 0)
+        self.assertEqual(len(eng._out_idx), 0)
+        self.assertEqual(len(eng._sdpa_out_bufs), 0)
+        self.assertEqual(len(eng._sdpa_out_idx), 0)
+        self.assertEqual(len(eng._sdpa_kv_bufs), 0)
+        self.assertEqual(len(eng._prefetched), 0)
+        self.assertIsNone(eng._last_inp_cache)
+
+    def test_prefill_sdpa_bit_exact_and_scoped_gate(self):
+        from mlx_dspark.sdpa_split import prefill_sdpa, prefill_sdpa_chunked
+
+        sc = 256 ** -0.5
+        q = (mx.random.normal((1, 4, 217, 256)) * 0.2).astype(mx.bfloat16)
+        k = (mx.random.normal((1, 2, 1024, 256)) * 0.2).astype(mx.bfloat16)
+        v = (mx.random.normal((1, 2, 1024, 256)) * 0.2).astype(mx.bfloat16)
+        mx.eval(q, k, v)
+        ref = mx.fast.scaled_dot_product_attention(q, k, v, scale=sc, mask="causal")
+        got = prefill_sdpa(q, k, v, scale=sc, block_size=64)
+        mx.eval(ref, got)
+        self.assertEqual(got.shape, ref.shape)
+        self.assertLess(float(mx.max(mx.abs(got.astype(mx.float32) - ref.astype(mx.float32))).item()), 1e-4)
+
+        # Gate check: fires when Hq * q_len * kv_len >= min_scores and kv_len > q_len > block_size.
+        hits = []
+        orig_sdpa = mx.fast.scaled_dot_product_attention
+
+        def spy(qq, kk, vv, *, scale, mask=None, sinks=None, **kw):
+            hits.append(int(qq.shape[2]))
+            return orig_sdpa(qq, kk, vv, scale=scale, mask=mask, sinks=sinks, **kw)
+
+        mx.fast.scaled_dot_product_attention = spy
+        try:
+            # Below min_scores -> single call untouched
+            with prefill_sdpa_chunked(block_size=64, min_scores=4 * 217 * 1024 + 1):
+                mx.eval(mx.fast.scaled_dot_product_attention(q, k, v, scale=sc, mask="causal"))
+            self.assertEqual(hits, [217])
+            # Equal kv_len == q_len -> single call untouched
+            hits.clear()
+            with prefill_sdpa_chunked(block_size=64, min_scores=1):
+                mx.eval(mx.fast.scaled_dot_product_attention(q, k[:, :, :217, :], v[:, :, :217, :], scale=sc, mask="causal"))
+            self.assertEqual(hits, [217])
+            # Above min_scores and kv_len > q_len > 64 -> split into 64, 64, 64, 25
+            hits.clear()
+            with prefill_sdpa_chunked(block_size=64, min_scores=4 * 217 * 1024):
+                out = mx.fast.scaled_dot_product_attention(q, k, v, scale=sc, mask="causal")
+                mx.eval(out)
+            self.assertEqual(hits, [64, 64, 64, 25])
+            self.assertLess(float(mx.max(mx.abs(out.astype(mx.float32) - ref.astype(mx.float32))).item()), 1e-4)
+        finally:
+            mx.fast.scaled_dot_product_attention = orig_sdpa
+
     def test_three_siblings_same_shape_no_aliasing(self):
         """Three lazy sibling projections sharing (m_ane, out_n) and x must not alias."""
         eng = self._require_ane()

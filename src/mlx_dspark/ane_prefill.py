@@ -786,16 +786,7 @@ class ANEPrefillEngine:
         k16_ane = mx.contiguous(keys[:, 2:, :kv_len, :].astype(mx.float16))
         v16_ane = mx.contiguous(values[:, 2:, :kv_len, :].astype(mx.float16))
 
-        # Additive FP16 causal masks per block (use -1e4 instead of -inf for ANE FP16 safety).
-        zero_f16 = mx.array(0.0, dtype=mx.float16)
-        neg_f16 = mx.array(-1e4, dtype=mx.float16)
-        masks: list[mx.array] = []
-        for b, kv_b in enumerate(block_kv_buckets):
-            s = b * 512
-            r_idx = mx.arange(prefix + s, prefix + s + 512, dtype=mx.int32)[:, None]
-            c_idx = mx.arange(kv_b, dtype=mx.int32)[None, :]
-            masks.append(mx.contiguous(mx.where(c_idx <= r_idx, zero_f16, neg_f16)))
-        mx.eval(q16_blocks, k16_ane, v16_ane, *masks)
+        mx.eval(q16_blocks, k16_ane, v16_ane)
 
         # Stage into persistent per-kv_b contiguous (2, kv_b, 256) buffers for SAME-ptr CoreML speed.
         kv_ptrs: dict[int, tuple[int, int]] = {}
@@ -816,22 +807,64 @@ class ANEPrefillEngine:
 
         slot_key, out_blocks = self._get_sdpa_out_buf(n_blocks)
 
-        # Launch GPU half (heads 0..7 via split256 + rem tail of heads 8..15) concurrently with ANE.
+        # Additive FP16 causal masks (use -1e4 instead of -inf for ANE FP16 safety),
+        # built and executed one 512-row block at a time alongside 128-row GPU sub-chunks
+        # to keep peak memory bounded instead of materializing all blocks/masks at once.
+        zero_f16 = mx.array(0.0, dtype=mx.float16)
+        neg_f16 = mx.array(-1e4, dtype=mx.float16)
         q_gpu, k_gpu, v_gpu = queries[:, :8], keys[:, :2], values[:, :2]
-        gpu_chunks = [
-            mx.fast.scaled_dot_product_attention(
-                q_gpu[:, :, s:min(s + 256, q_len), :],
-                k_gpu[:, :, :prefix + min(s + 256, q_len), :],
-                v_gpu[:, :, :prefix + min(s + 256, q_len), :],
-                scale=scale,
-                mask="causal",
+        q_base = _ptr_of(q16_blocks)
+        out_base = _ptr_of(out_blocks)
+        block_bytes = 8 * 512 * 256 * 2
+        gpu_parts: list[mx.array] = []
+        for b in range(n_blocks):
+            kv_b = block_kv_buckets[b]
+            b_start = b * 512
+            b_end = b_start + 512
+            r_idx = mx.arange(prefix + b_start, prefix + b_end, dtype=mx.int32)[:, None]
+            c_idx = mx.arange(kv_b, dtype=mx.int32)[None, :]
+            mask_b = mx.contiguous(mx.where(c_idx <= r_idx, zero_f16, neg_f16))
+            mx.eval(mask_b)
+
+            gpu_b_subs = [
+                mx.fast.scaled_dot_product_attention(
+                    q_gpu[:, :, s:min(s + 128, b_end), :],
+                    k_gpu[:, :, :prefix + min(s + 128, b_end), :],
+                    v_gpu[:, :, :prefix + min(s + 128, b_end), :],
+                    scale=scale,
+                    mask="causal",
+                )
+                for s in range(b_start, b_end, 128)
+            ]
+            mx.async_eval(*gpu_b_subs)
+
+            k_ptr_b, v_ptr_b = kv_ptrs[kv_b]
+            rc = self._lib.ane_sdpa_fp16(
+                block_handles[b],
+                q_base + b * block_bytes,
+                k_ptr_b,
+                v_ptr_b,
+                _ptr_of(mask_b),
+                out_base + b * block_bytes,
+                8, 2, 512, kv_b, 256,
             )
-            for s in range(0, q_len, 256)
-        ]
-        gpu_out = mx.concatenate(gpu_chunks, axis=2)
-        gpu_tasks = [gpu_out]
+            mx.eval(*gpu_b_subs)
+            if rc != 0:
+                return None
+            gpu_parts.extend(gpu_b_subs)
+
         gpu_tail = None
         if rem > 0:
+            gpu_tail_lo = [
+                mx.fast.scaled_dot_product_attention(
+                    q_gpu[:, :, s:min(s + 128, q_len), :],
+                    k_gpu[:, :, :prefix + min(s + 128, q_len), :],
+                    v_gpu[:, :, :prefix + min(s + 128, q_len), :],
+                    scale=scale,
+                    mask="causal",
+                )
+                for s in range(ane_q_len, q_len, 128)
+            ]
             gpu_tail = mx.fast.scaled_dot_product_attention(
                 queries[:, 8:, ane_q_len:, :],
                 keys[:, 2:, :kv_len, :],
@@ -839,28 +872,10 @@ class ANEPrefillEngine:
                 scale=scale,
                 mask="causal",
             )
-            gpu_tasks.append(gpu_tail)
-        mx.async_eval(*gpu_tasks)
+            mx.eval(*gpu_tail_lo, gpu_tail)
+            gpu_parts.extend(gpu_tail_lo)
 
-        q_base = _ptr_of(q16_blocks)
-        out_base = _ptr_of(out_blocks)
-        block_bytes = 8 * 512 * 256 * 2
-        for b in range(n_blocks):
-            kv_b = block_kv_buckets[b]
-            k_ptr_b, v_ptr_b = kv_ptrs[kv_b]
-            rc = self._lib.ane_sdpa_fp16(
-                block_handles[b],
-                q_base + b * block_bytes,
-                k_ptr_b,
-                v_ptr_b,
-                _ptr_of(masks[b]),
-                out_base + b * block_bytes,
-                8, 2, 512, kv_b, 256,
-            )
-            if rc != 0:
-                mx.eval(*gpu_tasks)
-                return None
-
+        gpu_out = mx.concatenate(gpu_parts, axis=2)
         ane_out = out_blocks.transpose(1, 0, 2, 3).reshape(1, 8, ane_q_len, 256).astype(queries.dtype)
         if gpu_tail is not None:
             ane_out = mx.concatenate([ane_out, gpu_tail], axis=2)
@@ -869,21 +884,21 @@ class ANEPrefillEngine:
         return y
 
     def end_chunk(self) -> None:
-        """Drop transient pre-dequantized weights and input cache between prefill chunks."""
+        """Drop transient pre-dequantized weights, input cache, and chunk-local scratch."""
         if self._pending_out:
             mx.eval(*self._pending_out.values())
             self._pending_out.clear()
         self._prefetched.clear()
         self._last_inp_cache = None
-
-    def release_scratch(self) -> None:
-        """Free reusable ANE output and SDPA staging buffers so steady decode RAM adds 0 bytes."""
-        self.end_chunk()
         self._out_bufs.clear()
         self._out_idx.clear()
         self._sdpa_out_bufs.clear()
         self._sdpa_out_idx.clear()
         self._sdpa_kv_bufs.clear()
+
+    def release_scratch(self) -> None:
+        """Free reusable ANE output and SDPA staging buffers so steady decode RAM adds 0 bytes."""
+        self.end_chunk()
 
     def detach_model(self) -> None:
         """Drop all strong references to model layers so Engine.close() can free weights."""

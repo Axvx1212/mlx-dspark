@@ -303,3 +303,187 @@ def test_restore_of_a_trimmed_window_then_one_row_round_matches_skipped_fresh_pa
     # and the round after that (another single row) still lands in order
     nxt = model.forward_hidden(block, mx.random.normal((1, 1, 2 * 32)), dcache, logits_start=1)
     assert nxt.shape == (1, 3, 32) and all(c.offset == n + 1 for c in dcache)
+
+
+def test_stream_proj_multichunk_parity_and_window_cleanup(monkeypatch):
+    """Full-attention DFlash head (``stream_proj=True``) across multiple prefill chunks with
+    ``prefill_marks`` ending at ``len(prompt) - 1``: matches ``greedy_generate`` exactly on
+    both cold Turn 1 and prefix-cache-restored Turn 2, skips redundant ``_mark(len(ids))``,
+    eagerly evaluates ``dcache``, and drops ``window.k`` after non-batched prefill while
+    leaving the checkpointed snapshot intact."""
+    import mlx.nn as nn
+    from test_tree import _tiny_dense, _Tok
+
+    from mlx_dspark import generate as gen
+    from mlx_dspark.target import Target
+
+    monkeypatch.setattr(gen, "PREFILL_CHUNK", 5)
+    t = Target(_tiny_dense(), tokenizer=None)
+    cfg = DFlashConfig(
+        hidden_size=t.model.args.hidden_size,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=t.model.args.hidden_size // 2,
+        intermediate_size=t.model.args.hidden_size * 2,
+        vocab_size=t.model.args.vocab_size,
+        rms_norm_eps=1e-6,
+        rope_theta=1e4,
+        max_position_embeddings=512,
+        block_size=4,
+        target_layer_ids=(0, 1),
+        num_target_layers=2,
+        mask_token_id=3,
+        layer_types=("sliding_attention", "full_attention"),
+        sliding_window=8,
+    )
+    drafter = DFlashDraftModel(cfg)
+    drafter.bind(t.model)
+    mx.eval(drafter.parameters())
+
+    # Spy on dcache eval by wrapping append_ctx to confirm it's invoked per chunk and eval'd.
+    orig_append = drafter.append_ctx
+    eval_seen = []
+
+    def spy_append(h, dcache):
+        orig_append(h, dcache)
+        eval_seen.append(dcache[-1].rows)
+
+    monkeypatch.setattr(drafter, "append_ctx", spy_append)
+    pc = PrefixCache(t.make_cache, drafter.make_ctx_cache, min_reuse=4, checkpoint=True)
+
+    prompt1 = [3 + (i * 7) % 40 for i in range(17)]
+    stable1 = len(prompt1) - 1
+    marks1 = [8, stable1]
+    seen_marks = []
+
+    def on_prefill1(c, x, pos):
+        seen_marks.append(pos)
+        if pos == stable1:
+            pc.checkpoint(c, x, pos, prompt1)
+        else:
+            pc.rung(c, pos)
+
+    c1, x1, r1 = pc.acquire(prompt1)
+    assert r1 == 0
+    ref1 = gen.greedy_generate(t, _Tok(), prompt_ids=prompt1, max_new_tokens=16).token_ids
+    res1 = gen.dflash_generate(
+        t, _Tok(), drafter, prompt_ids=prompt1, cache=c1, ctx_caches=x1, reuse_len=r1,
+        max_new_tokens=16, max_draft_tokens=3, prefill_marks=marks1, on_prefill=on_prefill1,
+    )
+    assert res1.token_ids == ref1
+    assert seen_marks == marks1                 # skipped redundant _mark(len(ids))
+    assert x1[0].k is None                      # dropped from live handle after prefill
+    assert pc._slots[0].snapshot[1][0][0].shape[1] == stable1   # snapshot intact!
+    assert len(eval_seen) >= 3                  # appended incrementally across chunks
+
+    # Turn 2 extends prompt1 -> hits checkpoint at stable1, restores full-attn window, matches greedy.
+    prompt2 = prompt1 + [11, 13, 17, 19, 23, 29]
+    stable2 = len(prompt2) - 1
+    seen_marks.clear()
+
+    def on_prefill2(c, x, pos):
+        seen_marks.append(pos)
+        if pos == stable2:
+            pc.checkpoint(c, x, pos, prompt2)
+
+    c2, x2, r2 = pc.acquire(prompt2)
+    assert r2 == stable1
+    ref2 = gen.greedy_generate(t, _Tok(), prompt_ids=prompt2, max_new_tokens=16).token_ids
+    res2 = gen.dflash_generate(
+        t, _Tok(), drafter, prompt_ids=prompt2, cache=c2, ctx_caches=x2, reuse_len=r2,
+        max_new_tokens=16, max_draft_tokens=3, prefill_marks=[stable2], on_prefill=on_prefill2,
+    )
+    assert res2.token_ids == ref2
+    assert seen_marks == [stable2]
+    assert x2[0].k is None
+    assert pc._slots[0].snapshot[1][0][0].shape[1] == stable2
+
+
+def test_checkpoint_frees_old_snapshot_before_copy_and_dflash_ctx_zero_copy(monkeypatch):
+    """``checkpoint()`` releases the superseded slot's snapshot before calling ``_snapshot``,
+    and ``DFlashCtxWindow`` round-trips zero-copy through ``_snapshot``/``_restore`` while
+    ``trim_to()`` stays isolated."""
+    from mlx_dspark import prefix_cache as pc_mod
+
+    w = DFlashCtxWindow(cap=None)
+    rows = mx.random.normal((1, 12, 4))
+    mx.eval(rows)
+    w.set(rows, end=12)
+    snap = _snapshot([FakeKV(offset=12)], [w])
+    # Zero-copy: snapshot retains the exact immutable array reference.
+    assert snap[1][0][0] is w.k
+    _c, ctx = _restore(lambda: [FakeKV()], lambda: [DFlashCtxWindow(cap=None)], snap)
+    assert ctx[0].k is w.k
+    ctx[0].trim_to(5)
+    assert w.rows == 12 and ctx[0].rows == 5
+
+    # Verify old.snapshot is cleared before _snapshot() runs on extension.
+    pc = PrefixCache(lambda: [FakeKV()], lambda: [DFlashCtxWindow(cap=None)],
+                     min_reuse=2, checkpoint=True)
+    p1 = list(range(10))
+    w1 = DFlashCtxWindow(cap=None)
+    w1.set(mx.random.normal((1, 8, 4)), end=8)
+    pc.checkpoint([FakeKV(offset=8)], [w1], 8, p1)
+    old_slot = pc._slots[0]
+    old_snap_during_call = []
+    real_snap = pc_mod._snapshot
+
+    def spy_snap(cache, ctx):
+        old_snap_during_call.append(old_slot.snapshot)
+        return real_snap(cache, ctx)
+
+    monkeypatch.setattr(pc_mod, "_snapshot", spy_snap)
+    p2 = p1 + [10, 11, 12, 13]
+    w2 = DFlashCtxWindow(cap=None)
+    w2.set(mx.random.normal((1, 12, 4)), end=12)
+    pc.checkpoint([FakeKV(offset=12)], [w2], 12, p2)
+    assert old_snap_during_call == [None]
+    assert len(pc._slots) == 1 and len(pc._slots[0].tokens) == 12
+
+
+def test_checkpoint_extension_reclaims_superseded_snapshot_without_gc():
+    """Superseded snapshots and rung captures must be freed by CPython refcounting alone
+    (no recursive closure cycle in ``_eval_tree`` pinning old arrays until gen-2 GC)."""
+    import gc
+
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    def mk():
+        return [KVCache(), ArraysCache(size=2)]
+
+    def fill(c, n):
+        add = n - c[0].offset
+        if add > 0:
+            k = mx.zeros((1, 4, add, 64), dtype=mx.bfloat16)
+            v = mx.zeros((1, 4, add, 64), dtype=mx.bfloat16)
+            c[0].update_and_fetch(k, v)
+        c[1][0] = mx.zeros((1, 3, 256), dtype=mx.bfloat16)
+        c[1][1] = mx.zeros((1, 8, 64, 64), dtype=mx.float32)
+        mx.eval([x.state for x in c])
+
+    pc = PrefixCache(mk, lambda: [DFlashCtxWindow(cap=None)], min_reuse=4, checkpoint=True)
+    gc.collect()
+    mx.clear_cache()
+    base_mem = mx.get_active_memory()
+    gc.disable()
+    try:
+        prompt = []
+        for step, target_len in enumerate((1024, 2048, 3072)):
+            prompt = prompt[:-1] + list(range(step * 10000, step * 10000 + target_len - max(0, len(prompt) - 1)))
+            c, x, _ = pc.acquire(prompt)
+            fill(c, len(prompt) - 1)
+            w = mx.zeros((1, len(prompt) - 1, 1024), dtype=mx.bfloat16)
+            mx.eval(w)
+            x[0].set(w, end=len(prompt) - 1)
+            pc.checkpoint(c, x, len(prompt) - 1, prompt)
+            del c, x, w
+        mx.synchronize()
+        mx.clear_cache()
+        active_no_gc = mx.get_active_memory() - base_mem
+        expected = pc._slot_ram_bytes(pc._slots[0])
+        assert active_no_gc <= expected * 1.15, (
+            f"active={active_no_gc} > 1.15 * expected={expected} without GC"
+        )
+    finally:
+        gc.enable()

@@ -126,17 +126,57 @@ if launchctl print "gui/$UID_NUM/local.inkling-mlx.router" >/dev/null 2>&1; then
   done
 fi
 
-launchctl bootstrap "gui/$UID_NUM" "$PLIST_PATH"
-launchctl kickstart -k "gui/$UID_NUM/local.inkling-mlx.router"
+# Ensure port 18128 is released (clears any orphaned mlx-router.py left outside launchd)
+for _ in $(seq 1 12); do
+  if ! lsof -tiTCP:18128 -sTCP:LISTEN >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.25
+done
+ORPHANS="$(lsof -tiTCP:18128 -sTCP:LISTEN 2>/dev/null || true)"
+if [[ -n "$ORPHANS" ]]; then
+  for pid in $ORPHANS; do
+    owner="$(ps -o uid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+    cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
+    if [[ "$owner" == "$UID_NUM" && "$cmd" == *"mlx-router.py"* ]]; then
+      kill -TERM "$pid" 2>/dev/null || true
+    fi
+  done
+  for _ in $(seq 1 8); do
+    if ! lsof -tiTCP:18128 -sTCP:LISTEN >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.25
+  done
+  ORPHANS="$(lsof -tiTCP:18128 -sTCP:LISTEN 2>/dev/null || true)"
+  if [[ -n "$ORPHANS" ]]; then
+    for pid in $ORPHANS; do
+      owner="$(ps -o uid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+      cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
+      if [[ "$owner" == "$UID_NUM" && "$cmd" == *"mlx-router.py"* ]]; then
+        kill -KILL "$pid" 2>/dev/null || true
+      fi
+    done
+    sleep 0.25
+  fi
+fi
 
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-  if curl -fsS http://127.0.0.1:18128/health >/dev/null 2>&1; then
+launchctl bootstrap "gui/$UID_NUM" "$PLIST_PATH"
+sleep 0.5
+if ! launchctl print "gui/$UID_NUM/local.inkling-mlx.router" 2>/dev/null | grep -q "pid = "; then
+  launchctl kickstart "gui/$UID_NUM/local.inkling-mlx.router"
+fi
+
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  if curl -fsS http://127.0.0.1:18128/health >/dev/null 2>&1 \
+     && launchctl print "gui/$UID_NUM/local.inkling-mlx.router" 2>/dev/null | grep -q "pid = "; then
     echo "[done] local.inkling-mlx.router listening on http://127.0.0.1:18128"
     exit 0
   fi
   sleep 0.25
 done
 
-echo "ERROR: router did not respond on :18128 in time; check $LOG_PATH" >&2
+echo "ERROR: router did not respond cleanly under launchd on :18128; check $LOG_PATH" >&2
+launchctl print "gui/$UID_NUM/local.inkling-mlx.router" 2>&1 | head -n 30 || true
 tail -n 30 "$LOG_PATH" 2>/dev/null || true
 exit 1

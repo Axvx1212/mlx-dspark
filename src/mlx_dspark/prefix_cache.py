@@ -183,26 +183,36 @@ def _copy_tree(v):
     return v
 
 
+def _collect_arrays(v, out: list) -> None:
+    if isinstance(v, mx.array):
+        out.append(v)
+    elif isinstance(v, (list, tuple)):
+        for y in v:
+            _collect_arrays(y, out)
+
+
 def _eval_tree(v, out=None):
     """Materialize every mx.array in a copied tree now — a bounded memcpy at capture time
     beats a deferred one that would otherwise land inside a later request's TTFT (and keep
     the source buffers pinned in the meantime)."""
-    arrs = []
-    def walk(x):
-        if isinstance(x, mx.array):
-            arrs.append(x)
-        elif isinstance(x, (list, tuple)):
-            for y in x:
-                walk(y)
-    walk(v)
+    arrs: list = []
+    _collect_arrays(v, arrs)
     if arrs:
         mx.eval(arrs)
     return v
 
 
+def _is_immutable_ctx(c) -> bool:
+    """True for ctx holders whose backing arrays are never mutated in place (safe zero-copy)."""
+    return type(c).__name__ == "DFlashCtxWindow"
+
+
 def _snapshot(cache, ctx):
     snap = [(_copy_tree(c.state), _meta(c)) for c in cache]
-    snap_ctx = None if ctx is None else [(_copy_tree(c.k), _copy_tree(c.v)) for c in ctx]
+    snap_ctx = None if ctx is None else [
+        (c.k, c.v) if _is_immutable_ctx(c) else (_copy_tree(c.k), _copy_tree(c.v))
+        for c in ctx
+    ]
     _eval_tree([s for s, _ in snap])
     if snap_ctx is not None:
         _eval_tree(snap_ctx)
@@ -239,7 +249,10 @@ def _restore(make_cache, make_ctx, snapshot):
     if snap_ctx is not None and make_ctx is not None:
         ctx = make_ctx()
         for c, (k, v) in zip(ctx, snap_ctx):
-            c.k, c.v = _copy_tree(k), _copy_tree(v)
+            if _is_immutable_ctx(c):
+                c.k, c.v = k, v
+            else:
+                c.k, c.v = _copy_tree(k), _copy_tree(v)
     return cache, ctx
 
 
@@ -659,9 +672,11 @@ class PrefixCache:
             return
         nontrim = [i for i, c in enumerate(cache) if not _layer_trimmable(c)]
         last_fold = None
-        for old in [s for s in self._slots
-                    if s.is_checkpoint and len(s.tokens) < n_prompt
-                    and tokens[:len(s.tokens)] == s.tokens]:
+        olds = [s for s in self._slots
+                if s.is_checkpoint and len(s.tokens) < n_prompt
+                and tokens[:len(s.tokens)] == s.tokens]
+        old = snap = None
+        for old in olds:
             # this prompt extends `old`'s boundary: keep its ladder, demote its boundary to
             # a rung (its non-trimmable states are already in its snapshot), free the rest.
             # A spilled `old` is read back first; if that fails it is just dropped.
@@ -675,10 +690,16 @@ class PrefixCache:
             if b >= self.min_reuse and b not in rungs:
                 snap, _ = old.snapshot
                 rungs[b] = [(i, snap[i][0], snap[i][1]) for i in old.nontrim]
+                snap = None
             if b in rungs and (last_fold is None or b > last_fold):
                 last_fold = b                    # the request this prompt directly extends
+            old.snapshot = None
+            old.rungs = {}
             self._slots.remove(old)
             self._evict(old)
+        # Drop superseded slots before _snapshot() copies the live cache (avoids 3x peak).
+        olds.clear()
+        old = snap = None
         slot = _Slot(tokens, None, None, self._next_sid, snapshot=_snapshot(cache, ctx),
                      rungs=rungs, nontrim=nontrim)
         slot.last_fold = last_fold               # set before _cap_rungs, which protects it

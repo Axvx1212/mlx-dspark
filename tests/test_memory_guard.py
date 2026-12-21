@@ -350,3 +350,87 @@ def test_engine_shed_hook_releases_ane_scratch_on_warn_and_models_on_critical():
         assert eng.ane_prefill_suspended is True
     finally:
         gen.ANE_PREFILL, gen.CPU_SPLIT = saved_ane, saved_cpu
+
+
+def test_maybe_resume_ane_requires_normal_pressure_and_rearm(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from mlx_dspark import generate as gen
+    from mlx_dspark import server as srv
+
+    prepared = []
+
+    class _FakeANE:
+        def prepare_for_model(self, model):
+            prepared.append(model)
+            return True
+
+    fake_ane = _FakeANE()
+    now = [1000.0]
+    mem = [{"pressure": "normal", "free_percent": 60}]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(srv, "system_memory", lambda: mem[0])
+    saved_ane = gen.ANE_PREFILL
+    try:
+        gen.ANE_PREFILL = None
+        eng = SimpleNamespace(
+            ane_prefill=False,
+            ane_prefill_suspended=True,
+            _ane_engine=fake_ane,
+            _ane_suspended_at=950.0,
+            memory_guard=SimpleNamespace(level="normal", rearm_s=120.0),
+            target=SimpleNamespace(model="toy-model"),
+        )
+        # Inside re-arm window -> stays suspended
+        assert srv.Engine._maybe_resume_ane(eng) is False
+        assert eng.ane_prefill_suspended is True and gen.ANE_PREFILL is None
+
+        # Past re-arm window, but guard still sees warn -> stays suspended
+        now[0] = 1100.0
+        eng.memory_guard.level = "warn"
+        assert srv.Engine._maybe_resume_ane(eng) is False
+        assert eng.ane_prefill_suspended is True
+
+        # Guard normal, but OS free_percent too low -> stays suspended
+        eng.memory_guard.level = "normal"
+        mem[0] = {"pressure": "normal", "free_percent": 20}
+        assert srv.Engine._maybe_resume_ane(eng) is False
+        assert eng.ane_prefill_suspended is True
+
+        # Pressure normal, free >= 35%, past rearm_s -> resumes ANE cleanly
+        mem[0] = {"pressure": "normal", "free_percent": 50}
+        assert srv.Engine._maybe_resume_ane(eng) is True
+        assert prepared == ["toy-model"]
+        assert gen.ANE_PREFILL is fake_ane
+        assert eng.ane_prefill is True
+        assert eng.ane_prefill_suspended is False
+        assert eng._ane_suspended_at is None
+    finally:
+        gen.ANE_PREFILL = saved_ane
+
+
+def test_apply_cache_limit_env_and_auto_sizing(monkeypatch):
+    import mlx.core as mx
+
+    from mlx_dspark import load as ld
+
+    calls = []
+    monkeypatch.setattr(mx, "set_cache_limit", lambda n: calls.append(n) or 0)
+
+    # Env override disables
+    monkeypatch.setenv("MLX_DSPARK_CACHE_LIMIT_MB", "0")
+    assert ld.apply_cache_limit() is None and calls == []
+
+    # Env override sets explicit MB
+    monkeypatch.setenv("MLX_DSPARK_CACHE_LIMIT_MB", "256")
+    assert ld.apply_cache_limit() == 256 * 1024 * 1024
+    assert calls[-1] == 256 * 1024 * 1024
+
+    # Auto-sizing by unified memory
+    monkeypatch.delenv("MLX_DSPARK_CACHE_LIMIT_MB", raising=False)
+    for mem_gb, want_mb in ((16, 512), (32, 1024), (64, 2048)):
+        monkeypatch.setattr(mx, "device_info", lambda g=mem_gb: {"memory_size": g * 1024**3})
+        got = ld.apply_cache_limit()
+        assert got == want_mb * 1024 * 1024
+        assert calls[-1] == want_mb * 1024 * 1024

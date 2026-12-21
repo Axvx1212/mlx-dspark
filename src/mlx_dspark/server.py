@@ -51,7 +51,7 @@ from .generate import (
     greedy_generate,
     speculative_generate,
 )
-from .load import apply_wired_limit, load_dflash, load_drafter, load_target, resolve_mode
+from .load import apply_cache_limit, apply_wired_limit, load_dflash, load_drafter, load_target, resolve_mode
 from .lookup import lookup_generate
 from .prefix_cache import PrefixCache, _lcp, target_cache_reusable
 from .roofline import (
@@ -474,6 +474,8 @@ class Engine:
         self.cpu_split_suspended = None                    # the config the memory guard turned off (#31)
         self.ane_prefill = ane_prefill                     # prefill ANE+GPU hybrid co-prefill active
         self.ane_prefill_suspended = False                 # set when memory guard suspends ANE
+        self._ane_engine = None                            # retained for recovery after transient CRITICAL
+        self._ane_suspended_at: float | None = None
         #   (i.e. the per-shape probe admitted ≥1 shape AND it wasn't forced off) — reported
         #   in /health so a client can see the knob, and so issue-#14-style A/Bs are possible
         self.warmup_enabled = False                        # set by load(); drives the `cold` flag
@@ -788,6 +790,7 @@ class Engine:
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlx-gen")
 
         def _load_models():
+            apply_cache_limit()
             tgt, tok = load_target(target_repo, require_tap=mode in ("dspark", "dflash"),
                                    kv_bits=kv_bits, target_bits=target_bits,
                                    on_progress=on_progress)
@@ -985,6 +988,10 @@ class Engine:
         eng.warmup_enabled = warmup
         eng.load_notes = load_notes
         eng.machine = machine
+        if ane_active:
+            from . import generate as _gen
+
+            eng._ane_engine = _gen.ANE_PREFILL
         # Build the streaming detokenizer's prototype now (one pass over the vocabulary,
         # ~0.2 s on a 200k one) so the first streamed request does not pay for it; every
         # request then takes a copy (generate._make_detokenizer).
@@ -1049,6 +1056,8 @@ class Engine:
                 # handles alone let its next chunk reload them (ane.suspend refuses to).
                 with contextlib.suppress(Exception):
                     ane.suspend()
+                self._ane_engine = ane
+                self._ane_suspended_at = time.monotonic()
                 _wg.suspend_offload(ane=True)
                 _gen.ANE_PREFILL = None
                 self.ane_prefill = False
@@ -1058,6 +1067,35 @@ class Engine:
                 with contextlib.suppress(Exception):
                     ane.release_scratch()
         return out
+
+    def _maybe_resume_ane(self) -> bool:
+        """Resume ANE co-prefill after a transient CRITICAL shed once pressure has
+        recovered to normal past the guard's re-arm window with adequate free memory."""
+        if (not getattr(self, "ane_prefill_suspended", False)
+                or getattr(self, "_ane_engine", None) is None
+                or getattr(self, "memory_guard", None) is None):
+            return False
+        guard = self.memory_guard
+        if guard.level != "normal":
+            return False
+        suspended_at = getattr(self, "_ane_suspended_at", None)
+        if suspended_at is None or time.monotonic() - suspended_at < guard.rearm_s:
+            return False
+        mem = system_memory()
+        if mem.get("pressure") != "normal" or (mem.get("free_percent") or 0) < 35:
+            return False
+        from . import generate as _gen
+
+        eng = self._ane_engine
+        if not eng.prepare_for_model(self.target.model):
+            return False
+        _gen.ANE_PREFILL = eng
+        self.ane_prefill = True
+        self.ane_prefill_suspended = False
+        self._ane_suspended_at = None
+        print("[serve] memory guard: pressure normal — ANE co-prefill resumed",
+              file=sys.stderr, flush=True)
+        return True
 
     @property
     def active_requests(self) -> int:
@@ -1217,6 +1255,7 @@ class Engine:
         recorder, the prefix-cache plan (caches, reused length, where to snapshot), the
         depth-adjusted cap and the prefill-progress hook. :meth:`_generate_impl_inner` runs a
         loop on it; a batched session (:class:`BatchEngine`) keeps one per request."""
+        self._maybe_resume_ane()
         recorder = RoundRecorder(self.rounds, uuid.uuid4().hex[:8], self.mode)
         on_round = self._with_slow_round_log(recorder, len(prompt_ids))
         # Per-request facts for spec_info: TTFT (first streamed text, engine-side — the

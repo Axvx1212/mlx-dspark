@@ -408,18 +408,11 @@ def wide_matmul(min_rows: int | None, shapes=None, cpu_split: dict | None = None
                         and int(keys.shape[2]) > L >= 1024):
                     output = eng.sdpa(queries, keys, values, scale=self.scale)
                     if output is None:
-                        prefix = int(keys.shape[2]) - L
-                        chunks = []
-                        for s in range(0, L, 256):
-                            e = min(s + 256, L)
-                            chunks.append(mx.fast.scaled_dot_product_attention(
-                                queries[:, :, s:e, :],
-                                keys[:, :, :prefix + e, :],
-                                values[:, :, :prefix + e, :],
-                                scale=self.scale,
-                                mask="causal",
-                            ))
-                        output = mx.concatenate(chunks, axis=2)
+                        from .sdpa_split import prefill_sdpa
+
+                        output = prefill_sdpa(
+                            queries, keys, values, scale=self.scale, block_size=64,
+                        )
                 else:
                     output = _sdpa(queries, keys, values, cache=cache, scale=self.scale, mask=mask)
                 out_gated = output.transpose(0, 2, 1, 3).reshape(B, L, -1) * mx.sigmoid(gate)
