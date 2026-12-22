@@ -285,6 +285,30 @@ def _dcache_snap_bytes(dsnap: dict | None) -> int:
     return total
 
 
+def _detach_trimmed_slices(cache, ctx) -> None:
+    """Copy strided KV slices into tight buffers so a spilled slot's parent MTLBuffers
+    can be freed before prefill starts. Evaluates one layer at a time."""
+    for c in cache or ():
+        if _is_exact_kv_layer(c) and c.keys is not None and c.values is not None:
+            k = mx.contiguous(c.keys)
+            v = mx.contiguous(c.values)
+            mx.eval(k, v)
+            c.keys, c.values = k, v
+    if ctx:
+        dsnap = getattr(ctx[0], "_dcache_snap", None)
+        if isinstance(dsnap, dict) and isinstance(dsnap.get("layers"), list):
+            detached = []
+            for k, v, off, ms in dsnap["layers"]:
+                if isinstance(k, mx.array) and isinstance(v, mx.array):
+                    kc = mx.contiguous(k)
+                    vc = mx.contiguous(v)
+                    mx.eval(kc, vc)
+                    detached.append((kc, vc, off, ms))
+                else:
+                    detached.append((k, v, off, ms))
+            dsnap["layers"] = detached
+
+
 def _cap_protected(positions: set[int]) -> set[int]:
     """Keep at most 2 protected rungs per slot (lowest system boundary + highest anchor)."""
     if len(positions) <= 2:
@@ -420,6 +444,7 @@ _SPILL_FORMAT = 2
 _PERSIST_FORMAT = 2
 _DEFAULT_MAX_PERSIST_BYTES = 2 * 1024 ** 3
 _SPILL_RETRY_S = 60.0               # pause after a failed write (see PrefixCache._maybe_spill)
+_BRANCH_SPILL_MIN_TAIL_TOKENS = 8192
 
 
 def _pid_alive(pid: int) -> bool:
@@ -636,7 +661,8 @@ class PrefixCache:
              **(spill_ident or {})}, sort_keys=True, default=str))
         self._spill_owner = secrets.token_hex(8)
         self.spill_stats = {"spills": 0, "spill_failures": 0, "reloads": 0,
-                            "reload_failures": 0, "bytes_written": 0}
+                            "reload_failures": 0, "bytes_written": 0,
+                            "spill_seconds": 0.0, "reload_seconds": 0.0}
         self.spill_last_error: str | None = None
         self._spill_logged: set = set()
         self._clock = time.monotonic
@@ -723,6 +749,10 @@ class PrefixCache:
                         with contextlib.suppress(OSError):
                             os.utime(mpath, None)
                 self._maybe_spill()
+                if best_rung is not None and self._maybe_spill_diverged(best, best_len):
+                    _detach_trimmed_slices(cache, ctx)
+                    with contextlib.suppress(Exception):
+                        mx.clear_cache()
                 self.hits += 1
                 self.reused_tokens += best_len
                 return cache, ctx, best_len
@@ -737,6 +767,9 @@ class PrefixCache:
             self.hits += 1
             self.reused_tokens += best_len
             return cache, ctx, best_len
+        self._maybe_spill()
+        if self._slots:
+            self._maybe_spill_diverged(self._slots[0], 0)
         return self.make_cache(), (self.make_ctx() if self.make_ctx else None), 0
 
     def _best_match(self, prompt_ids: list[int]):
@@ -1164,6 +1197,39 @@ class PrefixCache:
         self._remove_spill_files(*self._spill_paths(slot.sid),
                                  self._checkpoint_spill_path(slot.sid))
 
+    def _spill_slot(self, slot: _Slot) -> bool:
+        if slot.persistent and not slot.rungs and self._persist_files_exist(slot.persist_key):
+            slot.snapshot = None
+            slot.dcache_snap = None
+            slot.spilled = True
+            return True
+        if slot.is_checkpoint:
+            ok = self._save_checkpoint_spill(slot)
+        else:
+            ok = self._save_spill(slot)
+        if not ok:
+            self._spill_paused_until = self._clock() + _SPILL_RETRY_S
+            return False
+        return True
+
+    def _maybe_spill_diverged(self, slot: _Slot | None, reuse_len: int) -> bool:
+        """Spill an oversized index-0 slot before prefill when a request branches well below
+        its end (or misses completely) while over the RAM budget."""
+        if (slot is None or slot.spilled or slot.borrowed is not None
+                or self.max_ram_bytes <= 0 or self._spill is None
+                or self._clock() < self._spill_paused_until):
+            return False
+        if len(slot.tokens) - int(reuse_len) <= _BRANCH_SPILL_MIN_TAIL_TOKENS:
+            return False
+        total = sum(self._slot_ram_bytes(s) for s in self._slots)
+        if total <= self.max_ram_bytes:
+            return False
+        if not self._spill_slot(slot):
+            return False
+        with contextlib.suppress(Exception):
+            mx.clear_cache()
+        return True
+
     def _maybe_spill(self) -> None:
         """Spill least-recent in-RAM slots to SSD until the RAM total fits the budget. The
         newest slot (index 0) always stays in RAM, so a multi-turn follow-up reuses it
@@ -1183,19 +1249,7 @@ class PrefixCache:
             nbytes = sizes[id(slot)]
             if slot.spilled or not nbytes or slot.borrowed is not None:
                 continue
-            if slot.persistent and not slot.rungs and self._persist_files_exist(slot.persist_key):
-                slot.snapshot = None
-                slot.dcache_snap = None
-                slot.spilled = True
-                total -= nbytes
-                freed = True
-                continue
-            if slot.is_checkpoint:
-                ok = self._save_checkpoint_spill(slot)
-            else:
-                ok = self._save_spill(slot)
-            if not ok:
-                self._spill_paused_until = self._clock() + _SPILL_RETRY_S
+            if not self._spill_slot(slot):
                 break
             total -= nbytes
             freed = True
@@ -1278,6 +1332,7 @@ class PrefixCache:
         arrays from RAM. On any failure the slot is left as it was (still in RAM), partial
         files are removed, and this returns False. Never raises."""
         path = self._checkpoint_spill_path(slot.sid)
+        t0 = self._clock()
         try:
             arrs: dict[str, mx.array] = {}
             snap, snap_ctx = slot.snapshot
@@ -1315,6 +1370,7 @@ class PrefixCache:
         slot.spilled = True
         self.spill_stats["spills"] += 1
         self.spill_stats["bytes_written"] += nbytes
+        self.spill_stats["spill_seconds"] += max(0.0, self._clock() - t0)
         return True
 
     def _load_checkpoint_spill(self, slot: _Slot, fold: bool = False) -> bool:
@@ -1327,6 +1383,7 @@ class PrefixCache:
         if slot.persistent:
             return self._load_persistent_slot(slot, fold=fold)
         path = self._checkpoint_spill_path(slot.sid)
+        t0 = self._clock()
         try:
             arrs, meta = mx.load(path, return_metadata=True)
             manifest = json.loads((meta or {})["manifest"])
@@ -1360,6 +1417,7 @@ class PrefixCache:
         slot.rung_positions = sorted(rungs)
         slot.spilled = False
         self.spill_stats["reloads"] += 1
+        self.spill_stats["reload_seconds"] += max(0.0, self._clock() - t0)
         return True
 
     # -- persistent cross-restart static-prefix cache --
@@ -1583,6 +1641,7 @@ class PrefixCache:
         if not self.persist_dir or not slot.persist_key:
             return False
         mpath, spath = self._persist_paths(slot.persist_key)
+        t0 = self._clock()
         try:
             with open(mpath, encoding="utf-8") as f:
                 manifest = json.load(f)
@@ -1618,12 +1677,14 @@ class PrefixCache:
         slot.spilled = False
         self.persist_reloads += 1
         self.spill_stats["reloads"] += 1
+        self.spill_stats["reload_seconds"] += max(0.0, self._clock() - t0)
         return True
 
     def _save_spill(self, slot: _Slot) -> bool:
         """Trim-mode counterpart of :meth:`_save_checkpoint_spill`, same contract: target KV
         via mlx-lm's ``save_prompt_cache``, drafter ctx as safetensors."""
         tpath, cpath = self._spill_paths(slot.sid)
+        t0 = self._clock()
         try:
             from mlx_lm.models.cache import save_prompt_cache
 
@@ -1649,12 +1710,14 @@ class PrefixCache:
         slot.spilled = True
         self.spill_stats["spills"] += 1
         self.spill_stats["bytes_written"] += nbytes
+        self.spill_stats["spill_seconds"] += max(0.0, self._clock() - t0)
         return True
 
     def _load_spill(self, slot: _Slot):
         """Trim-mode counterpart of :meth:`_load_checkpoint_spill`: ``(cache, ctx)`` back in
         RAM, or ``(None, None)`` (a miss) on any failure. Never raises."""
         tpath, cpath = self._spill_paths(slot.sid)
+        t0 = self._clock()
         try:
             from mlx_lm.models.cache import load_prompt_cache
 
@@ -1679,6 +1742,7 @@ class PrefixCache:
         slot.cache, slot.ctx = cache, ctx     # back in RAM
         slot.spilled = False
         self.spill_stats["reloads"] += 1
+        self.spill_stats["reload_seconds"] += max(0.0, self._clock() - t0)
         return cache, ctx
 
     def _clear_spill_files(self) -> None:

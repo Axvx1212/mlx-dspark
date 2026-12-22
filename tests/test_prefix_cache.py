@@ -1680,3 +1680,263 @@ def test_persistent_prefix_lru_mtime_on_reload_and_old_format_pruning(tmp_path):
     assert pc3._persist_dir_bytes() == 0
     _save(pc3, seq_a)
     assert pc3._persist_dir_bytes() > 0
+
+
+def _make_hybrid_slot(pc: PrefixCache, prompt: list[int], rung_pos: int | None = None,
+                      *, borrow_kv: bool = False):
+    """Populate a deterministic 10k-scale hybrid checkpoint slot (KVCache + ArraysCache)."""
+    cache, _, _ = pc.acquire(prompt)
+    n = len(prompt)
+    # Use small [1, 1, n, 4] KV tensors keyed by token id so trimming bugs show up immediately.
+    toks = mx.array(prompt, dtype=mx.float32)
+    k = mx.stack([toks, toks + 0.25, toks + 0.5, toks + 0.75], axis=-1).reshape(1, 1, n, 4)
+    v = mx.stack([toks * 2.0, toks * 2.0 + 1.0, -toks, toks * 0.5], axis=-1).reshape(1, 1, n, 4)
+    if rung_pos is not None:
+        cache[0].update_and_fetch(k[:, :, :rung_pos, :], v[:, :, :rung_pos, :])
+        cache[1][0] = mx.array([[[float(prompt[rung_pos - 1]), float(rung_pos), 1.0, -1.0]]])
+        mx.eval(_arrays([c.state for c in cache]))
+        pc.rung(cache, rung_pos, protected=True)
+        cache[0].update_and_fetch(k[:, :, rung_pos:, :], v[:, :, rung_pos:, :])
+        cache[1][0] = mx.array([[[float(prompt[-1]), float(n), 2.0, -2.0]]])
+    else:
+        cache[0].update_and_fetch(k, v)
+        cache[1][0] = mx.array([[[float(prompt[-1]), float(n), 2.0, -2.0]]])
+    mx.eval(_arrays([c.state for c in cache]))
+    pc.checkpoint(cache, None, n, prompt, borrow_kv=borrow_kv)
+    return k, v
+
+
+def test_diverged_branch_spills_before_prefill_and_detaches(tmp_path):
+    """Branching >8,192 tokens below the index-0 slot while over the RAM budget spills the
+    old slot inside acquire() before prefill, detaches strided KV slices, and records timing."""
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    def mk():
+        return [KVCache(), ArraysCache(size=1)]
+
+    pc = PrefixCache(
+        mk, min_reuse=16, checkpoint=True, slots=2,
+        l2_dir=str(tmp_path / "spill"), max_ram_bytes=1,
+    )
+    seq_a = list(range(10_000))
+    k_ref, _ = _make_hybrid_slot(pc, seq_a, rung_pos=512)
+    slot_a = pc._slots[0]
+    assert not slot_a.spilled
+
+    # Branch at 512 -> tail is 9,488 > 8,192.
+    branch_b = seq_a[:512] + list(range(20_000, 20_064))
+    cache, _, reuse = pc.acquire(branch_b)
+    assert reuse == 512
+    assert slot_a.spilled is True
+    assert slot_a.snapshot is None
+    assert pc.spill_stats["spills"] == 1
+    assert pc.spill_stats["spill_seconds"] >= 0.0
+    # Returned slice is detached (exact shape 512) and preserves exact values.
+    assert int(cache[0].keys.shape[2]) == 512
+    assert int(cache[0].values.shape[2]) == 512
+    assert mx.array_equal(cache[0].keys, k_ref[:, :, :512, :]).item()
+    assert float(cache[1][0][0, 0, 1].item()) == 512.0
+
+
+def test_full_miss_spills_oversized_slot_and_skips_small(tmp_path):
+    """A full miss (reuse=0) spills an index-0 slot >8,192 tokens when over the RAM budget,
+    and leaves a slot with <=8,192 tokens in RAM."""
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    def mk():
+        return [KVCache(), ArraysCache(size=1)]
+
+    pc = PrefixCache(
+        mk, min_reuse=16, checkpoint=True, slots=2,
+        l2_dir=str(tmp_path / "spill_miss"), max_ram_bytes=1,
+    )
+    _make_hybrid_slot(pc, list(range(10_000)))
+    slot_big = pc._slots[0]
+    _, _, reuse = pc.acquire(list(range(50_000, 50_100)))
+    assert reuse == 0
+    assert slot_big.spilled is True
+    assert pc.spill_stats["spills"] == 1
+
+    # Boundary: exactly 8,192 tokens -> tail is 8,192 (NOT > 8,192) -> do NOT spill.
+    pc_small = PrefixCache(
+        mk, min_reuse=16, checkpoint=True, slots=2,
+        l2_dir=str(tmp_path / "spill_miss_small"), max_ram_bytes=1,
+    )
+    _make_hybrid_slot(pc_small, list(range(8_192)))
+    slot_small = pc_small._slots[0]
+    _, _, reuse2 = pc_small.acquire(list(range(60_000, 60_100)))
+    assert reuse2 == 0
+    assert slot_small.spilled is False
+    assert pc_small.spill_stats["spills"] == 0
+
+
+def test_small_branch_does_not_spill(tmp_path):
+    """Branching with <=8,192 tokens past the reuse point (including exact 8,192 boundary)
+    must NOT trigger a spill."""
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    def mk():
+        return [KVCache(), ArraysCache(size=1)]
+
+    for rung_pos in (2000, 1808):  # tails = 8000, 8192
+        pc = PrefixCache(
+            mk, min_reuse=16, checkpoint=True, slots=2,
+            l2_dir=str(tmp_path / f"spill_sb_{rung_pos}"), max_ram_bytes=1,
+        )
+        seq_a = list(range(10_000))
+        _make_hybrid_slot(pc, seq_a, rung_pos=rung_pos)
+        slot_a = pc._slots[0]
+        _, _, reuse = pc.acquire(seq_a[:rung_pos] + list(range(30_000, 30_050)))
+        assert reuse == rung_pos
+        assert slot_a.spilled is False
+        assert pc.spill_stats["spills"] == 0
+
+
+def test_diverged_spill_write_failure_keeps_slot_and_continues(tmp_path, monkeypatch):
+    """If spilling an oversized index-0 slot fails on branch or full miss, acquire() still
+    returns usable caches and keeps the slot intact in RAM."""
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    def mk():
+        return [KVCache(), ArraysCache(size=1)]
+
+    def _boom(*_a, **_kw):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(mx, "save_safetensors", _boom)
+
+    # Branch failure
+    pc_b = PrefixCache(
+        mk, min_reuse=16, checkpoint=True, slots=2,
+        l2_dir=str(tmp_path / "spill_fail_b"), max_ram_bytes=1,
+    )
+    seq_a = list(range(10_000))
+    k_ref, _ = _make_hybrid_slot(pc_b, seq_a, rung_pos=512)
+    slot_a = pc_b._slots[0]
+    cache, _, reuse = pc_b.acquire(seq_a[:512] + list(range(40_000, 40_032)))
+    assert reuse == 512
+    assert slot_a.spilled is False and slot_a.snapshot is not None
+    assert pc_b.spill_stats["spill_failures"] == 1
+    assert mx.array_equal(cache[0].keys, k_ref[:, :, :512, :]).item()
+
+    # Full-miss failure
+    pc_m = PrefixCache(
+        mk, min_reuse=16, checkpoint=True, slots=2,
+        l2_dir=str(tmp_path / "spill_fail_m"), max_ram_bytes=1,
+    )
+    _make_hybrid_slot(pc_m, seq_a)
+    slot_m = pc_m._slots[0]
+    cache_m, _, reuse_m = pc_m.acquire(list(range(70_000, 70_032)))
+    assert reuse_m == 0 and len(cache_m) == 2
+    assert slot_m.spilled is False and slot_m.snapshot is not None
+    assert pc_m.spill_stats["spill_failures"] == 1
+
+
+def test_return_to_old_chat_after_diverged_spill_matches_greedy(tmp_path):
+    """After a branch spills chat A (>8,192 tail) before chat B's prefill, returning to chat A
+    reloads it from SSD and produces bit-identical greedy tokens vs fresh uncached prefill."""
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    from mlx_dspark.generate import greedy_generate
+
+    class _MiniTok:
+        eos_token_id = 15
+        eos_token_ids = {15}
+
+        def decode(self, ids):
+            return " ".join(str(x) for x in ids)
+
+    class _MiniHybridTarget:
+        """Tiny deterministic hybrid target mixing a KVCache attention mean and an ArraysCache
+        EMA recurrence, so any KV-slice or recurrence-state error flips greedy tokens."""
+
+        vocab = 16
+        dim = 4
+        # Fixed deterministic projection [vocab, dim] and head [dim, vocab].
+        proj = mx.array(
+            [[((i * 7 + j * 3) % 11 - 5) / 5.0 for j in range(4)] for i in range(16)],
+            dtype=mx.float32,
+        )
+        head = mx.array(
+            [[((i * 5 + j * 11) % 13 - 6) / 6.0 for j in range(16)] for i in range(4)],
+            dtype=mx.float32,
+        )
+
+        def make_cache(self):
+            return [KVCache(), ArraysCache(size=1)]
+
+        def _forward(self, ids_2d, cache):
+            x = self.proj[ids_2d]  # [1, L, 4]
+            k = x.reshape(1, 1, int(ids_2d.shape[1]), 4)
+            v = (x * 0.5 + 0.1).reshape(1, 1, int(ids_2d.shape[1]), 4)
+            full_k, full_v = cache[0].update_and_fetch(k, v)
+            # Attention-like summary over causal KV prefix using last query.
+            scores = mx.sum(k * full_k[:, :, -1:, :], axis=-1)  # [1, 1, L]
+            attn_last = mx.mean(full_v, axis=2)  # [1, 1, 4]
+            # Recurrence EMA over tokens stored in non-trimmable ArraysCache.
+            state = cache[1][0]
+            if state is None:
+                state = mx.zeros((1, 4), dtype=mx.float32)
+            # Vectorized equivalent of h_t = 0.8 * h_{t-1} + 0.2 * x_t over the chunk.
+            L = int(ids_2d.shape[1])
+            pows = mx.power(0.8, mx.arange(L, 0, -1, dtype=mx.float32))
+            rev_pows = mx.power(0.8, mx.arange(L - 1, -1, -1, dtype=mx.float32))
+            h_end = state * (0.8 ** L) + 0.2 * mx.sum(x[0] * rev_pows[:, None], axis=0, keepdims=True)
+            cache[1][0] = h_end
+            del scores, pows
+            feat = attn_last[:, 0, :] + h_end  # [1, 4]
+            logits = mx.matmul(feat, self.head)[:, None, :]  # [1, 1, 16]
+            return logits
+
+        def prefill(self, ids_2d, cache, want_logits=True, **_kw):
+            logits = self._forward(ids_2d, cache)
+            return (logits if want_logits else None), None
+
+        def plain(self, tok_2d, cache):
+            return self._forward(tok_2d, cache)
+
+    target = _MiniHybridTarget()
+    tok = _MiniTok()
+    pc = PrefixCache(
+        target.make_cache, min_reuse=16, checkpoint=True, slots=2,
+        l2_dir=str(tmp_path / "spill_greedy"), max_ram_bytes=1,
+    )
+
+    chat_a = [(i * 3 + 1) % 14 for i in range(9_000)]
+    chat_b = chat_a[:512] + [(i * 5 + 2) % 14 for i in range(64)]
+    chat_a_ext = chat_a + [(i * 7 + 3) % 14 for i in range(32)]
+
+    # 1. Prefill chat A (9,000 tokens, rung at 512) and checkpoint.
+    ca, _, ra = pc.acquire(chat_a)
+    assert ra == 0
+    greedy_generate(
+        target, tok, "", prompt_ids=chat_a, max_new_tokens=4, cache=ca, reuse_len=ra,
+        prefill_marks=[512, 9_000],
+        on_prefill=lambda c, x, pos: pc.rung(c, pos, protected=True) if pos == 512 else pc.checkpoint(c, x, pos, chat_a),
+    )
+    slot_a = pc._slots[0]
+    assert len(slot_a.tokens) == 9_000 and not slot_a.spilled
+
+    # 2. Branch chat B (shares 512 tokens, tail 8,488 > 8,192) -> spills chat A in acquire().
+    cb, _, rb = pc.acquire(chat_b)
+    assert rb == 512
+    assert slot_a.spilled is True
+    assert pc.spill_stats["spills"] == 1
+    greedy_generate(
+        target, tok, "", prompt_ids=chat_b, max_new_tokens=4, cache=cb, reuse_len=rb,
+        prefill_marks=[len(chat_b)],
+        on_prefill=lambda c, x, pos: pc.checkpoint(c, x, pos, chat_b),
+    )
+
+    # 3. Return to chat A -> reloads from SSD and generates 16 greedy tokens.
+    ca2, _, ra2 = pc.acquire(chat_a_ext)
+    assert ra2 == 9_000
+    assert pc.spill_stats["reloads"] == 1
+    res_cached = greedy_generate(
+        target, tok, "", prompt_ids=chat_a_ext, max_new_tokens=16, cache=ca2, reuse_len=ra2,
+    )
+
+    # 4. Fresh uncached greedy run must produce identical token IDs.
+    res_fresh = greedy_generate(target, tok, "", prompt_ids=chat_a_ext, max_new_tokens=16)
+    assert res_cached.token_ids == res_fresh.token_ids
+    assert pc.spill_stats["reload_seconds"] >= 0.0
