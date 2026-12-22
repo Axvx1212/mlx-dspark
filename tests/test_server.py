@@ -1963,3 +1963,118 @@ def test_health_no_model_includes_active_and_queued_and_swallows_broken_pipe():
         time.sleep(0.05)
     finally:
         httpd.shutdown()
+
+
+def test_health_poll_during_concurrent_load_and_unload(monkeypatch):
+    """``/health`` reads the engine reference once without taking ``_swap_lock`` and reports
+    ``ok`` / ``unloading`` / ``no_model`` / ``loading`` with zero errors across transitions.
+    Also verifies ``/machine`` and ``/admin/models`` answer 200 cleanly when model-less."""
+    unload_started = threading.Event()
+    unload_release = threading.Event()
+    load_started = threading.Event()
+    load_release = threading.Event()
+
+    def _make_fake(name="fake-m"):
+        return SimpleNamespace(
+            model_id=name,
+            mode="dflash",
+            target_repo=f"org/{name}",
+            drafter_repo=f"org/{name}-d",
+            max_tokens_cap=1024,
+            active_requests=0,
+            queued_requests=0,
+            memory_guard=None,
+            load_notes=[],
+            close=lambda: (unload_started.set(), unload_release.wait(1.0)),
+        )
+
+    def _fake_load(**_kw):
+        load_started.set()
+        load_release.wait(1.0)
+        return _make_fake("fake-m2")
+
+    monkeypatch.setattr(S.Engine, "load", staticmethod(_fake_load))
+    monkeypatch.setattr(S, "maybe_batch_engine", lambda e, _b: e)
+
+    holder = S.EngineHolder(_make_fake("fake-m1"), {})
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), S.make_handler(holder, api_key=None))
+    port = httpd.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    srv = threading.Thread(target=httpd.serve_forever, daemon=True)
+    srv.start()
+
+    states: list[str] = []
+    errors: list[Exception] = []
+    unloading_latencies_ms: list[float] = []
+    stop = threading.Event()
+
+    def _poller():
+        while not stop.is_set():
+            try:
+                t0 = time.monotonic()
+                h = _get(base, "/health")
+                dt_ms = (time.monotonic() - t0) * 1000.0
+                st = h.get("status")
+                states.append(st)
+                if st == "unloading":
+                    unloading_latencies_ms.append(dt_ms)
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+            time.sleep(0.002)
+
+    poller = threading.Thread(target=_poller, daemon=True)
+    try:
+        # Initial ready state observed
+        assert _get(base, "/health")["status"] == "ok"
+        poller.start()
+        time.sleep(0.03)
+
+        # Cycle 1: ready -> unloading (blocked inside close()) -> no_model
+        t_u1 = threading.Thread(target=holder.unload)
+        t_u1.start()
+        assert unload_started.wait(1.0)
+        t0 = time.monotonic()
+        hu = _get(base, "/health")
+        lat_ms = (time.monotonic() - t0) * 1000.0
+        assert hu["status"] == "unloading"
+        assert hu["active_requests"] == 0 and hu["queued_requests"] == 0
+        assert lat_ms < 50.0, f"/health blocked during unload: {lat_ms:.1f} ms"
+        # /machine and /admin/models must not crash while unloading / model-less
+        assert "memory" in _get(base, "/machine")
+        assert _get(base, "/admin/models")["loaded"] is None
+        time.sleep(0.05)
+        unload_release.set()
+        t_u1.join(timeout=2.0)
+        assert _get(base, "/health")["status"] == "no_model"
+        assert "memory" in _get(base, "/machine")
+        assert _get(base, "/admin/models")["loaded"] is None
+
+        # Cycle 2: no_model -> loading -> ready
+        t_l = threading.Thread(target=lambda: holder.swap(model="org/fake-m2"))
+        t_l.start()
+        assert load_started.wait(1.0)
+        assert _get(base, "/health")["status"] == "loading"
+        time.sleep(0.05)
+        load_release.set()
+        t_l.join(timeout=2.0)
+        assert _get(base, "/health")["status"] == "ok"
+        time.sleep(0.03)
+
+        # Cycle 3: ready -> unloading -> no_model
+        unload_started.clear()
+        unload_release.set()
+        holder.unload()
+        assert _get(base, "/health")["status"] == "no_model"
+    finally:
+        stop.set()
+        unload_release.set()
+        load_release.set()
+        poller.join(timeout=2.0)
+        httpd.shutdown()
+
+    assert errors == [], f"Errors polling /health: {errors}"
+    for want in ("ok", "unloading", "no_model", "loading"):
+        assert want in states, f"Missing state {want!r} in {set(states)}"
+    assert all(ms < 50.0 for ms in unloading_latencies_ms), (
+        f"/health stalled during unload: {unloading_latencies_ms}"
+    )

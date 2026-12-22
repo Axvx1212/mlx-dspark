@@ -1714,6 +1714,8 @@ class Engine:
     def metrics(self) -> dict:
         s = self.stats
         ct = s["completion_tokens"]
+        prefix = self.prefix
+        cap_ctrl = self.cap_controller
         return {
             "model": self.model_id,
             "mode": self.mode,
@@ -1726,8 +1728,8 @@ class Engine:
             "mean_decode_tokens_per_sec": round(ct / s["decode_seconds"], 1)
             if s.get("decode_seconds") else 0.0,
             "in_flight": self._in_flight_snapshot(),
-            "prefix_cache": self.prefix.info() if self.prefix is not None else {"enabled": False},
-            "auto_cap": self.cap_controller.info() if self.cap_controller is not None else None,
+            "prefix_cache": prefix.info() if prefix is not None else {"enabled": False},
+            "auto_cap": cap_ctrl.info() if cap_ctrl is not None else None,
             # per-round aggregates, incl. position acceptance (d_0, d_1, …) — the drafter
             # quality curve the speedup rests on
             "rounds": self.rounds.stats(),
@@ -2683,6 +2685,7 @@ class EngineHolder:
         self._max_batch = max_batch
         self._swap_lock = threading.Lock()
         self._loading = False
+        self._unloading = False
         self._load_phase: str | None = None       # "loading" | "warming_up" while _loading
         self._load_error: str | None = None
         self._load_target_model: str | None = None
@@ -2707,19 +2710,25 @@ class EngineHolder:
 
     @property
     def ready(self) -> bool:
-        return self._engine is not None and not self._loading
+        return self._engine is not None and not self._loading and not self._unloading
 
     @property
     def current(self):
         return self._engine
 
     def status(self) -> dict:
-        model_name = (self._engine.model_id if self._engine is not None
+        eng = self._engine
+        loading = self._loading
+        unloading = self._unloading
+        model_name = (eng.model_id if eng is not None
                       else self._load_target_model)
-        out = {"ready": self.ready, "loading": self._loading,
+        out = {"ready": eng is not None and not loading and not unloading,
+               "loading": loading,
                "model": model_name,
                "error": self._load_error}
-        if self._loading:
+        if unloading:
+            out["unloading"] = True
+        if loading:
             # Which stage: "loading" (fetching/loading weights) or "warming_up" (the
             # post-load warmup generation) — a client shows "Warming up…" for the latter.
             out["phase"] = self._load_phase or "loading"
@@ -2784,15 +2793,19 @@ class EngineHolder:
         """
         with self._swap_lock:
             old = self._engine
+            self._unloading = old is not None
             self._engine = None
             self._load_error = None
             self._load_target_model = None
             self._load_mode = None
-            if old is not None:
-                old.close()
-                inner = getattr(old, "engine", None)
-                if inner is not None and inner is not old and hasattr(inner, "close"):
-                    inner.close()
+            try:
+                if old is not None:
+                    old.close()
+                    inner = getattr(old, "engine", None)
+                    if inner is not None and inner is not old and hasattr(inner, "close"):
+                        inner.close()
+            finally:
+                self._unloading = False
             return self.status()
 
     def swap(self, *, model: str, mode: str | None = None,
@@ -3005,6 +3018,107 @@ def _output_budget(engine, n_prompt: int, requested, window: int | None) -> int 
 # --------------------------------------------------------------------------- HTTP handler
 
 
+def _health_ok_payload(engine) -> dict:
+    """Build the 200 ``/health`` body from an already-snapshotted concrete engine reference."""
+    max_draft = ("auto" if getattr(engine, "cap_controller", None) is not None
+                 else str(getattr(engine, "max_draft_tokens", None) or "auto"))
+    guard = getattr(engine, "memory_guard", None)
+    return {
+        "status": "ok", "model": engine.model_id, "mode": engine.mode,
+        "target": engine.target_repo, "drafter": engine.drafter_repo,
+        "max_draft": max_draft,
+        # resolved per pair at load (registry rows measured with lookup off carry
+        # it) — reported so a client shows the actual configuration, like max_draft
+        "lookup_drafts": bool(getattr(engine, "lookup_drafts", True)),
+        # dflash tree verify: the setting and what it resolved to for this pair
+        # on this machine (null = chains, 0 = the chain's width, N = nodes)
+        "tree": {"setting": getattr(engine, "tree_setting", "auto"),
+                 "nodes": getattr(engine, "tree_nodes", None)},
+        # 0.0 = off; settable per swap via /admin/load so a client can serve a
+        # pair at a measured cap+confidence bundle (e.g. Qwen3.8-27B-4bit's
+        # best is cap 7 + 0.3)
+        "confidence_threshold": float(
+            getattr(engine, "confidence_threshold", 0.0)),
+        # capability flag: /admin/race arms accept a per-arm "confidence".
+        # A client must gate its conf-bundle arm on this — an engine without
+        # it would silently DROP the field and the lane label would lie.
+        "race_arm_confidence": True,
+        # the runtime a "stock" race arm stands for ("mlx-lm 0.32.2"), or null
+        # when the loaded target has no such arm: a client offers the arm on it
+        "race_stock": getattr(engine, "stock_runtime", lambda: None)(),
+        # whether the small-M MMA verify kernel is live for this load (the
+        # per-shape probe admitted shapes and it wasn't forced off) — pairs
+        # with serve --no-small-m / the /admin/load "small_m" override so a
+        # kernel-vs-stock A/B no longer needs a version downgrade (issue #14)
+        "small_m": bool(getattr(engine, "small_m", False)),
+        # whether the wide-verify SDPA split is live (a per-chip probe found
+        # mlx's multi-row cliff and it wasn't forced off) — pairs with serve
+        # --no-sdpa-split / the /admin/load "sdpa_split" override
+        "sdpa_split": bool(getattr(engine, "sdpa_split", False)),
+        # whether the multi-row decode-attention kernel is live (a per-shape
+        # probe measured a win and it wasn't forced off) — pairs with serve
+        # --no-multirow-attn / the /admin/load "multirow_attn" override
+        "multirow_attn": bool(getattr(engine, "multirow_attn", False)),
+        # DSpark drafter context window in force (rows the draft block attends;
+        # null = whole context / not a DSpark engine) — pairs with serve
+        # --drafter-window / the /admin/load "drafter_window" override
+        "drafter_window": getattr(engine, "drafter_window", None),
+        # prefill CPU co-prefill: the calibrated {min_rows, fracs} in force, or
+        # null when off — pairs with serve --cpu-split / the /admin/load
+        # "cpu_split" override (0 = off) for a prefill A/B without a restart
+        "cpu_split": getattr(engine, "cpu_split", None),
+        # the config the memory guard suspended for this session (null unless
+        # macOS reported pressure and co-prefill was on — issue #31)
+        "cpu_split_suspended": getattr(engine, "cpu_split_suspended", None),
+        "ane_prefill": bool(getattr(engine, "ane_prefill", False)),
+        "ane_prefill_suspended": bool(getattr(engine, "ane_prefill_suspended", False)),
+        # whether this load ran a warmup pass (throwaway generation to compile
+        # kernels + ramp the clock so the first real request is warm). On by
+        # default; serve --no-warmup / the /admin/load "warmup" override turn it off.
+        "warmup": bool(getattr(engine, "warmup_enabled", False)),
+        "context_window": getattr(engine, "context_window", None),
+        # KV-cache quantization for the loaded target: 0 = full precision,
+        # 4/8 = quantized. Always present (0 when off) so a client can gate its
+        # picker on the key's presence — an engine without the /admin/load
+        # "kv_bits" override (< 0.13.1) also lacks this key (issue #17).
+        "kv_bits": int(getattr(getattr(engine, "target", None),
+                               "kv_bits", 0) or 0),
+        # Inkling 2's bf16 attention + output head quantized at load: 0 = the
+        # released weights, 8 = the opt-in. 0 for every target it does not apply to.
+        "target_bits": int(getattr(getattr(engine, "target", None),
+                                   "target_bits", 0) or 0),
+        # ... and whether the loaded target takes that option at all, so a client
+        # shows its switch only where /admin/load's "target_bits" does something
+        "target_bits_supported": bool(getattr(getattr(engine, "target", None),
+                                              "_inkling", False)),
+        "turbo": getattr(getattr(engine, "target", None), "inkling_turbo", None),
+        # {code, level, message, action} rows a client shows as a banner: live
+        # macOS memory pressure + the engine's load-time notes (the context-
+        # window RAM estimate used to reach only stderr). Empty when all is well.
+        "warnings": _engine_warnings(engine),
+        # the memory-pressure guard's state (enabled, current level, last shed) —
+        # serve --no-memory-guard / the /admin/load "memory_guard" override
+        "memory_guard": guard.info() if guard is not None else {"enabled": False},
+        "max_output_tokens": engine.max_tokens_cap,
+        # Whether the loaded template reads `reasoning_effort`, and the server's
+        # default when one was configured — so a client only offers the control
+        # for models where it does something.
+        "supports_reasoning_effort": bool(
+            getattr(engine, "supports_reasoning_effort", False)),
+        # What requests that don't say get: "off" = serve --no-thinking (or the
+        # /admin/load enable_thinking=false override), "on" = the model's own
+        # default. Presence of the key = the override is available.
+        "thinking_default": ("off" if getattr(engine, "template_defaults", {}).get(
+            "enable_thinking") is False else "on"),
+        "reasoning_effort": getattr(engine, "template_defaults", {}).get(
+            "reasoning_effort"),
+        "pid": os.getpid(),
+        "max_batch": int(getattr(engine, "max_batch", 1) or 1),
+        "active_requests": int(getattr(engine, "active_requests", 0) or 0),
+        "queued_requests": int(getattr(engine, "queued_requests", 0) or 0),
+    }
+
+
 def make_handler(engine: Engine, api_key: str | None):
     """Build a request-handler class bound to this engine (needed since BaseHTTPRequestHandler
     is instantiated per-connection by the server and can't take extra constructor args)."""
@@ -3113,6 +3227,21 @@ def make_handler(engine: Engine, api_key: str | None):
                 return False
             return True
 
+        def _require_live(self):
+            """Snapshot the concrete engine once and return it, or send 503 if not ready."""
+            if isinstance(engine, EngineHolder):
+                live = engine.current
+                if live is None or engine._loading or engine._unloading:
+                    status = engine.status()
+                    msg = ("a model is loading — try again in a moment" if status["loading"]
+                           else "a model is unloading — try again in a moment"
+                           if status.get("unloading")
+                           else "no model is loaded — load one with POST /admin/load")
+                    self._send_error(503, msg, "service_unavailable")
+                    return None
+                return live
+            return engine
+
         def do_GET(self):
             route = self._route()
             # With --api-key set, every route but /health needs the key (issue #27: the
@@ -3122,13 +3251,18 @@ def make_handler(engine: Engine, api_key: str | None):
             if route != "/health" and not self._authed():
                 return self._send_error(401, "invalid api key", "authentication_error")
             if route == "/health":
-                # Answers even mid-swap so a client can poll the status through a model change.
-                # "loading" and "no_model" are distinct states: a client should wait through
-                # the first and offer a model picker on the second.
-                if isinstance(engine, EngineHolder) and not engine.ready:
+                # Lock-free: read the model reference once so a concurrent /admin/unload or
+                # /admin/load cannot race between readiness check and attribute access.
+                # "loading", "unloading", and "no_model" are distinct states.
+                live = engine.current if isinstance(engine, EngineHolder) else engine
+                if isinstance(engine, EngineHolder) and (
+                        live is None or engine._loading or engine._unloading):
                     status = engine.status()
+                    state = ("loading" if status["loading"]
+                             else "unloading" if status.get("unloading")
+                             else "no_model")
                     return self._send_json(200, {
-                        "status": "loading" if status["loading"] else "no_model",
+                        "status": state,
                         "model": status["model"], "mode": status.get("mode"),
                         "loading": status["loading"],
                         "pid": os.getpid(),
@@ -3146,106 +3280,7 @@ def make_handler(engine: Engine, api_key: str | None):
                         "active_requests": 0,
                         "queued_requests": 0,
                         "error": status["error"]})
-                # max_draft as a string ("auto" or the pinned/derived cap) so a client can
-                # show the configured knob, not just infer it from round telemetry.
-                max_draft = ("auto" if getattr(engine, "cap_controller", None) is not None
-                             else str(getattr(engine, "max_draft_tokens", None) or "auto"))
-                return self._send_json(200, {
-                    "status": "ok", "model": engine.model_id, "mode": engine.mode,
-                    "target": engine.target_repo, "drafter": engine.drafter_repo,
-                    "max_draft": max_draft,
-                    # resolved per pair at load (registry rows measured with lookup off carry
-                    # it) — reported so a client shows the actual configuration, like max_draft
-                    "lookup_drafts": bool(getattr(engine, "lookup_drafts", True)),
-                    # dflash tree verify: the setting and what it resolved to for this pair
-                    # on this machine (null = chains, 0 = the chain's width, N = nodes)
-                    "tree": {"setting": getattr(engine, "tree_setting", "auto"),
-                             "nodes": getattr(engine, "tree_nodes", None)},
-                    # 0.0 = off; settable per swap via /admin/load so a client can serve a
-                    # pair at a measured cap+confidence bundle (e.g. Qwen3.8-27B-4bit's
-                    # best is cap 7 + 0.3)
-                    "confidence_threshold": float(
-                        getattr(engine, "confidence_threshold", 0.0)),
-                    # capability flag: /admin/race arms accept a per-arm "confidence".
-                    # A client must gate its conf-bundle arm on this — an engine without
-                    # it would silently DROP the field and the lane label would lie.
-                    "race_arm_confidence": True,
-                    # the runtime a "stock" race arm stands for ("mlx-lm 0.32.2"), or null
-                    # when the loaded target has no such arm: a client offers the arm on it
-                    "race_stock": getattr(engine, "stock_runtime", lambda: None)(),
-                    # whether the small-M MMA verify kernel is live for this load (the
-                    # per-shape probe admitted shapes and it wasn't forced off) — pairs
-                    # with serve --no-small-m / the /admin/load "small_m" override so a
-                    # kernel-vs-stock A/B no longer needs a version downgrade (issue #14)
-                    "small_m": bool(getattr(engine, "small_m", False)),
-                    # whether the wide-verify SDPA split is live (a per-chip probe found
-                    # mlx's multi-row cliff and it wasn't forced off) — pairs with serve
-                    # --no-sdpa-split / the /admin/load "sdpa_split" override
-                    "sdpa_split": bool(getattr(engine, "sdpa_split", False)),
-                    # whether the multi-row decode-attention kernel is live (a per-shape
-                    # probe measured a win and it wasn't forced off) — pairs with serve
-                    # --no-multirow-attn / the /admin/load "multirow_attn" override
-                    "multirow_attn": bool(getattr(engine, "multirow_attn", False)),
-                    # DSpark drafter context window in force (rows the draft block attends;
-                    # null = whole context / not a DSpark engine) — pairs with serve
-                    # --drafter-window / the /admin/load "drafter_window" override
-                    "drafter_window": getattr(engine, "drafter_window", None),
-                    # prefill CPU co-prefill: the calibrated {min_rows, fracs} in force, or
-                    # null when off — pairs with serve --cpu-split / the /admin/load
-                    # "cpu_split" override (0 = off) for a prefill A/B without a restart
-                    "cpu_split": getattr(engine, "cpu_split", None),
-                    # the config the memory guard suspended for this session (null unless
-                    # macOS reported pressure and co-prefill was on — issue #31)
-                    "cpu_split_suspended": getattr(engine, "cpu_split_suspended", None),
-                    "ane_prefill": bool(getattr(engine, "ane_prefill", False)),
-                    "ane_prefill_suspended": bool(getattr(engine, "ane_prefill_suspended", False)),
-                    # whether this load ran a warmup pass (throwaway generation to compile
-                    # kernels + ramp the clock so the first real request is warm). On by
-                    # default; serve --no-warmup / the /admin/load "warmup" override turn it off.
-                    "warmup": bool(getattr(engine, "warmup_enabled", False)),
-                    "context_window": getattr(engine, "context_window", None),
-                    # KV-cache quantization for the loaded target: 0 = full precision,
-                    # 4/8 = quantized. Always present (0 when off) so a client can gate its
-                    # picker on the key's presence — an engine without the /admin/load
-                    # "kv_bits" override (< 0.13.1) also lacks this key (issue #17).
-                    "kv_bits": int(getattr(getattr(engine, "target", None),
-                                           "kv_bits", 0) or 0),
-                    # Inkling 2's bf16 attention + output head quantized at load: 0 = the
-                    # released weights, 8 = the opt-in. 0 for every target it does not apply to.
-                    "target_bits": int(getattr(getattr(engine, "target", None),
-                                               "target_bits", 0) or 0),
-                    # ... and whether the loaded target takes that option at all, so a client
-                    # shows its switch only where /admin/load's "target_bits" does something
-                    "target_bits_supported": bool(getattr(getattr(engine, "target", None),
-                                                          "_inkling", False)),
-                    "turbo": getattr(getattr(engine, "target", None), "inkling_turbo", None),
-                    # {code, level, message, action} rows a client shows as a banner: live
-                    # macOS memory pressure + the engine's load-time notes (the context-
-                    # window RAM estimate used to reach only stderr). Empty when all is well.
-                    "warnings": _engine_warnings(engine),
-                    # the memory-pressure guard's state (enabled, current level, last shed) —
-                    # serve --no-memory-guard / the /admin/load "memory_guard" override
-                    "memory_guard": (engine.memory_guard.info()
-                                     if getattr(engine, "memory_guard", None) is not None
-                                     else {"enabled": False}),
-                    "max_output_tokens": engine.max_tokens_cap,
-                    # Whether the loaded template reads `reasoning_effort`, and the server's
-                    # default when one was configured — so a client only offers the control
-                    # for models where it does something.
-                    "supports_reasoning_effort": bool(
-                        getattr(engine, "supports_reasoning_effort", False)),
-                    # What requests that don't say get: "off" = serve --no-thinking (or the
-                    # /admin/load enable_thinking=false override), "on" = the model's own
-                    # default. Presence of the key = the override is available.
-                    "thinking_default": ("off" if getattr(engine, "template_defaults", {}).get(
-                        "enable_thinking") is False else "on"),
-                    "reasoning_effort": getattr(engine, "template_defaults", {}).get(
-                        "reasoning_effort"),
-                    "pid": os.getpid(),
-                    "max_batch": int(getattr(engine, "max_batch", 1) or 1),
-                    "active_requests": int(getattr(engine, "active_requests", 0) or 0),
-                    "queued_requests": int(getattr(engine, "queued_requests", 0) or 0),
-                })
+                return self._send_json(200, _health_ok_payload(live))
             if route == "/admin/status":
                 if isinstance(engine, EngineHolder):
                     return self._send_json(200, engine.status())
@@ -3262,8 +3297,11 @@ def make_handler(engine: Engine, api_key: str | None):
                 from .load import extra_model_roots
 
                 installed = installed_models()
-                loaded = (engine.target_repo
-                          if not isinstance(engine, EngineHolder) or engine.ready else None)
+                live = engine.current if isinstance(engine, EngineHolder) else engine
+                loaded = (live.target_repo
+                          if (live is not None
+                              and (not isinstance(engine, EngineHolder) or engine.ready))
+                          else None)
                 from .diagnostics import bandwidth_info
 
                 return self._send_json(200, {"models": model_inventory(),
@@ -3281,18 +3319,23 @@ def make_handler(engine: Engine, api_key: str | None):
                 # Chip, measured bandwidth, OS memory view, the loaded model's footprint and
                 # its single-stream roofline. Answers model-less too (chip/bandwidth/memory
                 # only) so a picker can scale estimates before anything is loaded.
-                report = getattr(engine, "machine_report", None)
-                if (isinstance(engine, EngineHolder) and not engine.ready) or report is None:
+                live = engine.current if isinstance(engine, EngineHolder) else engine
+                if isinstance(engine, EngineHolder) and (
+                        live is None or engine._loading or engine._unloading):
+                    return self._send_json(200, _machine_basics())
+                report = getattr(live, "machine_report", None)
+                if report is None:
                     return self._send_json(200, _machine_basics())
                 return self._send_json(200, report())
-            if not self._require_ready():
+            live = self._require_live()
+            if live is None:
                 return
             if route in ("/v1/models", "/models"):
-                return self._send_json(200, self._models_payload())
+                return self._send_json(200, self._models_payload(live))
             if route == "/metrics":
                 from .diagnostics import memory_info
 
-                payload = engine.metrics()
+                payload = live.metrics()
                 # Allocator state rides along so a client can show what the loaded model
                 # actually holds resident — added handler-side so every engine (incl.
                 # BatchEngine) reports it without owning the concern.
@@ -3300,16 +3343,16 @@ def make_handler(engine: Engine, api_key: str | None):
                 # What the OS sees (pressure, swap, free %) — the "mysteriously half speed"
                 # diagnostics; a few sysctls, so a client can poll it with the allocator.
                 payload["system"] = system_memory()
-                payload["verdict"] = getattr(engine, "last_verdict", None)
-                guard = getattr(engine, "memory_guard", None)
+                payload["verdict"] = getattr(live, "last_verdict", None)
+                guard = getattr(live, "memory_guard", None)
                 payload["memory_guard"] = guard.info() if guard is not None else {"enabled": False}
                 payload["pid"] = os.getpid()
-                payload["max_batch"] = int(getattr(engine, "max_batch", 1) or 1)
-                payload["active_requests"] = int(getattr(engine, "active_requests", 0) or 0)
-                payload["queued_requests"] = int(getattr(engine, "queued_requests", 0) or 0)
+                payload["max_batch"] = int(getattr(live, "max_batch", 1) or 1)
+                payload["active_requests"] = int(getattr(live, "active_requests", 0) or 0)
+                payload["queued_requests"] = int(getattr(live, "queued_requests", 0) or 0)
                 return self._send_json(200, payload)
             if route == "/calibration":
-                return self._send_json(200, engine.calibration())
+                return self._send_json(200, live.calibration())
             if route == "/admin/integrations":
                 from .integrations import integrations
 
@@ -3321,16 +3364,17 @@ def make_handler(engine: Engine, api_key: str | None):
                 base = f"http://{host}"
                 return self._send_json(200, {
                     "base_url": base,
-                    "model": engine.model_id,
-                    "integrations": integrations(base, engine.model_id, api_key,
-                                                 getattr(engine, "context_window", None)),
+                    "model": live.model_id,
+                    "integrations": integrations(base, live.model_id, api_key,
+                                                 getattr(live, "context_window", None)),
                 })
             if route == "/rounds":
                 # Recent rounds as one JSON blob — the pull-based sibling of /events, for
                 # clients that would rather poll than hold a stream open.
                 limit = self._query_int("limit", 128)
-                return self._send_json(200, {"rounds": engine.rounds.snapshot(limit),
-                                             "stats": engine.rounds.stats()})
+                rounds = live.rounds
+                return self._send_json(200, {"rounds": rounds.snapshot(limit),
+                                             "stats": rounds.stats()})
             if route == "/events":
                 return self._events_stream()
             return self._send_error(404, f"unknown route {self.path}", "not_found")
@@ -3734,19 +3778,20 @@ def make_handler(engine: Engine, api_key: str | None):
             return self._send_error(404, f"unknown route {self.path}", "not_found")
 
         # -- payloads --
-        def _models_payload(self) -> dict:
+        def _models_payload(self, target_engine=None) -> dict:
+            live = engine if target_engine is None else target_engine
             return {
                 "object": "list",
                 "data": [{
-                    "id": engine.model_id,
+                    "id": live.model_id,
                     "object": "model",
-                    "created": engine.created,
+                    "created": live.created,
                     "owned_by": "mlx-dspark",
                     # `display_name` is what Anthropic-format clients (Claude Code's gateway
                     # model discovery) label the entry with; harmless for OpenAI clients.
-                    "display_name": f"{engine.model_id} (mlx-dspark {engine.mode})",
-                    "x_mlx_dspark": {"mode": engine.mode, "target": engine.target_repo,
-                                     "drafter": engine.drafter_repo},
+                    "display_name": f"{live.model_id} (mlx-dspark {live.mode})",
+                    "x_mlx_dspark": {"mode": live.mode, "target": live.target_repo,
+                                     "drafter": live.drafter_repo},
                 }],
             }
 
