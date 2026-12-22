@@ -2078,3 +2078,63 @@ def test_health_poll_during_concurrent_load_and_unload(monkeypatch):
     assert all(ms < 50.0 for ms in unloading_latencies_ms), (
         f"/health stalled during unload: {unloading_latencies_ms}"
     )
+
+
+def test_mid_decode_cancel_commits_borrowed_and_followup_matches_greedy(monkeypatch):
+    """Cancelling a streaming decode via ``StopStreaming`` leaves ``borrow_kv`` slots cleanly
+    committed (never stuck borrowed), and a follow-up greedy request on the same prefix
+    reuses the cached KV and matches an uncancelled greedy reference token-for-token."""
+    from test_tree import _tiny_dense, _Tok
+
+    from mlx_dspark import generate as gen
+    from mlx_dspark.prefix_cache import PrefixCache
+    from mlx_dspark.target import Target
+
+    monkeypatch.setattr(gen, "PREFILL_CHUNK", 8)
+    target = Target(_tiny_dense(), tokenizer=None)
+    tok = _Tok()
+    pc = PrefixCache(target.make_cache, min_reuse=4, checkpoint=True, slots=2)
+    eng = S.Engine(
+        target=target,
+        tokenizer=tok,
+        drafter=None,
+        mode="baseline",
+        model_id="tiny",
+        target_repo="tiny",
+        drafter_repo=None,
+        max_draft_tokens=None,
+        prefix_cache=True,
+    )
+    eng.prefix = pc
+    eng.prefix_cache_rungs = 0
+    eng._boundary_probes_cache = [([999], 1)]
+
+    try:
+        prompt1 = [3 + (i * 5) % 40 for i in range(20)]
+        emitted = []
+
+        def _cancel_after_first(piece):
+            emitted.append(piece)
+            if len(emitted) >= 2:
+                raise gen.StopStreaming()
+
+        res_cancel = eng.generate(
+            prompt1, max_tokens=24, temperature=0.0, stop=None, seed=None,
+            on_text=_cancel_after_first,
+        )
+        assert res_cancel.num_tokens < 24
+        assert pc._slots and all(s.borrowed is None for s in pc._slots)
+
+        # Follow-up sharing the cached prefix must hit the cache and match greedy exactly.
+        prompt2 = prompt1[:-1] + [11, 13, 17, 19, 23]
+        res_followup = eng.generate(
+            prompt2, max_tokens=16, temperature=0.0, stop=None, seed=None,
+        )
+        ref = gen.greedy_generate(
+            target, tok, prompt_ids=prompt2, max_new_tokens=16, temperature=0.0,
+        )
+        assert res_followup.reused_tokens == len(prompt1) - 1
+        assert res_followup.token_ids == ref.token_ids
+        assert all(s.borrowed is None for s in pc._slots)
+    finally:
+        eng.close()

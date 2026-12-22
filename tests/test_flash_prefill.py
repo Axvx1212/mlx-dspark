@@ -101,3 +101,37 @@ def test_default_preferred_chunk_scales_by_ram(monkeypatch):
     assert ap._default_preferred_chunk(64 * 1024 ** 3) == 4096
     monkeypatch.setenv("MLX_DSPARK_ANE_PREFILL_CHUNK", "1536")
     assert ap._default_preferred_chunk(16 * 1024 ** 3) == 1536
+
+
+@pytest.mark.parametrize("kv_len", [8192, 12288])
+def test_flash_prefill_sdpa_8k_12k_and_greedy_argmax(kv_len):
+    if not mx.metal.is_available() or mx.default_device() != mx.gpu:
+        pytest.skip("Metal GPU required")
+    mx.random.seed(123 + kv_len)
+    scale = 256 ** -0.5
+    q = (mx.random.normal((1, 16, 512, 256)) * 0.25).astype(mx.bfloat16)
+    k = (mx.random.normal((1, 4, kv_len, 256)) * 0.25).astype(mx.bfloat16)
+    v = (mx.random.normal((1, 4, kv_len, 256)) * 0.25).astype(mx.bfloat16)
+    head_w = (mx.random.normal((16 * 256, 64)) * 0.05).astype(mx.bfloat16)
+    mx.eval(q, k, v, head_w)
+
+    got = ss.flash_prefill_sdpa(q, k, v, scale=scale)
+    ref = _ref_sdpa(q, k, v, scale=scale)
+    mx.eval(got, ref)
+    assert got.shape == ref.shape and got.dtype == mx.bfloat16
+    assert not bool(mx.any(mx.isnan(got)).item())
+    max_diff = float(mx.max(mx.abs(got.astype(mx.float32) - ref.astype(mx.float32))).item())
+    assert max_diff < 5e-4, f"kv_len={kv_len}: max_diff={max_diff}"
+
+    # Greedy token-ID agreement and logit diff through a linear output projection across 512 rows.
+    got_flat = got.transpose(0, 2, 1, 3).reshape(512, 16 * 256)
+    ref_flat = ref.transpose(0, 2, 1, 3).reshape(512, 16 * 256)
+    got_logits = (got_flat @ head_w).astype(mx.float32)
+    ref_logits = (ref_flat @ head_w).astype(mx.float32)
+    max_abs_logit_diff = float(mx.max(mx.abs(got_logits - ref_logits)).item())
+    assert max_abs_logit_diff < 5e-3, (
+        f"kv_len={kv_len}: max_abs_logit_diff={max_abs_logit_diff}"
+    )
+    got_ids = mx.argmax(got_logits, axis=-1).tolist()
+    ref_ids = mx.argmax(ref_logits, axis=-1).tolist()
+    assert got_ids == ref_ids, f"greedy token-ID mismatch at kv_len={kv_len}"

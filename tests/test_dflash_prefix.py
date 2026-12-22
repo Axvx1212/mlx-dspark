@@ -520,3 +520,133 @@ def test_checkpoint_extension_reclaims_superseded_snapshot_without_gc():
         )
     finally:
         gc.enable()
+
+
+def test_hybrid_dflash_cached_borrow_vs_disabled_exact_greedy(monkeypatch):
+    """End-to-end greedy token-ID parity on a hybrid cache (``KVCache`` + non-trimmable
+    ``ArraysCache`` + ``DFlashCtxWindow``): cached path with ``borrow_kv=True`` and
+    ``dcache_snap`` matches prefix-cache-disabled ``greedy_generate`` token-for-token."""
+    from mlx_lm.models.cache import ArraysCache, KVCache
+    from test_tree import _tiny_dense, _Tok
+
+    from mlx_dspark import generate as gen
+    from mlx_dspark.target import Target
+
+    monkeypatch.setattr(gen, "PREFILL_CHUNK", 5)
+    base_model = _tiny_dense()
+    base_target = Target(base_model, tokenizer=None)
+    hidden = base_model.args.hidden_size
+
+    class _HybridTarget:
+        def __init__(self, inner):
+            self._inner = inner
+            self.model = inner.model
+            self._last_verify_ids = None
+
+        def make_cache(self):
+            return [*self._inner.make_cache(), ArraysCache(size=1)]
+
+        def reset_spec(self):
+            self._inner.reset_spec()
+            self._last_verify_ids = None
+
+        def _step_arr(self, c_arr, ids):
+            prev = c_arr[0]
+            if prev is None:
+                prev = mx.zeros((1, hidden), dtype=mx.float32)
+            # Deterministic recurrent update that fails parity if rung/snapshot state drifts.
+            inc = mx.sum(ids.astype(mx.float32), axis=1, keepdims=True)
+            c_arr[0] = prev + inc
+
+        def prefill(self, ids, cache, tap=None, want_logits=True, head_last_row=False):
+            self._step_arr(cache[-1], ids)
+            return self._inner.prefill(
+                ids, cache[:-1], tap=tap, want_logits=want_logits, head_last_row=head_last_row,
+            )
+
+        def plain(self, ids, cache):
+            self._step_arr(cache[-1], ids)
+            return self._inner.plain(ids, cache[:-1])
+
+        def verify(self, ids, cache, tap=None):
+            self._last_verify_ids = ids
+            self._step_arr(cache[-1], ids)
+            return self._inner.verify(ids, cache[:-1], tap=tap)
+
+        def rollback(self, cache, drop, accepted=None):
+            if drop > 0 and self._last_verify_ids is not None:
+                rej = self._last_verify_ids[:, -drop:]
+                cache[-1][0] = cache[-1][0] - mx.sum(rej.astype(mx.float32), axis=1, keepdims=True)
+            self._last_verify_ids = None
+            return self._inner.rollback(cache[:-1], drop, accepted)
+
+        def flush_pending(self):
+            return self._inner.flush_pending()
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    t = _HybridTarget(base_target)
+    cfg = DFlashConfig(
+        hidden_size=hidden,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=hidden // 2,
+        intermediate_size=hidden * 2,
+        vocab_size=base_model.args.vocab_size,
+        rms_norm_eps=1e-6,
+        rope_theta=1e4,
+        max_position_embeddings=512,
+        block_size=4,
+        target_layer_ids=(0, 1),
+        num_target_layers=2,
+        mask_token_id=3,
+        layer_types=("sliding_attention", "full_attention"),
+        sliding_window=8,
+    )
+    drafter = DFlashDraftModel(cfg)
+    drafter.bind(t.model)
+    mx.eval(drafter.parameters())
+
+    pc = PrefixCache(t.make_cache, drafter.make_ctx_cache, min_reuse=4, checkpoint=True, slots=2)
+    prompt1 = [3 + (i * 5) % 40 for i in range(18)]
+    prompt2 = prompt1[:17] + [12, 14, 16, 18, 20, 22, 24]
+    prompt_rung = prompt1[:8] + [9, 11, 13, 15, 17]
+
+    def _run_cached(prompt, marks):
+        stable = len(prompt) - 1
+        all_marks = sorted({m for m in marks if m < stable} | {stable})
+
+        def _on_prefill(c, x, pos):
+            if pos == stable:
+                pc.checkpoint(c, x, pos, prompt, borrow_kv=True)
+            else:
+                pc.rung(c, pos)
+
+        c, x, r = pc.acquire(prompt)
+        res = gen.dflash_generate(
+            t, _Tok(), drafter, prompt_ids=prompt, cache=c, ctx_caches=x, reuse_len=r,
+            max_new_tokens=16, max_draft_tokens=3, temperature=0.0,
+            prefill_marks=all_marks, on_prefill=_on_prefill,
+        )
+        pc.commit_borrowed(c)
+        return res, r
+
+    # Turn 1 (cold), Turn 2 (boundary hit), Turn 3 (rung hit) vs prefix cache disabled.
+    res1, r1 = _run_cached(prompt1, [8])
+    ref1 = gen.greedy_generate(t, _Tok(), prompt_ids=prompt1, max_new_tokens=16, temperature=0.0)
+    assert r1 == 0 and res1.token_ids == ref1.token_ids
+    assert all(s.borrowed is None for s in pc._slots)
+
+    res2, r2 = _run_cached(prompt2, [8])
+    ref2 = gen.greedy_generate(t, _Tok(), prompt_ids=prompt2, max_new_tokens=16, temperature=0.0)
+    assert r2 == len(prompt1) - 1 and res2.token_ids == ref2.token_ids
+    assert all(s.borrowed is None for s in pc._slots)
+
+    res_r, rr = _run_cached(prompt_rung, [8])
+    ref_r = gen.greedy_generate(
+        t, _Tok(), prompt_ids=prompt_rung, max_new_tokens=16, temperature=0.0,
+    )
+    assert rr == 8 and res_r.token_ids == ref_r.token_ids
+    assert all(s.borrowed is None for s in pc._slots)

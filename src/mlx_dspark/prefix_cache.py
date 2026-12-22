@@ -916,6 +916,9 @@ class PrefixCache:
             self.checkpoint_mode = True
             return
         tokens = list(prompt_ids) + list(token_ids[:-1])
+        if tokens and any(_is_exact_kv_layer(c) and c.keys is None and int(c.offset) == 0
+                          for c in cache):
+            return
         # ...except that a speculative round commits a whole block at once, and the loops stop
         # at an eos landing MID-block: the tokens after it are dropped from token_ids, but the
         # verify forward already wrote their KV rows (and their drafter ctx). So normalize the

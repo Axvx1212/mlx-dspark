@@ -1296,9 +1296,10 @@ class Engine:
             with self._inflight_lock:
                 self._active_request = None
             self._end_prefill_progress(run)       # clear clients' progress on every exit path
+        borrowed_committed = False
         if self.prefix is not None and cache is not None:
-            self.prefix.commit_borrowed(cache)
-        return self._finish_request(run, res)
+            borrowed_committed = self.prefix.commit_borrowed(cache)
+        return self._finish_request(run, res, store=not borrowed_committed)
 
     def _begin_request(self, prompt_ids, on_text, *, system_boundary: int = 0,
                        borrow_kv: bool = False) -> SimpleNamespace:
