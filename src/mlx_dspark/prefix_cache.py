@@ -417,7 +417,8 @@ _SPILL_DIR_RE = re.compile(r"^\.?pc-(\d{1,10})-[0-9a-f]+(\.new)?$")
 _SPILL_FILE_RE = re.compile(r"^(checkpoint|target|ctx)_cache_\d+\.safetensors(\.tmp\d*)?$")
 _SPILL_LOCK = ".lock"
 _SPILL_FORMAT = 2
-_PERSIST_FORMAT = 1
+_PERSIST_FORMAT = 2
+_DEFAULT_MAX_PERSIST_BYTES = 2 * 1024 ** 3
 _SPILL_RETRY_S = 60.0               # pause after a failed write (see PrefixCache._maybe_spill)
 
 
@@ -604,6 +605,8 @@ class PrefixCache:
                  checkpoint: bool = False, max_rungs: int = 8, warn_keep_rungs: int = 2,
                  min_slot_tokens: int = 1024, spill_ident: dict | None = None,
                  persist_dir: str | None = None, max_persist_slots: int = 4,
+                 max_persist_bytes: int = _DEFAULT_MAX_PERSIST_BYTES,
+                 persist_ident: dict | None = None,
                  min_persist_tokens: int = 1024, log=None):
         self.make_cache = make_cache          # () -> list[target layer cache]
         self.make_ctx = make_ctx              # () -> list[CtxCache] | None (None for baseline)
@@ -642,7 +645,10 @@ class PrefixCache:
         self._spill_finalizer = None
         self.persist_dir = persist_dir
         self.max_persist_slots = max(1, max_persist_slots)
+        self.max_persist_bytes = max(0, int(max_persist_bytes))
         self.min_persist_tokens = max(1, min_persist_tokens)
+        self.persist_ident = json.loads(json.dumps(
+            {**self.spill_ident, **(persist_ident or {})}, sort_keys=True, default=str))
         self._persisted_keys: set[str] = set()
         self.persist_reloads = 0
         if l2_dir:
@@ -1064,9 +1070,14 @@ class PrefixCache:
                             "spilled_slots": sum(1 for s in self._slots if s.spilled),
                             **self.spill_stats, "last_error": self.spill_last_error}
         if self.persist_dir:
+            pbytes = self._persist_dir_bytes()
             out["persistent"] = {"dir": self.persist_dir,
                                  "saved": len(self._persisted_keys),
-                                 "reloads": self.persist_reloads}
+                                 "reloads": self.persist_reloads,
+                                 "bytes": pbytes,
+                                 "gb": round(pbytes / (1024 ** 3), 3),
+                                 "max_bytes": self.max_persist_bytes,
+                                 "max_gb": round(self.max_persist_bytes / (1024 ** 3), 3)}
         return out
 
     # -- internals --
@@ -1347,6 +1358,30 @@ class PrefixCache:
         return True
 
     # -- persistent cross-restart static-prefix cache --
+    def _persist_key(self, tokens: list[int]) -> str:
+        """Content+environment key binding tokens, format version, and full persist_ident
+        (model, revisions, drafter, quantization, chat template, MLX versions)."""
+        payload = json.dumps(
+            {"format": _PERSIST_FORMAT, "ident": self.persist_ident,
+             "tokens_sha256": _tokens_digest(tokens)},
+            sort_keys=True, default=str,
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()[:16]
+
+    def _persist_dir_bytes(self) -> int:
+        if not self.persist_dir or not os.path.isdir(self.persist_dir):
+            return 0
+        total = 0
+        try:
+            for name in os.listdir(self.persist_dir):
+                if name.startswith("persist_") and (
+                        name.endswith(".meta.json") or name.endswith(".safetensors")):
+                    with contextlib.suppress(OSError):
+                        total += os.path.getsize(os.path.join(self.persist_dir, name))
+        except OSError:
+            pass
+        return total
+
     def _persist_paths(self, key: str) -> tuple[str, str]:
         return (os.path.join(self.persist_dir, f"persist_{key}.meta.json"),
                 os.path.join(self.persist_dir, f"persist_{key}.safetensors"))
@@ -1360,6 +1395,7 @@ class PrefixCache:
     def _init_persist_dir(self) -> None:
         try:
             os.makedirs(self.persist_dir, mode=0o700, exist_ok=True)
+            self._prune_persist_dir()
             entries = []
             for name in os.listdir(self.persist_dir):
                 if not (name.startswith("persist_") and name.endswith(".meta.json")):
@@ -1384,12 +1420,13 @@ class PrefixCache:
                         manifest = json.load(f)
                     if (manifest.get("format") != _PERSIST_FORMAT
                             or manifest.get("kind") != "persistent_checkpoint"
-                            or manifest.get("ident") != self.spill_ident):
+                            or manifest.get("ident") != self.persist_ident):
                         continue
                     tokens = manifest.get("tokens")
                     if (not isinstance(tokens, list)
                             or len(tokens) < self.min_persist_tokens
-                            or _tokens_digest(tokens) != manifest.get("tokens_sha256")):
+                            or _tokens_digest(tokens) != manifest.get("tokens_sha256")
+                            or self._persist_key(tokens) != key):
                         continue
                 except Exception:  # noqa: BLE001 — skip unreadable entry
                     continue
@@ -1417,7 +1454,7 @@ class PrefixCache:
             return False
         if pos > len(prompt_ids):
             return False
-        key = _tokens_digest(prompt_ids[:pos])[:16]
+        key = self._persist_key(prompt_ids[:pos])
         return key not in self._persisted_keys or not self._persist_files_exist(key)
 
     def persist_prefix(self, cache, ctx, pos: int, prompt_ids: list[int]) -> bool:
@@ -1427,7 +1464,7 @@ class PrefixCache:
             return False
         tokens = list(prompt_ids[:pos])
         sha = _tokens_digest(tokens)
-        key = sha[:16]
+        key = self._persist_key(tokens)
         mpath, spath = self._persist_paths(key)
         tmp_s = os.path.join(self.persist_dir, f"persist_{key}.tmp.{os.getpid()}.safetensors")
         tmp_m = os.path.join(self.persist_dir, f"persist_{key}.tmp.{os.getpid()}.meta.json")
@@ -1451,7 +1488,7 @@ class PrefixCache:
                 "n_tokens": len(tokens),
                 "tokens_sha256": sha,
                 "tokens": tokens,
-                "ident": self.spill_ident,
+                "ident": self.persist_ident,
                 "snap": snap_desc,
                 "ctx": ctx_desc,
                 "dcache_snap": dc_desc,
@@ -1463,6 +1500,13 @@ class PrefixCache:
             with open(tmp_m, "w", encoding="utf-8") as f:
                 json.dump(manifest, f)
             os.chmod(tmp_m, 0o600)
+            entry_bytes = os.path.getsize(tmp_s) + os.path.getsize(tmp_m)
+            if self.max_persist_bytes > 0 and entry_bytes > self.max_persist_bytes:
+                self._remove_spill_files(tmp_s, tmp_m)
+                self._say(f"prefix cache: skipped persisting static prefix "
+                          f"({entry_bytes / 1e6:.1f} MB exceeds cap "
+                          f"{self.max_persist_bytes / 1e6:.1f} MB)")
+                return False
             os.replace(tmp_s, spath)
             os.replace(tmp_m, mpath)
             nbytes = os.path.getsize(spath)
@@ -1480,18 +1524,41 @@ class PrefixCache:
         if not self.persist_dir:
             return
         try:
+            names = set(os.listdir(self.persist_dir))
             metas = []
-            for name in os.listdir(self.persist_dir):
+            meta_keys = set()
+            for name in names:
                 if name.startswith("persist_") and name.endswith(".meta.json"):
-                    p = os.path.join(self.persist_dir, name)
+                    key = name[len("persist_"):-len(".meta.json")]
+                    meta_keys.add(key)
+                    mpath, spath = self._persist_paths(key)
+                    if not os.path.isfile(spath):
+                        self._remove_spill_files(mpath)
+                        self._persisted_keys.discard(key)
+                        continue
                     with contextlib.suppress(OSError):
-                        metas.append((os.path.getmtime(p), p))
+                        mtime = os.path.getmtime(mpath)
+                        sz = os.path.getsize(mpath) + os.path.getsize(spath)
+                        metas.append((mtime, key, mpath, spath, sz))
+            # Sweep orphaned safetensors files that have no matching metadata manifest.
+            for name in names:
+                if name.startswith("persist_") and name.endswith(".safetensors") and ".tmp." not in name:
+                    key = name[len("persist_"):-len(".safetensors")]
+                    if key not in meta_keys:
+                        self._remove_spill_files(os.path.join(self.persist_dir, name))
+                        self._persisted_keys.discard(key)
             metas.sort(key=lambda t: -t[0])
-            for _, p in metas[self.max_persist_slots:]:
-                key = os.path.basename(p)[len("persist_"):-len(".meta.json")]
-                mpath, spath = self._persist_paths(key)
-                self._remove_spill_files(mpath, spath)
-                self._persisted_keys.discard(key)
+            kept = 0
+            total_bytes = 0
+            for _, key, mpath, spath, sz in metas:
+                over_slots = kept >= self.max_persist_slots
+                over_bytes = self.max_persist_bytes > 0 and (total_bytes + sz > self.max_persist_bytes)
+                if over_slots or over_bytes:
+                    self._remove_spill_files(mpath, spath)
+                    self._persisted_keys.discard(key)
+                else:
+                    kept += 1
+                    total_bytes += sz
         except OSError:
             pass
 
@@ -1505,9 +1572,10 @@ class PrefixCache:
                 manifest = json.load(f)
             if (manifest.get("format") != _PERSIST_FORMAT
                     or manifest.get("kind") != "persistent_checkpoint"
-                    or manifest.get("ident") != self.spill_ident
+                    or manifest.get("ident") != self.persist_ident
                     or manifest.get("n_tokens") != len(slot.tokens)
-                    or manifest.get("tokens_sha256") != _tokens_digest(slot.tokens)):
+                    or manifest.get("tokens_sha256") != _tokens_digest(slot.tokens)
+                    or self._persist_key(slot.tokens) != slot.persist_key):
                 raise _SpillMismatch("persistent prefix manifest mismatch")
             arrs = mx.load(spath)
             snap = [(_unpack_tree(state_desc, arrs), layer_meta)

@@ -1432,7 +1432,7 @@ def test_persistent_prefix_cache_across_restart_and_invariants(tmp_path):
     assert pc1.can_persist(32, sys_p)
     assert pc1.persist_prefix(c1, None, 32, sys_p)
     assert not pc1.can_persist(32, sys_p)
-    key = _tokens_digest(sys_p[:32])[:16]
+    key = pc1._persist_key(sys_p[:32])
     mpath = os.path.join(pdir, f"persist_{key}.meta.json")
     spath = os.path.join(pdir, f"persist_{key}.safetensors")
     assert _mode(mpath) == 0o600 and _mode(spath) == 0o600
@@ -1486,3 +1486,115 @@ def _tokens_digest(tokens):
     from mlx_dspark.prefix_cache import _tokens_digest as _td
 
     return _td(tokens)
+
+
+def test_persistent_prefix_keying_and_byte_cap(tmp_path, monkeypatch):
+    """Persistent keys isolate identical token prefixes across model, revisions, drafter,
+    quantization, chat template, and format version; ``max_persist_bytes`` strictly caps
+    directory bytes (LRU eviction + refusing oversized single entries)."""
+    import time as _t
+
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    from mlx_dspark import prefix_cache as pc_mod
+
+    def mk():
+        return [KVCache(), ArraysCache(size=1)]
+
+    base_ident = {
+        "model": "org/m1",
+        "target_revision": "hf:rev1",
+        "drafter": "org/d1",
+        "drafter_revision": "hf:drev1",
+        "mode": "dflash",
+        "kv_bits": None,
+        "target_bits": 0,
+        "target_quant": {"bits": 4, "group_size": 64},
+        "drafter_quant": {"drafter_bits": 4},
+        "chat_template_sha256": "aaa111",
+    }
+    pdir = str(tmp_path / "persist_keys")
+    tokens = list(range(200, 240))
+    pc_base = PrefixCache(
+        mk, min_reuse=4, checkpoint=True, slots=2,
+        persist_dir=pdir, max_persist_slots=16, min_persist_tokens=16,
+        persist_ident=base_ident,
+    )
+    base_key = pc_base._persist_key(tokens[:32])
+    k = mx.arange(32 * 8, dtype=mx.bfloat16).reshape(1, 2, 32, 4)
+    c, _, _ = pc_base.acquire(tokens)
+    c[0].update_and_fetch(k, k)
+    c[1][0] = mx.zeros((1, 2, 4), dtype=mx.bfloat16)
+    mx.eval(_arrays([x.state for x in c]))
+    assert pc_base.persist_prefix(c, None, 32, tokens)
+
+    # Every identity field produces a distinct key and rejects cross-loading.
+    mutations = [
+        ("model", "org/m2"),
+        ("target_revision", "hf:rev2"),
+        ("drafter", "org/d2"),
+        ("drafter_revision", "hf:drev2"),
+        ("kv_bits", 8),
+        ("target_bits", 8),
+        ("target_quant", {"bits": 8, "group_size": 64}),
+        ("drafter_quant", {"drafter_bits": 8}),
+        ("chat_template_sha256", "bbb222"),
+    ]
+    for field, val in mutations:
+        alt = {**base_ident, field: val}
+        pc_alt = PrefixCache(
+            mk, min_reuse=4, checkpoint=True, slots=2,
+            persist_dir=pdir, max_persist_slots=16, min_persist_tokens=16,
+            persist_ident=alt,
+        )
+        assert pc_alt._persist_key(tokens[:32]) != base_key, f"{field} did not change key"
+        assert pc_alt._slots == [], f"{field} cross-loaded incompatible prefix"
+
+    # Format bump changes the key and prevents loading older entries.
+    monkeypatch.setattr(pc_mod, "_PERSIST_FORMAT", pc_mod._PERSIST_FORMAT + 1)
+    pc_fmt = PrefixCache(
+        mk, min_reuse=4, checkpoint=True, slots=2,
+        persist_dir=pdir, max_persist_slots=16, min_persist_tokens=16,
+        persist_ident=base_ident,
+    )
+    assert pc_fmt._persist_key(tokens[:32]) != base_key
+    assert pc_fmt._slots == []
+    monkeypatch.undo()
+
+    # Measure one entry's exact on-disk bytes, then verify strict byte cap & oversized reject.
+    one_bytes = pc_base._persist_dir_bytes()
+    assert one_bytes > 0
+    cap_dir = str(tmp_path / "persist_cap")
+    pc_small = PrefixCache(
+        mk, min_reuse=4, checkpoint=True, slots=2,
+        persist_dir=cap_dir, max_persist_slots=10,
+        max_persist_bytes=one_bytes - 1, min_persist_tokens=16,
+        persist_ident=base_ident,
+    )
+    assert pc_small.persist_prefix(c, None, 32, tokens) is False
+    assert os.listdir(cap_dir) == []
+
+    # Cap holding ~2 entries must evict the oldest when a 3rd is persisted.
+    pc_two = PrefixCache(
+        mk, min_reuse=4, checkpoint=True, slots=2,
+        persist_dir=cap_dir, max_persist_slots=10,
+        max_persist_bytes=int(one_bytes * 2.2), min_persist_tokens=16,
+        persist_ident=base_ident,
+    )
+    keys = []
+    for i in range(3):
+        _t.sleep(0.02)
+        px = list(range(500 + i * 100, 540 + i * 100))
+        cx, _, _ = pc_two.acquire(px)
+        cx[0].update_and_fetch(k, k)
+        cx[1][0] = mx.zeros((1, 2, 4), dtype=mx.bfloat16)
+        mx.eval(_arrays([x.state for x in cx]))
+        assert pc_two.persist_prefix(cx, None, 32, px) is True
+        keys.append(pc_two._persist_key(px[:32]))
+    assert pc_two._persist_dir_bytes() <= int(one_bytes * 2.2)
+    assert not os.path.exists(os.path.join(cap_dir, f"persist_{keys[0]}.meta.json"))
+    assert os.path.exists(os.path.join(cap_dir, f"persist_{keys[1]}.meta.json"))
+    assert os.path.exists(os.path.join(cap_dir, f"persist_{keys[2]}.meta.json"))
+    info = pc_two.info()["persistent"]
+    assert info["bytes"] == pc_two._persist_dir_bytes()
+    assert info["max_bytes"] == int(one_bytes * 2.2)

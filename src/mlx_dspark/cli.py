@@ -548,6 +548,9 @@ def cmd_serve(argv: list[str]) -> None:
                     default=os.environ.get("MLX_DSPARK_PREFIX_PERSIST_DIR") or None,
                     help="directory for persistent cross-restart static system-prompt checkpoints "
                          "(also MLX_DSPARK_PREFIX_PERSIST_DIR)")
+    ap.add_argument("--prefix-cache-persist-max-gb", type=float, default=2.0,
+                    help="maximum total size in GiB for --prefix-cache-persist-dir "
+                         "(default 2.0; oldest entries are evicted LRU)")
     ap.add_argument("--sync-load", action="store_true",
                     help="block until model weights finish loading before opening the HTTP port "
                          "(default: open port immediately and stream load progress via /health)")
@@ -586,6 +589,7 @@ def cmd_serve(argv: list[str]) -> None:
         "prefix_cache_dir": args.prefix_cache_dir,
         "prefix_cache_max_ram_mb": args.prefix_cache_max_ram_mb,
         "prefix_cache_persist_dir": args.prefix_cache_persist_dir,
+        "prefix_cache_persist_max_gb": args.prefix_cache_persist_max_gb,
         "default_max_tokens": args.default_max_tokens,
         "max_tokens_cap": args.max_tokens_cap,
         "default_temperature": args.default_temperature,

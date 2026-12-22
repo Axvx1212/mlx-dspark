@@ -2138,3 +2138,67 @@ def test_mid_decode_cancel_commits_borrowed_and_followup_matches_greedy(monkeypa
         assert all(s.borrowed is None for s in pc._slots)
     finally:
         eng.close()
+
+
+def test_engine_persist_ident_and_gb_cap_keep_spill_ident_unchanged(tmp_path, monkeypatch):
+    """``Engine._build_prefix_cache`` supplies full ``persist_ident`` (model, revisions,
+    drafter, quantization, chat template) and ``max_persist_bytes``, while leaving
+    ``spill_ident`` unchanged."""
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    seen = {}
+    real_pc = S.PrefixCache
+
+    class _SpyPC(real_pc):
+        def __init__(self, *a, spill_ident=None, persist_dir=None, persist_ident=None,
+                     max_persist_bytes=0, **k):
+            seen["spill_ident"] = spill_ident
+            seen["persist_ident"] = persist_ident
+            seen["max_persist_bytes"] = max_persist_bytes
+            super().__init__(*a, spill_ident=spill_ident, persist_dir=persist_dir,
+                             persist_ident=persist_ident, max_persist_bytes=max_persist_bytes, **k)
+
+    monkeypatch.setattr(S, "PrefixCache", _SpyPC)
+    monkeypatch.setattr(
+        S, "_weights_revision",
+        lambda repo: "hf:tgt123" if repo == "org/tgt" else ("hf:drf456" if repo == "org/drf" else None),
+    )
+    target = SimpleNamespace(
+        make_cache=lambda: [KVCache(), ArraysCache(size=1)],
+        kv_bits=8,
+        target_bits=0,
+        model=SimpleNamespace(args=SimpleNamespace(quantization={"bits": 4, "group_size": 64})),
+    )
+    drafter = SimpleNamespace(
+        make_ctx_cache=lambda: [],
+        config=SimpleNamespace(quantization={"bits": 4, "group_size": 64}),
+    )
+    tok = SimpleNamespace(chat_template="{{ messages }}")
+    eng = S.Engine(
+        target=target,
+        tokenizer=tok,
+        drafter=drafter,
+        mode="dflash",
+        model_id="tgt",
+        target_repo="org/tgt",
+        drafter_repo="org/drf",
+        max_draft_tokens=None,
+        prefix_cache=True,
+        prefix_cache_persist_dir=str(tmp_path / "persist"),
+        prefix_cache_persist_max_gb=1.5,
+    )
+    try:
+        assert seen["spill_ident"] == {"model": "org/tgt", "kv_bits": 8, "mode": "dflash"}
+        pi = seen["persist_ident"]
+        assert pi["model"] == "org/tgt"
+        assert pi["target_revision"] == "hf:tgt123"
+        assert pi["drafter"] == "org/drf"
+        assert pi["drafter_revision"] == "hf:drf456"
+        assert pi["mode"] == "dflash"
+        assert pi["kv_bits"] == 8
+        assert pi["target_quant"] == {"bits": 4, "group_size": 64}
+        assert pi["drafter_quant"] == {"bits": 4, "group_size": 64}
+        assert isinstance(pi["chat_template_sha256"], str) and len(pi["chat_template_sha256"]) == 64
+        assert seen["max_persist_bytes"] == int(1.5 * 1024 ** 3)
+    finally:
+        eng.close()

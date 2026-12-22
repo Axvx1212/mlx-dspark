@@ -26,6 +26,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import gc
+import hashlib
 import inspect
 import json
 import os
@@ -391,6 +392,42 @@ def _generation_defaults(target_repo: str) -> dict:
 # --------------------------------------------------------------------------- engine
 
 
+def _weights_revision(repo_or_path: str | None) -> str | None:
+    """Offline revision fingerprint for a target or drafter checkpoint (never downloads).
+
+    Uses the Hugging Face snapshot commit hash when resolved inside ``.../snapshots/<rev>``,
+    otherwise hashes ``(filename, size, mtime_ns)`` of config and safetensors files."""
+    if not repo_or_path or str(repo_or_path).startswith("gguf:"):
+        return None
+    from .load import local_dir
+
+    path = local_dir(repo_or_path)
+    if path is None:
+        with contextlib.suppress(Exception):
+            from huggingface_hub import snapshot_download
+
+            path = snapshot_download(repo_or_path, local_files_only=True)
+    if not path or not os.path.isdir(path):
+        return None
+    real = os.path.realpath(path)
+    parent = os.path.basename(os.path.dirname(real))
+    leaf = os.path.basename(real)
+    if parent == "snapshots" and leaf:
+        return f"hf:{leaf}"
+    entries = []
+    try:
+        for name in sorted(os.listdir(real)):
+            if name in ("config.json", "model.safetensors.index.json") or name.endswith(".safetensors"):
+                st = os.stat(os.path.join(real, name))
+                entries.append((name, int(st.st_size), int(st.st_mtime_ns)))
+    except OSError:
+        return None
+    if not entries:
+        return None
+    digest = hashlib.sha256(json.dumps(entries).encode("utf-8")).hexdigest()[:16]
+    return f"local:{digest}"
+
+
 def _system_prefix_boundary(
     tokenizer,
     messages: list[dict],
@@ -451,6 +488,8 @@ class Engine:
         prefix_cache_dir: str | None = None,
         prefix_cache_max_ram_mb: int = 0,
         prefix_cache_persist_dir: str | None = None,
+        prefix_cache_persist_max_gb: float = 2.0,
+        drafter_bits: int = 4,
         cap_controller=None,
         sampling_defaults: dict | None = None,
         default_max_tokens: int = 2048,
@@ -478,6 +517,8 @@ class Engine:
         self.model_id = model_id
         self.target_repo = target_repo
         self.drafter_repo = drafter_repo
+        self.drafter_bits = drafter_bits
+        self.prefix_cache_persist_max_gb = max(0.0, float(prefix_cache_persist_max_gb))
         self.max_draft_tokens = max_draft_tokens
         self.confidence_threshold = confidence_threshold
         self.cap_controller = cap_controller               # --max-draft auto (persists across requests)
@@ -543,7 +584,8 @@ class Engine:
         self.template_defaults = dict(template_defaults or {})
         self.prefix = self._build_prefix_cache(
             prefix_cache, prefix_cache_dir, prefix_cache_max_ram_mb,
-            persist_dir=prefix_cache_persist_dir)
+            persist_dir=prefix_cache_persist_dir,
+            persist_max_gb=self.prefix_cache_persist_max_gb)
         # All MLX work runs on ONE dedicated thread. MLX arrays/ops are thread/stream-affine
         # (mlx-vlm's gemma load even switches the loading thread's default stream to a
         # thread-local one), so models must be LOADED on the same thread that generates —
@@ -565,7 +607,41 @@ class Engine:
             "sum_accept_len": 0.0,   # accept-len weighted by tokens, for a token-weighted mean
         }
 
-    def _build_prefix_cache(self, enabled, l2_dir, max_ram_mb, persist_dir=None):
+    def _persist_identity(self) -> dict:
+        """Full compatibility fingerprint for cross-restart persistent prefix files."""
+        target_quant = None
+        args = getattr(getattr(self.target, "model", None), "args", None)
+        if args is not None and getattr(args, "quantization", None) is not None:
+            target_quant = args.quantization
+        else:
+            with contextlib.suppress(Exception):
+                cfg = _target_config(self.target_repo)
+                if cfg and cfg.get("quantization") is not None:
+                    target_quant = cfg.get("quantization")
+        drafter_quant = None
+        d_cfg = getattr(self.drafter, "config", None) if self.drafter is not None else None
+        if d_cfg is not None and getattr(d_cfg, "quantization", None) is not None:
+            drafter_quant = d_cfg.quantization
+        elif self.drafter is not None:
+            drafter_quant = {"drafter_bits": self.drafter_bits}
+        tmpl = str(getattr(self.tokenizer, "chat_template", "") or "")
+        tmpl_sha = hashlib.sha256(tmpl.encode("utf-8")).hexdigest() if tmpl else None
+        return {
+            "model": self.target_repo,
+            "target_revision": _weights_revision(self.target_repo),
+            "drafter": self.drafter_repo,
+            "drafter_revision": _weights_revision(self.drafter_repo),
+            "mode": self.mode,
+            "kv_bits": getattr(self.target, "kv_bits", None),
+            "target_bits": int(getattr(self.target, "target_bits", 0) or 0),
+            "target_quant": target_quant,
+            "drafter_quant": drafter_quant,
+            "chat_template_sha256": tmpl_sha,
+            "template_defaults": dict(self.template_defaults),
+        }
+
+    def _build_prefix_cache(self, enabled, l2_dir, max_ram_mb, persist_dir=None,
+                            persist_max_gb: float = 2.0):
         """Enable prefix caching for every mode, in whichever mode this target supports
         (see :mod:`~mlx_dspark.prefix_cache`): **trim** for dense (KVCache) and
         sliding-window targets — which latches to checkpoint the first time a window wraps
@@ -592,14 +668,19 @@ class Engine:
         if self.mode == "dflash":
             checkpoint = True
         extra = {}
-        if "spill_ident" in inspect.signature(PrefixCache.__init__).parameters:
+        sig = inspect.signature(PrefixCache.__init__).parameters
+        if "spill_ident" in sig:
             # written into every L2 spill file and checked on reload, so a spill made for
             # another model, KV quantization or mode is never loaded into this one
             extra["spill_ident"] = {"model": self.target_repo,
                                     "kv_bits": getattr(self.target, "kv_bits", None),
                                     "mode": self.mode}
-        if persist_dir and "persist_dir" in inspect.signature(PrefixCache.__init__).parameters:
+        if persist_dir and "persist_dir" in sig:
             extra["persist_dir"] = persist_dir
+            if "persist_ident" in sig:
+                extra["persist_ident"] = self._persist_identity()
+            if "max_persist_bytes" in sig:
+                extra["max_persist_bytes"] = int(max(0.0, float(persist_max_gb)) * (1024 ** 3))
         return PrefixCache(self.target.make_cache, make_ctx,
                            l2_dir=l2_dir, max_ram_bytes=max(0, max_ram_mb) * 1024 * 1024,
                            slots=self.prefix_cache_slots, checkpoint=checkpoint, **extra)
@@ -762,6 +843,7 @@ class Engine:
         prefix_cache_dir: str | None = None,
         prefix_cache_max_ram_mb: int = 0,
         prefix_cache_persist_dir: str | None = None,
+        prefix_cache_persist_max_gb: float = 2.0,
         default_max_tokens: int = 2048,
         max_tokens_cap: int = 32768,
         default_temperature: float | None = None,
@@ -1011,6 +1093,8 @@ class Engine:
                   prefix_cache=prefix_cache, prefix_cache_dir=prefix_cache_dir,
                   prefix_cache_max_ram_mb=prefix_cache_max_ram_mb,
                   prefix_cache_persist_dir=prefix_cache_persist_dir,
+                  prefix_cache_persist_max_gb=prefix_cache_persist_max_gb,
+                  drafter_bits=drafter_bits,
                   cap_controller=cap_controller,
                   sampling_defaults=sampling_defaults,
                   default_max_tokens=default_max_tokens, max_tokens_cap=max_tokens_cap,
