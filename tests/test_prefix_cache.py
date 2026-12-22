@@ -1550,7 +1550,11 @@ def test_persistent_prefix_keying_and_byte_cap(tmp_path, monkeypatch):
         assert pc_alt._persist_key(tokens[:32]) != base_key, f"{field} did not change key"
         assert pc_alt._slots == [], f"{field} cross-loaded incompatible prefix"
 
-    # Format bump changes the key and prevents loading older entries.
+    # Measure one entry's exact on-disk bytes before format bump prunes the old-format entry.
+    one_bytes = pc_base._persist_dir_bytes()
+    assert one_bytes > 0
+
+    # Format bump changes the key, prevents loading, and prunes older-format files on init.
     monkeypatch.setattr(pc_mod, "_PERSIST_FORMAT", pc_mod._PERSIST_FORMAT + 1)
     pc_fmt = PrefixCache(
         mk, min_reuse=4, checkpoint=True, slots=2,
@@ -1559,11 +1563,10 @@ def test_persistent_prefix_keying_and_byte_cap(tmp_path, monkeypatch):
     )
     assert pc_fmt._persist_key(tokens[:32]) != base_key
     assert pc_fmt._slots == []
+    assert pc_base._persist_dir_bytes() == 0
     monkeypatch.undo()
 
-    # Measure one entry's exact on-disk bytes, then verify strict byte cap & oversized reject.
-    one_bytes = pc_base._persist_dir_bytes()
-    assert one_bytes > 0
+    # Verify strict byte cap & oversized reject.
     cap_dir = str(tmp_path / "persist_cap")
     pc_small = PrefixCache(
         mk, min_reuse=4, checkpoint=True, slots=2,
@@ -1598,3 +1601,82 @@ def test_persistent_prefix_keying_and_byte_cap(tmp_path, monkeypatch):
     info = pc_two.info()["persistent"]
     assert info["bytes"] == pc_two._persist_dir_bytes()
     assert info["max_bytes"] == int(one_bytes * 2.2)
+
+
+def test_persistent_prefix_lru_mtime_on_reload_and_old_format_pruning(tmp_path):
+    """Reloading a persistent prefix refreshes its manifest mtime so ``_prune_persist_dir``
+    evicts true LRU (not oldest-written FIFO), and old ``_PERSIST_FORMAT`` entries are deleted
+    immediately so they cannot consume the byte cap."""
+    import json as _json
+    import time as _t
+
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    from mlx_dspark import prefix_cache as pc_mod
+
+    def mk():
+        return [KVCache(), ArraysCache(size=1)]
+
+    ident = {"model": "org/m1", "mode": "dflash", "kv_bits": None}
+    pdir = str(tmp_path / "persist_lru")
+    k = mx.arange(32 * 8, dtype=mx.bfloat16).reshape(1, 2, 32, 4)
+
+    def _save(pc, seq):
+        cx, _, _ = pc.acquire(seq)
+        cx[0].update_and_fetch(k, k)
+        cx[1][0] = mx.zeros((1, 2, 4), dtype=mx.bfloat16)
+        mx.eval(_arrays([x.state for x in cx]))
+        assert pc.persist_prefix(cx, None, 32, seq) is True
+        return pc._persist_key(seq[:32])
+
+    pc1 = PrefixCache(
+        mk, min_reuse=4, checkpoint=True, slots=4,
+        persist_dir=pdir, max_persist_slots=2, min_persist_tokens=16,
+        persist_ident=ident,
+    )
+    seq_a = list(range(100, 140))
+    seq_b = list(range(200, 240))
+    seq_c = list(range(300, 340))
+    key_a = _save(pc1, seq_a)
+    _t.sleep(0.03)
+    key_b = _save(pc1, seq_b)
+    mpath_a = os.path.join(pdir, f"persist_{key_a}.meta.json")
+    mpath_b = os.path.join(pdir, f"persist_{key_b}.meta.json")
+    assert os.path.getmtime(mpath_a) < os.path.getmtime(mpath_b)
+
+    # Fresh instance reloads A -> mtime(A) advances past mtime(B).
+    _t.sleep(0.03)
+    pc2 = PrefixCache(
+        mk, min_reuse=4, checkpoint=True, slots=4,
+        persist_dir=pdir, max_persist_slots=2, min_persist_tokens=16,
+        persist_ident=ident,
+    )
+    _, _, reuse = pc2.acquire(seq_a[:32] + [999, 1000])
+    assert reuse == 32
+    assert os.path.getmtime(mpath_a) > os.path.getmtime(mpath_b)
+
+    # Persisting C must evict B (LRU), keeping A and C.
+    _t.sleep(0.03)
+    key_c = _save(pc2, seq_c)
+    assert os.path.exists(mpath_a)
+    assert not os.path.exists(mpath_b)
+    assert os.path.exists(os.path.join(pdir, f"persist_{key_c}.meta.json"))
+
+    # Old _PERSIST_FORMAT entry exceeding byte cap is purged on init and frees budget.
+    old_dir = str(tmp_path / "persist_old_fmt")
+    os.makedirs(old_dir, exist_ok=True)
+    old_m = os.path.join(old_dir, "persist_old0000000000000.meta.json")
+    old_s = os.path.join(old_dir, "persist_old0000000000000.safetensors")
+    with open(old_m, "w", encoding="utf-8") as f:
+        _json.dump({"format": pc_mod._PERSIST_FORMAT - 1, "kind": "persistent_checkpoint"}, f)
+    with open(old_s, "wb") as f:
+        f.write(b"\x00" * 100_000)
+    pc3 = PrefixCache(
+        mk, min_reuse=4, checkpoint=True, slots=2,
+        persist_dir=old_dir, max_persist_slots=4, max_persist_bytes=50_000,
+        min_persist_tokens=16, persist_ident=ident,
+    )
+    assert not os.path.exists(old_m) and not os.path.exists(old_s)
+    assert pc3._persist_dir_bytes() == 0
+    _save(pc3, seq_a)
+    assert pc3._persist_dir_bytes() > 0

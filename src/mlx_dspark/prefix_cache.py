@@ -717,6 +717,11 @@ class PrefixCache:
                             self._pending_protected.add(r)
                 self._slots.remove(best)
                 self._slots.insert(0, best)          # LRU touch
+                if best.persistent and best.persist_key and self.persist_dir:
+                    mpath, _ = self._persist_paths(best.persist_key)
+                    if os.path.isfile(mpath):
+                        with contextlib.suppress(OSError):
+                            os.utime(mpath, None)
                 self._maybe_spill()
                 self.hits += 1
                 self.reused_tokens += best_len
@@ -1536,6 +1541,17 @@ class PrefixCache:
                         self._remove_spill_files(mpath)
                         self._persisted_keys.discard(key)
                         continue
+                    try:
+                        with open(mpath, encoding="utf-8") as f:
+                            manifest = json.load(f)
+                        fmt = manifest.get("format")
+                        if (manifest.get("kind") == "persistent_checkpoint"
+                                and isinstance(fmt, int) and fmt < _PERSIST_FORMAT):
+                            self._remove_spill_files(mpath, spath)
+                            self._persisted_keys.discard(key)
+                            continue
+                    except Exception:  # noqa: BLE001 — unreadable manifests don't block pruning
+                        pass
                     with contextlib.suppress(OSError):
                         mtime = os.path.getmtime(mpath)
                         sz = os.path.getsize(mpath) + os.path.getsize(spath)
@@ -1593,6 +1609,8 @@ class PrefixCache:
         except Exception as e:  # noqa: BLE001
             self._spill_failed("reload", e, "treating persistent prefix as a miss")
             return False
+        with contextlib.suppress(OSError):
+            os.utime(mpath, None)
         slot.snapshot = (snap, snap_ctx)
         slot.dcache_snap = dsnap
         slot.rungs = {}
