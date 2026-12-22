@@ -5,7 +5,7 @@
 **A local OpenAI- and Anthropic-compatible coding agent server for Apple Silicon, tuned for Ornith-1.5-9B on a 16 GB MacBook Air with 4-bit DFlash decoding, BF16 KV cache, fused ANE+GPU co-prefill, an SSD-backed prefix cache, a memory guard, and a menu bar monitor.**
 
 <p>
-  <a href="#benchmarks"><img src="https://img.shields.io/badge/Cold_7.5k_prefill-16.7_s_on_16_GB_M4_Air-0969da?style=flat-square&labelColor=1f2328" alt="16.7 s cold prefill for a 7,493-token prompt on a 16 GB M4 MacBook Air"></a>
+  <a href="#benchmarks"><img src="https://img.shields.io/badge/Cold_7.5k_prefill-326_tok%2Fs_(23.0_s)_on_16_GB_M4_Air-0969da?style=flat-square&labelColor=1f2328" alt="326 tok/s (23.0 s) cold prefill for a 7,493-token prompt on a 16 GB M4 MacBook Air with current defaults"></a>
   <a href="#benchmarks"><img src="https://img.shields.io/badge/Decode_mean-49.0_tok%2Fs_(2.45%C3%97)-0969da?style=flat-square&labelColor=1f2328" alt="49.0 tokens per second mean greedy decode, 2.45 times faster than lookup"></a>
   <a href="#quick-start"><img src="https://img.shields.io/badge/Apple_Silicon-16_GB+-3d444d?style=flat-square&labelColor=1f2328" alt="Apple Silicon, 16 GB or more"></a>
   <a href="#mlxmonitor-ui"><img src="https://img.shields.io/badge/MLXMonitor-macOS_26%2B_SwiftUI-3d444d?style=flat-square&labelColor=1f2328" alt="MLXMonitor macOS 26+ SwiftUI"></a>
@@ -43,7 +43,7 @@ The default model is [`ornith-ai/Ornith-1.5-9B-MLX-4bit`](https://huggingface.co
 | Component | What it does | Source |
 | :--- | :--- | :--- |
 | **4-bit DFlash speculative decode** | Pairs the 5.04 GB target with 4-bit `ornith-ai/Ornith-1.5-9B-DFlash` (+0.73 GB) at `cap=7` and BF16 KV (`--kv-bits 0`). Short greedy decode rises from 20.03 to 48.98 tokens per second (2.45×). | [`src/mlx_dspark/load.py`](src/mlx_dspark/load.py), [`src/mlx_dspark/generate.py`](src/mlx_dspark/generate.py) |
-| **ANE+GPU co-prefill (68 shapes)** | A zero-copy CoreML bridge runs fused SwiGLU MLP blocks, overlapped projections, and half of wide causal SDPA on the Neural Engine while Metal handles 4-bit tails and the other half of SDPA. Cold 7,493-token prefill drops from 44.59 s (GPU BF16) and 25.63 s (v1 ANE) to 16.71 s. | [`src/mlx_dspark/ane_prefill.py`](src/mlx_dspark/ane_prefill.py), [`native/ane_prefill/`](native/ane_prefill/), [`docs/ANE_PREFILL.md`](docs/ANE_PREFILL.md) |
+| **ANE+GPU co-prefill (68 shapes)** | A zero-copy CoreML bridge runs fused SwiGLU MLP blocks, overlapped projections, and half of wide causal SDPA on the Neural Engine while Metal handles 4-bit tails and the other half of SDPA. With 16 GB defaults (`preferred_chunk=2048`, `256 MB` cache limit), cold prefill runs at `~326 tok/s` (`23.0 s`) at 7,493 tokens and `~270 tok/s` at 12k (historical `cee77e7` result with `4096`/unbounded cache: `16.71 s`, `448.4 tok/s`). | [`src/mlx_dspark/ane_prefill.py`](src/mlx_dspark/ane_prefill.py), [`native/ane_prefill/`](native/ane_prefill/), [`docs/ANE_PREFILL.md`](docs/ANE_PREFILL.md) |
 | **Prefix cache with SSD spill** | Keeps up to 6 conversations cached, with checkpoints every 8,192 tokens. Past 512 MB of RAM it spills them to disk and reloads them on demand. Each server owns a private spill directory, and a write or reload error falls back to RAM or a cache miss without failing the request. | [`src/mlx_dspark/prefix_cache.py`](src/mlx_dspark/prefix_cache.py) |
 | **Memory guard** | Sheds cached state under macOS memory pressure before the model swaps to disk. A WARN shed waits for prefill to finish and keeps the checkpoint the next turn resumes from. A CRITICAL shed suspends ANE prefill for the session. | [`src/mlx_dspark/memory_guard.py`](src/mlx_dspark/memory_guard.py) |
 | **Pool router** | Serves one endpoint (`:18128`) for OpenAI and Anthropic clients with prefix-sticky routing across workers. Keeps T3 Code's `models.json` (and optionally Pi's) synced with the loaded model. | [`apps/MLXMonitor/router/`](apps/MLXMonitor/router/) |
@@ -172,14 +172,14 @@ Measured on a fanless **MacBook Air M4** (`Mac16,12`, 10-core CPU, 8-core GPU, 1
 
 | Metric | Legacy `dspark` (6.6 GB) | GPU `lookup` | v1 ANE+GPU `lookup`, 8-bit KV | Default `dflash` 4-bit, BF16 KV, 68 shapes |
 | :--- | ---: | ---: | ---: | ---: |
-| Cold prefill, 7,493 tokens | 46.33 s | 39.35 s | 25.63 s (292.4 tok/s) | **16.71 s (448.4 tok/s)** |
+| Cold prefill, 7,493 tokens | 46.33 s | 39.35 s | 25.63 s (292.4 tok/s) | **23.00 s (325.9 tok/s)** (hist. `cee77e7`: 16.71 s / 448.4 tok/s) |
 | Short greedy decode mean | 28 to 44 tok/s | 21 to 25 tok/s | 20.03 tok/s | **48.98 tok/s (2.45×)** |
 | Startup active RAM | 13.48 GB (peak) | 5.14 GB | 4.69 GB | **5.37 to 5.77 GB** |
 | Peak RAM across two turns | 13.48 GB | 8.02 GB | 6.61 GB standalone, 7.83 GB live | **7.83 GB offline, 8.35 GB live** |
-| Prefill KL vs GPU BF16 | exact | exact | 0.000096 | **0.000143 (0 NaN, top-5 match)** |
+| Prefill KL vs GPU BF16 (one 7,493-token prompt) | exact | exact | 0.000096 | **0.000143 (0 NaN, top-5 match)** |
 | Memory sheds (offline) | warn, 2 sheds | normal, 0 | normal, 0 | **normal, 0** |
 
-The standalone GPU BF16 reference (`ref_logits_7493.npz`) took 44.59 s (168.0 tok/s). Cool 7,493-token runs with the new default finished in 16.71 s (run 2) and 17.06 s (run 3), which is 1.53× faster than v1 ANE+GPU and 2.67× faster than GPU BF16.
+The standalone GPU BF16 reference (`ref_logits_7493.npz`) took 44.59 s (168.0 tok/s). With current 16 GB defaults (`preferred_chunk=2048`, `256 MB` MLX cache limit, prefix cache off, 3 alternating runs at `nominal` thermal state), cold `7,493`-token prefill averages **23.00 s (325.9 tok/s, peak 6.59 GB)**. At `12,182` tokens through the server (prefix cache on, `nominal`), cold prefill measures **44.7–45.1 s (~270–273 tok/s)**. The `~55 tok/s` gap between `7,493` tokens (`326 tok/s`, prefix cache off) and `8,397`/`12,182` tokens (`~270 tok/s`, server with prefix cache on) is currently a hypothesis only — prompts and cache settings differed. Historically at commit `cee77e7` (`preferred_chunk=4096`, unbounded MLX buffer cache), cool 7,493-token runs finished in 16.71 s (448.4 tok/s, run 2) and 17.06 s (run 3).
 
 ### Full workload breakdown
 
@@ -189,13 +189,35 @@ The standalone GPU BF16 reference (`ref_logits_7493.npz`) took 44.59 s (168.0 to
 | Short sampled mean (T 0.6, p 0.95, k 20) | 20.17 tok/s | **45.06 tok/s** (32.25, 47.17, 55.75) | **2.23×** |
 | Copy-edit greedy decode | 21.16 tok/s | **33.08 tok/s** (acc 3.75) | **1.56×** |
 | Copy-edit sampled decode | 21.66 tok/s | **38.32 tok/s** (acc 4.74) | **1.77×** |
-| Cold prefill, 3,216 tokens (cool) | 10.93 s (294.4 tok/s) | **7.13 s (451.3 tok/s)** | **1.53×** |
-| Cold prefill, 7,493 tokens (cool) | 25.63 s (292.4 tok/s) | **16.71 s (448.4 tok/s)** | **1.53×** |
+| Cold prefill, 3,216 tokens (cool) | 10.93 s (294.4 tok/s) | **7.13 s (451.3 tok/s)** (hist. `cee77e7`) | **1.53×** |
+| Cold prefill, 7,493 tokens (cool) | 25.63 s (292.4 tok/s) | **23.00 s (325.9 tok/s)** (hist. `cee77e7`: 16.71 s / 448.4 tok/s) | **1.11×** |
+| Cold prefill, 12,182 tokens (server, nominal) | not measured | **44.68–45.11 s (270–273 tok/s)** | — |
 | Turn 2 warm decode (cool, reuse 7,492) | 21.80 tok/s (acc 1.59) | **33.40 tok/s** (acc 3.57, TTFT 0.65 s) | **1.53×** |
 | Live coding cold prefill (`server.log`) | 14.17 s (227.0 tok/s, 3,216 tok) | **10.65 s (374.2 tok/s, 3,985 tok)** | **1.65×** |
 | Live coding cold decode (`server.log`) | 18.3 tok/s | **34.0 tok/s** | **1.86×** |
 | Live coding Turn 2 warm (`server.log`) | 18.4 tok/s | **40.2 tok/s** | **2.18×** |
-| Live short smoke (`doctor.py`, 48 tok) | 19.4 tok/s | **70.6 tok/s** (6.00 tok/rd, TTFT 129 ms) | **3.64×** |
+| Live short smoke (`doctor.py`, 48 tok) | 19.4 tok/s | **69.9 tok/s** (6.00 tok/rd, TTFT 368 ms) | **3.60×** |
+
+### Numerical checks at 12k–25k (`8fbff40`)
+
+- **ANE vs GPU-only (`--correctness`):** `ane_vs_gpu_12000` **failed** the `KL <= 0.01` rule at **`KL = 0.0281`** (`max |Δlogit| = 1.125`, `top-1` agreed, `top-5 = 5/5`, **`24/24` matching greedy tokens**). `ane_vs_gpu_25000` passed (`KL = 0.00237`, `max |Δlogit| = 0.5625`, `24/24`).
+- **3-prompt × 5-arm 12k KL decomposition** (`SDPA_SPLIT_CFG=None`, `MULTIROW_CFG=None`, prefix cache off, rotated order, `nominal` thermal start, `R` = GPU-only flash off `chunk=2048`):
+
+| Arm | `flash_prefill_sdpa` calls | Mean tok/s | Peak | Mean KL vs `R` | Worst KL vs `R` | Max \|Δlogit\| | Top-1 / Exact 24 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`R`** (GPU, flash off, 2048) | 0, 0, 0 | 153.8 | 8.42 GB | — | — | — | ref |
+| **`R2`** (GPU, flash off, 1024) | 0, 0, 0 | 136.4 | 7.86 GB | 0.00205 | **0.00452** | 0.531 | 3/3 / 3/3 |
+| **`F`** (GPU, flash on, 2048) | 40, 40, 40 | 147.1 | 8.76 GB | 0.00320 | 0.00604 | 0.688 | 3/3 / 2/3 |
+| **`N`** (ANE, flash on, 2048) | 16, 16, 16 | **296.9** | **6.67 GB** | 0.00540 | **0.01128** | 1.297 | 3/3 / 2/3 |
+| **`N2`** (ANE, flash off, 2048) | 0, 0, 0 | 291.6 | **6.67 GB** | 0.00671 | 0.01589 | 1.172 | 3/3 / 1/3 |
+
+Under the fixed-in-advance reading (`N` worst KL `<= 3 × R2` worst KL), `0.01128 <= 0.01355` (`2.50×`), so `N`'s worst KL falls inside **normal rounding** (`top-1` agreed 3/3 in every arm, `0` near-tie flips).
+
+### Known limits on 16 GB
+
+- **Reopening a ~46k-token chat and growing past ~54k:** In `--stress` on `8fbff40`, reloading the spilled `46,337`-token `C3` slot and prefilling to `55,840` tokens hit `11.24 GB` active+cache (`11.04 + 0.21 GB`, `5.70 GB` swap) at `54,166` tokens. Active memory was `~510 MB` higher than in the earlier `f4d382e` `C4` run; the three extra preserved rungs account for only `~150 MB`, so rungs do not explain most of it. Compaction resume after `46,340` tokens (`D1`) and Pi's ~49k compaction boundary stay within budget (`<= 3.95 GB` swap).
+- **GPU-only prefill at 56k tokens:** In `--correctness`, the GPU-only arm of `ane_vs_gpu_56000` hit `11.21 GB` active+cache (`11.13 + 0.08 GB`, `3.94 GB` swap) at `53,248 / 56,000` tokens.
+- **Flash prefill skipped in GPU-only mode with `sdpa_split` active:** `_make_prefill_patched` in [`src/mlx_dspark/sdpa_split.py`](src/mlx_dspark/sdpa_split.py) only routes to `flash_prefill_sdpa` when `prev is _ORIG_SDPA`. When the `sdpa_split` / `multirow` patches are installed first, GPU-only prefill falls back to stock chunked SDPA. (The earlier `fused_vs_stock_sdpa_10k` check is marked invalid for this reason.)
 
 Round latency with BF16 KV and `cap=7` stays nearly flat across depth at thermal state 0. A draft plus verify round takes 87.80 ms at 512 tokens, 89.62 ms at 7,493 tokens, and 93.37 ms at 16,384 tokens. Back-to-back long prefills on the fanless MacBook Air can move `thermalState` from 0 to 1, which lowered the single-pass `after.json` Turn 2 and 16k tail numbers to 22.54 and 17.46 tokens per second.
 

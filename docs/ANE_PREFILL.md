@@ -140,7 +140,7 @@ A follow-up pass on the same 16 GB MacBook Air M4 (`Mac16,12`, `mlx 0.33.0`) rep
 1. **Four-bit `ornith-ai/Ornith-1.5-9B-DFlash` (+0.73 GB over the 5.04 GB target).** Block truncation limits draft verification to `cap + 1` rows (`cap=7`, right before MLX's `M=9` quantized matmul cliff). The engine slices hidden states before `lm_head`, streams `project_ctx` chunk by chunk during `_prefill_tapped`, and leaves `lookup_drafts` off.
 2. **BF16 KV cache (`--kv-bits 0`).** Ornith uses only 32 KB per token in BF16 across its 8 full-attention layers. `QuantizedKVCache` bypassed `mx.fast.scaled_dot_product_attention` and `multirow_attn`, which slowed `M=8` verify by 27 percent at 8k, 44 percent at 16k, and 62 percent at 28k context.
 3. **Fused tiled SwiGLU MLP on ANE (`ane_mlp_fp16`, 2048-wide tiles).** Peak throughput reaches 7.79 TFLOPs on `mlp_4096_4096_12288`. A fused `uint4` Metal kernel (`fast_deq4_fp16`) runs weight dequantization 2.17 times faster than `mx.dequantize`. Metal keeps native 4-bit `mx.quantized_matmul` GPU tails so it avoids 100 MB FP16 weight reads. Inputs with `max(|x|) > 80` fall back to the scaled three-call matmul path.
-4. **Scoped GDN and attention overlap plus hybrid SDPA (`ane_sdpa_fp16`).** Inside `wide_matmul(..., ane=eng)`, the engine overlaps `in_proj_z` with GDN recurrence and `q_proj` with K/V projection (`ane_frac=0.95` on `in_proj_qkv`, `out_proj`, and `o_proj`; `1.0` on `in_proj_z` and `q_proj`). Prefill uses balanced chunks up to 4096 rows and keeps the MLX buffer pool warm between chunks, then clears it when prefill ends. Causal SDPA for `kv_len > q_len >= 1024` and `kv_len <= 8192` splits into 8 query heads on GPU (`split256`) and 8 query heads on ANE (`sdpa_8q2kv_512_{4096..8192}`). `src/mlx_dspark/data/ane_models/` holds 68 `.mlmodelc` bundles (1.3 MB total) and omits cliff buckets `mlp_1536` and `mlp_3584`.
+4. **Scoped GDN and attention overlap plus hybrid SDPA (`ane_sdpa_fp16`).** Inside `wide_matmul(..., ane=eng)`, the engine overlaps `in_proj_z` with GDN recurrence and `q_proj` with K/V projection (`ane_frac=0.95` on `in_proj_qkv`, `out_proj`, and `o_proj`; `1.0` on `in_proj_z` and `q_proj`). Current 16 GB defaults cap `preferred_chunk` to `2048` and MLX's retained buffer cache to `256 MB` (tunable via `MLX_DSPARK_ANE_PREFILL_CHUNK` and `MLX_DSPARK_CACHE_LIMIT_MB`); historically commit `cee77e7` used `4096` and an unbounded buffer pool. Causal SDPA for `kv_len > q_len >= 1024` and `kv_len <= 8192` splits into 8 query heads on GPU (`split256`) and 8 query heads on ANE (`sdpa_8q2kv_512_{4096..8192}`). `src/mlx_dspark/data/ane_models/` holds 68 `.mlmodelc` bundles (1.3 MB total) and omits cliff buckets `mlp_1536` and `mlp_3584`.
 
 ### Measured before and after on M4 MacBook Air 16 GB
 
@@ -150,12 +150,46 @@ A follow-up pass on the same 16 GB MacBook Air M4 (`Mac16,12`, `mlx 0.33.0`) rep
 | Short sampled decode mean (T 0.6, p 0.95, k 20) | 20.17 tok/s | 45.06 tok/s | **2.23×** |
 | Copy-edit greedy and sampled decode | 21.16 and 21.66 tok/s | 33.08 and 38.32 tok/s | **1.56× and 1.77×** |
 | Cold prefill, 3,216 tokens | 10.925 s (294.4 tok/s) | 7.127 s (451.3 tok/s) | **1.53×** |
-| Cold prefill, 7,493 tokens (cool, thermal 0) | 25.628 s (292.4 tok/s) | 16.711 s (448.4 tok/s), run 3 at 17.055 s | **1.53×** (2.67× vs GPU BF16 44.59 s) |
+| Cold prefill, 7,493 tokens (cool, thermal 0) | 25.628 s (292.4 tok/s) | 22.995 s (325.9 tok/s, prefix cache off; hist. `cee77e7`: 16.711 s / 448.4 tok/s, run 3 at 17.055 s) | **1.11×** (hist. `cee77e7`: 1.53× / 2.67× vs GPU BF16 44.59 s) |
+| Cold prefill, 12,182 tokens (server, nominal) | not measured | 44.68–45.11 s (270.1–272.6 tok/s) | — |
 | Turn 2 warm decode (cool, thermal 0, reuse 7,492) | 21.80 tok/s (acc 1.59) | 33.40 tok/s (acc 3.57) | **1.53×** |
 | Round latency at 512, 7,493, 16,384 ctx (thermal 0) | not measured | 87.80, 89.62, 93.37 ms/round | flat depth slope |
-| Prefill KL vs GPU BF16 (7,493 tokens) | 0.000096 | 0.000143 (0 NaN, top-1, top-2, top-5 match) | quality preserved |
+| Prefill KL vs GPU BF16 (one 7,493-token prompt) | 0.000096 | 0.000143 (0 NaN, top-1, top-2, top-5 match) | quality preserved |
 | Active and peak RAM | 4.69 to 5.79 GB, 6.61 GB peak | 5.37 to 6.87 GB, 7.83 GB peak | fits inside 16 GB |
 | PrefixCache SSD spill round-trip | not measured | `spills=2`, `reloads=1`, `reuse=1299/1299` | exact match to RAM cache |
 
 `scripts/install.sh` (the `ornith` profile), `src/mlx_dspark/load.py` (the `ornith-1.5-9b` entry), and `MLXMonitor`'s `DefaultModel.mode` all default to `dflash` with BF16 KV (`--kv-bits 0`).
+
+### 2×2 chunk and cache-limit A/B at 7,493 tokens (16 GB, prefix cache off, nominal)
+
+| Config | Mean tok/s | Mean prefill | Peak MLX | Max swap delta |
+| :--- | :---: | :---: | :---: | :---: |
+| `chunk=2048`, `cache_limit=256 MB` (defaults) | 325.86 | 22.995 s | 6.591 GB | +0.000 GB |
+| `chunk=4096`, `cache_limit=256 MB` | 367.01 | 20.416 s | 7.187 GB | +0.000 GB |
+| `chunk=2048`, `cache_limit=0` | 358.41 | 20.910 s | 6.591 GB | +0.000 GB |
+| `chunk=4096`, `cache_limit=0` | 381.41 | 19.646 s | 7.187 GB | +0.263 GB |
+
+The `~55 tok/s` difference between `7,493` tokens (`325.9 tok/s`, prefix cache off) and `8,397`/`12,182` tokens (`~270–273 tok/s`, server with prefix cache on) is currently a hypothesis only — prompts and cache settings differed.
+
+### Post-reboot 12k–25k KL checks and 3-prompt × 5-arm decomposition (`8fbff40`)
+
+- `ane_vs_gpu_12000` **failed** the `KL <= 0.01` rule at `KL = 0.0281` (`max |Δlogit| = 1.125`, `top-1` agreed, `top-5 = 5/5`, `24/24` matching greedy tokens). `ane_vs_gpu_25000` passed at `KL = 0.00237` (`max |Δlogit| = 0.5625`, `24/24`).
+- `fused_vs_stock_sdpa_10k` is **invalid**: `_make_prefill_patched` only enables flash when `prev is _ORIG_SDPA`, so with `sdpa_split`/`multirow` patches active both GPU-only arms ran stock SDPA.
+- With `SDPA_SPLIT_CFG=None`, `MULTIROW_CFG=None`, prefix cache off, rotated order, and `nominal` start across 3 distinct 12,000-token prompts:
+
+| Arm | `flash_prefill_sdpa` calls | Mean tok/s | Peak | Mean KL vs `R` | Worst KL vs `R` | Max \|Δlogit\| | Top-1 / Exact 24 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `R` (GPU, flash off, 2048) | 0, 0, 0 | 153.8 | 8.42 GB | — | — | — | ref |
+| `R2` (GPU, flash off, 1024) | 0, 0, 0 | 136.4 | 7.86 GB | 0.00205 | 0.00452 | 0.531 | 3/3 / 3/3 |
+| `F` (GPU, flash on, 2048) | 40, 40, 40 | 147.1 | 8.76 GB | 0.00320 | 0.00604 | 0.688 | 3/3 / 2/3 |
+| `N` (ANE, flash on, 2048) | 16, 16, 16 | 296.9 | 6.67 GB | 0.00540 | 0.01128 | 1.297 | 3/3 / 2/3 |
+| `N2` (ANE, flash off, 2048) | 0, 0, 0 | 291.6 | 6.67 GB | 0.00671 | 0.01589 | 1.172 | 3/3 / 1/3 |
+
+Reading fixed in advance (`N` worst KL `<= 3 × R2` worst KL): `0.01128 <= 0.01355` (`2.50×`) → **normal rounding** (`top-1` agreed 3/3 across all arms, `0` near-tie flips).
+
+### Known limits on 16 GB
+
+- **Growing a reopened ~46k-token chat past ~54k:** Reloading the spilled `46,337`-token `C3` slot and prefilling to `55,840` tokens reached `11.24 GB` active+cache (`11.04 + 0.21 GB`, `5.70 GB` swap) at `54,166` tokens. Active memory was `~510 MB` higher than the earlier `f4d382e` `C4` run; three extra preserved rungs are only `~150 MB`, so rungs do not explain most of it. Post-46k compaction resume (`D1`) and Pi's ~49k compaction boundary stay within budget (`<= 3.95 GB` swap).
+- **GPU-only prefill at 56k tokens:** The GPU-only arm of `ane_vs_gpu_56000` reached `11.21 GB` active+cache (`11.13 + 0.08 GB`, `3.94 GB` swap) at `53,248 / 56,000` tokens.
+- **Flash prefill skipped in GPU-only mode while `sdpa_split` is on:** `_make_prefill_patched` in `src/mlx_dspark/sdpa_split.py` checks `prev is _ORIG_SDPA`, so GPU-only mode falls back to stock chunked SDPA when `sdpa_split` / `multirow` patches are installed.
 
