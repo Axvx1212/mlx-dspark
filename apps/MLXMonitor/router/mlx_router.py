@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import anyio
 import httpx
 import uvicorn
 from fan_control import FanControl
@@ -556,6 +557,28 @@ def compute_prefix_key(payload: dict[str, Any] | None) -> str | None:
                     parts.append(f"{role}:{json.dumps(content[:2], sort_keys=True)[:512]}")
                 if role == "user":
                     break
+    else:
+        # OpenAI /v1/responses payloads carry `instructions` + `input` instead of `messages`.
+        instr = payload.get("instructions")
+        if isinstance(instr, str) and instr:
+            parts.append(f"instructions:{instr[:512]}")
+        inp = payload.get("input")
+        if isinstance(inp, str) and inp:
+            parts.append(f"user:{inp[:512]}")
+        elif isinstance(inp, list) and inp:
+            for item in inp[:3]:
+                if isinstance(item, str):
+                    parts.append(f"user:{item[:512]}")
+                    break
+                if isinstance(item, dict):
+                    role = str(item.get("role") or item.get("type") or "")
+                    content = item.get("content")
+                    if isinstance(content, str):
+                        parts.append(f"{role}:{content[:512]}")
+                    elif isinstance(content, list):
+                        parts.append(f"{role}:{json.dumps(content[:2], sort_keys=True)[:512]}")
+                    if role == "user":
+                        break
     if len(parts) <= 1:
         return None
     return hashlib.sha256("|".join(parts).encode("utf-8", errors="ignore")).hexdigest()[:20]
@@ -646,6 +669,49 @@ async def handle_models(request: Request) -> JSONResponse:
     return JSONResponse({"object": "list", "data": data})
 
 
+class _ManagedStreamingResponse(StreamingResponse):
+    """StreamingResponse that guarantees upstream httpx response closure and pool backend
+    release even if the client disconnects before body_iterator starts or cancels during
+    cleanup while pool.lock is contended."""
+
+    def __init__(self, upstream_resp: httpx.Response, backend: Backend, **kwargs: Any) -> None:
+        self._upstream_resp = upstream_resp
+        self._backend = backend
+        self._cleaned = False
+
+        async def _stream():
+            failed = False
+            try:
+                async for chunk in upstream_resp.aiter_raw():
+                    if chunk:
+                        yield chunk
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                failed = True
+                raise
+            finally:
+                await self.cleanup(failed=failed)
+
+        super().__init__(_stream(), **kwargs)
+
+    async def cleanup(self, *, failed: bool = False) -> None:
+        if self._cleaned:
+            return
+        self._cleaned = True
+        with anyio.CancelScope(shield=True):
+            try:
+                await self._upstream_resp.aclose()
+            finally:
+                await pool.release_backend(self._backend, failed=failed)
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self.cleanup(failed=False)
+
+
 async def proxy_request(request: Request) -> Response:
     assert pool.proxy_client is not None
     raw_body = await request.body()
@@ -700,34 +766,24 @@ async def proxy_request(request: Request) -> Response:
             upstream_resp = await pool.proxy_client.send(upstream_req, stream=True)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError) as e:
             last_error = f"backend :{backend.port} unreachable: {e}"
-            await pool.release_backend(backend, failed=True)
+            with anyio.CancelScope(shield=True):
+                await pool.release_backend(backend, failed=True)
             continue
         except Exception as e:
-            await pool.release_backend(backend, failed=True)
+            with anyio.CancelScope(shield=True):
+                await pool.release_backend(backend, failed=True)
             return JSONResponse({"error": {"message": f"router error: {e}", "type": "server_error"}}, status_code=502)
+        except BaseException:
+            with anyio.CancelScope(shield=True):
+                await pool.release_backend(backend, failed=False)
+            raise
 
         resp_headers = filter_response_headers(upstream_resp.headers, backend.port)
         media_type = upstream_resp.headers.get("content-type")
 
-        async def stream_gen(resp: httpx.Response, b: Backend):
-            failed = False
-            try:
-                async for chunk in resp.aiter_raw():
-                    if chunk:
-                        yield chunk
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                failed = True
-                raise
-            finally:
-                try:
-                    await resp.aclose()
-                finally:
-                    await pool.release_backend(b, failed=failed)
-
-        return StreamingResponse(
-            stream_gen(upstream_resp, backend),
+        return _ManagedStreamingResponse(
+            upstream_resp,
+            backend,
             status_code=upstream_resp.status_code,
             headers=resp_headers,
             media_type=media_type,

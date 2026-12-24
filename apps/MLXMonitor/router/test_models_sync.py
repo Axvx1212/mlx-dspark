@@ -4,6 +4,7 @@ Every test works on files under a temporary directory; the module's target paths
 before any sync runs, so nothing here can touch ~/.local/share/inkling-t3 or ~/.pi.
 """
 
+import asyncio
 import json
 import os
 import stat
@@ -312,6 +313,122 @@ class InstallRouterTests(unittest.TestCase):
         for args, env in ((("--no-sync-pi-agent",), None), ((), {"MLX_ROUTER_SYNC_PI_AGENT": "0"})):
             plist, _ = self._plist(*args, env=env, installed=installed)
             self.assertNotIn("MLX_ROUTER_EXTRA_MODELS_JSON", plist["EnvironmentVariables"])
+
+
+class RouterPrefixAndLeakTests(unittest.TestCase):
+    """Regressions for AUD-077 (F-E17) and AUD-020 (F-E04)."""
+
+    def test_compute_prefix_key_supports_responses_api(self):
+        k1 = R.compute_prefix_key({
+            "model": "Ornith-1.5-9B",
+            "instructions": "You are a coding assistant.",
+            "input": [{"role": "user", "content": "Fix bug A"}],
+        })
+        k2 = R.compute_prefix_key({
+            "model": "Ornith-1.5-9B",
+            "instructions": "You are a coding assistant.",
+            "input": [
+                {"role": "user", "content": "Fix bug A"},
+                {"role": "assistant", "content": "Done"},
+                {"role": "user", "content": "Now test it"},
+            ],
+        })
+        k3 = R.compute_prefix_key({
+            "model": "Ornith-1.5-9B",
+            "input": "Hello world",
+        })
+        self.assertIsNotNone(k1)
+        self.assertEqual(k1, k2)
+        self.assertIsNotNone(k3)
+        self.assertNotEqual(k1, k3)
+
+    def test_proxy_request_releases_in_flight_on_early_disconnect_and_cancel(self):
+        import anyio
+
+        async def _run():
+            backend = R.Backend(
+                port=18129, status="ok", model="Ornith-1.5-9B", mode="dflash",
+                last_ok=R.time.monotonic(),
+            )
+            orig_backends = dict(R.pool.backends)
+            orig_client = R.pool.proxy_client
+            closed_count = [0]
+
+            class _FakeResp:
+                status_code = 200
+                headers = R.httpx.Headers({"content-type": "text/event-stream"})
+
+                async def aiter_raw(self):
+                    yield b"data: 1\n\n"
+                    await asyncio.sleep(5)
+
+                async def aclose(self):
+                    closed_count[0] += 1
+
+            class _FakeClient:
+                def __init__(self, mode):
+                    self.mode = mode
+
+                def build_request(self, **_kw):
+                    return object()
+
+                async def send(self, _req, stream=True):
+                    if self.mode == "cancel_send":
+                        raise asyncio.CancelledError()
+                    return _FakeResp()
+
+            def _make_request():
+                scope = {
+                    "type": "http", "method": "POST", "path": "/v1/chat/completions",
+                    "query_string": b"", "headers": [(b"content-type", b"application/json")],
+                }
+                body = b'{"model":"Ornith-1.5-9B","messages":[{"role":"user","content":"hi"}]}'
+                sent = [False]
+
+                async def recv():
+                    if not sent[0]:
+                        sent[0] = True
+                        return {"type": "http.request", "body": body, "more_body": False}
+                    return {"type": "http.disconnect"}
+
+                return R.Request(scope, recv)
+
+            try:
+                R.pool.backends = {18129: backend}
+                # Case 1: CancelledError during proxy_client.send() must release in_flight.
+                R.pool.proxy_client = _FakeClient("cancel_send")
+                with self.assertRaises(asyncio.CancelledError):
+                    await R.proxy_request(_make_request())
+                self.assertEqual(backend.in_flight, 0)
+
+                # Case 2: Early http.disconnect before body_iterator starts must close & release.
+                R.pool.proxy_client = _FakeClient("ok")
+                resp = await R.proxy_request(_make_request())
+                self.assertEqual(backend.in_flight, 1)
+
+                async def early_disconnect():
+                    return {"type": "http.disconnect"}
+
+                async def noop_send(_msg):
+                    pass
+
+                await resp({"type": "http"}, early_disconnect, noop_send)
+                self.assertEqual(backend.in_flight, 0)
+                self.assertEqual(closed_count[0], 1)
+
+                # Case 3: Cancelled scope while pool.lock is contended must still release via shield.
+                resp2 = await R.proxy_request(_make_request())
+                self.assertEqual(backend.in_flight, 1)
+                with anyio.CancelScope() as scope:
+                    scope.cancel()
+                    await resp2.cleanup(failed=False)
+                self.assertEqual(backend.in_flight, 0)
+                self.assertEqual(closed_count[0], 2)
+            finally:
+                R.pool.backends = orig_backends
+                R.pool.proxy_client = orig_client
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":

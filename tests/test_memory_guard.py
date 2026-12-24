@@ -434,3 +434,64 @@ def test_apply_cache_limit_env_and_auto_sizing(monkeypatch):
         got = ld.apply_cache_limit()
         assert got == want_mb * 1024 * 1024
         assert calls[-1] == want_mb * 1024 * 1024
+
+
+def test_shed_runs_on_shed_before_clear_cache_and_clears_warning_on_ane_resume(monkeypatch):
+    """Regression for AUD-032 (F-A10): _on_shed() must run BEFORE _clear_cache() so freed
+    ANE/CPU MLX buffers are reclaimed and counted in freed_bytes, and _maybe_resume_ane()
+    must clear the stale 'ANE co-prefill is off' warning."""
+    import time
+    from types import SimpleNamespace
+
+    from mlx_dspark import generate as gen
+    from mlx_dspark import server as srv
+    from mlx_dspark.memory_guard import MemoryGuard
+
+    order = []
+    alloc = [2_000_000_000]
+    released_in_hook = [False]
+
+    def on_shed(level):
+        order.append(("on_shed", level))
+        released_in_hook[0] = True
+        return {"ane_prefill": "suspended"}
+
+    def clear_cache():
+        order.append("clear_cache")
+        if released_in_hook[0]:
+            alloc[0] -= 500_000_000
+
+    guard = MemoryGuard(
+        prefix=None,
+        submit=lambda fn: fn(),
+        is_busy=lambda: False,
+        on_shed=on_shed,
+        allocator_bytes=lambda: alloc[0],
+        clear_cache=clear_cache,
+        clock=lambda: 100.0,
+        log=lambda _m: None,
+    )
+    ev = guard.shed("critical")
+    assert order == [("on_shed", "critical"), "clear_cache"]
+    assert ev["freed_bytes"] == 500_000_000
+    assert "ANE co-prefill is off" in guard.warning()["message"]
+
+    # Resuming ANE via Engine._maybe_resume_ane clears the stale ANE-off sentence.
+    monkeypatch.setattr(time, "monotonic", lambda: 500.0)
+    monkeypatch.setattr(srv, "system_memory", lambda: {"pressure": "normal", "free_percent": 60})
+    saved_ane = gen.ANE_PREFILL
+    try:
+        gen.ANE_PREFILL = None
+        fake_ane = SimpleNamespace(prepare_for_model=lambda _m: True)
+        eng = SimpleNamespace(
+            ane_prefill=False,
+            ane_prefill_suspended=True,
+            _ane_engine=fake_ane,
+            _ane_suspended_at=100.0,
+            memory_guard=guard,
+            target=SimpleNamespace(model="ornith"),
+        )
+        assert srv.Engine._maybe_resume_ane(eng) is True
+        assert "ANE co-prefill is off" not in guard.warning()["message"]
+    finally:
+        gen.ANE_PREFILL = saved_ane

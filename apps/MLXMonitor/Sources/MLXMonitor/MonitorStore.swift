@@ -744,9 +744,9 @@ final class MonitorStore {
         }
 
         let usedPorts = Set(latestInstances.map { $0.port })
-        var nextPort = 18130
-        while usedPorts.contains(nextPort) && nextPort < 18160 {
-            nextPort += 1
+        guard let nextPort = ParallelSpawnConfig.nextAvailablePort(usedPorts: usedPorts, managedPorts: managedPorts) else {
+            showBanner("All parallel ports (:18130–:18160) are already in use")
+            return
         }
 
         let logPath = "\(Self.baseDataDir)/server-\(nextPort).log"
@@ -756,17 +756,12 @@ final class MonitorStore {
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: Self.mlxDsparkBinary)
-        proc.arguments = [
-            "serve",
-            "--model", target.repo,
-            "--mode", target.mode,
-            "--host", "127.0.0.1",
-            "--port", String(nextPort),
-            "--context-window", "65536",
-            "--prefix-cache-rungs", "2048",
-            "--max-batch", "1",
-            "--reasoning-effort", "high"
-        ]
+        proc.arguments = ParallelSpawnConfig.serveArguments(
+            repo: target.repo,
+            mode: target.mode,
+            port: nextPort,
+            homeDir: NSHomeDirectory()
+        )
         var env = ProcessInfo.processInfo.environment
         env["HF_HUB_OFFLINE"] = "1"
         env["TRANSFORMERS_OFFLINE"] = "1"
@@ -778,15 +773,16 @@ final class MonitorStore {
             proc.standardError = logHandle
         }
 
+        managedPorts.insert(nextPort)
         do {
             try proc.run()
-            managedPorts.insert(nextPort)
             showBanner("Spawning parallel \(target.displayName) on :\(nextPort)…")
             Task {
                 try? await Task.sleep(nanoseconds: 400_000_000)
                 await self.refreshNow(fullDiscovery: true)
             }
         } catch {
+            managedPorts.remove(nextPort)
             showBanner("Failed to spawn :\(nextPort): \(error.localizedDescription)")
         }
     }

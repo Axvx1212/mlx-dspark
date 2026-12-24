@@ -335,6 +335,83 @@ class TestSelectiveSyncPolicy(unittest.TestCase):
             # nothing in the local tree moved
             self.assertEqual((local / "src" / "mlx_dspark" / "inkling_fused.py").read_text(), "FUSED = 1\n")
 
+    def test_restart_and_verify_server_accepts_ornith_and_gates_inkling_turbo(self):
+        """Regression for AUD-018 (F-E01): Ornith-1.5-9B reports turbo=None and must pass
+        health verification, while Inkling-2-Mini still requires full Turbo v3 invariants."""
+        from unittest import mock
+
+        policy = {
+            "launchd_label": "local.inkling-mlx",
+            "health_url": "http://127.0.0.1:18129/health",
+            "metrics_url": "http://127.0.0.1:18129/metrics",
+        }
+        fake_ok = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+
+        def _check(health_payload):
+            def _fetch(url, timeout=4.0):
+                if url.endswith("/health"):
+                    return health_payload
+                return {"active_requests": 0, "queued_requests": 0}
+
+            with mock.patch.object(SYNC, "run", return_value=fake_ok), \
+                 mock.patch.object(SYNC, "fetch_json", side_effect=_fetch), \
+                 mock.patch.object(SYNC.time, "sleep", return_value=None):
+                return SYNC.restart_and_verify_server(policy, timeout_s=5.0)
+
+        ok_ornith, msg_ornith = _check({
+            "status": "ok", "loading": False,
+            "model": "ornith-ai/Ornith-1.5-9B-MLX-4bit", "mode": "dflash", "turbo": None,
+        })
+        self.assertTrue(ok_ornith, msg_ornith)
+
+        ok_ink_bad, msg_ink_bad = _check({
+            "status": "ok", "loading": False,
+            "model": "thinkingmachines/Inkling-2-Mini", "mode": "dflash", "turbo": None,
+        })
+        self.assertFalse(ok_ink_bad)
+        self.assertIn("turbo.enabled", msg_ink_bad)
+
+        ok_ink_good, msg_ink_good = _check({
+            "status": "ok", "loading": False,
+            "model": "thinkingmachines/Inkling-2-Mini", "mode": "dflash",
+            "turbo": {"enabled": True, "mega_moe": True, "drafter_turbo": True},
+        })
+        self.assertTrue(ok_ink_good, msg_ink_good)
+
+    def test_verify_worktree_allows_ornith_without_native_so(self):
+        """Regression for AUD-018 / AUD-019: verify_worktree must succeed on cmake-less
+        Ornith installs (no _inkling_turbo_moe*.so) and when skip_native_import=True."""
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="test-wt-ornith-") as td:
+            root = Path(td)
+            repo = root / "repo"
+            wt = root / "wt"
+            (repo / "src" / "mlx_dspark").mkdir(parents=True)
+            (wt / "src" / "mlx_dspark").mkdir(parents=True)
+            (wt / "src" / "mlx_dspark" / "__init__.py").write_text("X = 1\n")
+            policy = {"required_invariants": {}, "health_url": "http://127.0.0.1:18129/health"}
+            fake_smoke = subprocess.CompletedProcess([], 0, stdout="SMOKE_OK\n", stderr="")
+
+            with mock.patch.object(SYNC, "fetch_json", return_value={"model": "ornith-ai/Ornith-1.5-9B-MLX-4bit"}), \
+                 mock.patch.object(SYNC, "run", return_value=fake_smoke):
+                ok, errs = SYNC.verify_worktree(wt, repo, policy, Path(sys.executable), ci_mode=False)
+            self.assertTrue(ok, errs)
+
+            with mock.patch.object(SYNC, "fetch_json", return_value={"model": "thinkingmachines/Inkling-2-Mini"}), \
+                 mock.patch.object(SYNC, "run", return_value=fake_smoke):
+                ok_ink, errs_ink = SYNC.verify_worktree(wt, repo, policy, Path(sys.executable), ci_mode=False)
+            self.assertFalse(ok_ink)
+            self.assertIn("missing compiled _inkling_turbo_moe", errs_ink[0])
+
+            # With skip_native_import=True (pending MLX ABI rebuild), worktree gate passes before rebuild.
+            with mock.patch.object(SYNC, "fetch_json", return_value={"model": "thinkingmachines/Inkling-2-Mini"}), \
+                 mock.patch.object(SYNC, "run", return_value=fake_smoke):
+                ok_abi, errs_abi = SYNC.verify_worktree(
+                    wt, repo, policy, Path(sys.executable), ci_mode=False, skip_native_import=True,
+                )
+            self.assertTrue(ok_abi, errs_abi)
+
 
 if __name__ == "__main__":
     unittest.main()

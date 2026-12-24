@@ -662,7 +662,8 @@ class DSparkDrafter(nn.Module):
             logits = base_logits[i]
             if self.markov_head is not None:
                 logits = logits + self.markov_head.step_bias(prev)[0]
-            q = truncate_probs(mx.softmax(logits * inv_t, axis=-1), top_p, top_k)
+            logits_f32 = logits if logits.dtype == mx.float32 else logits.astype(mx.float32)
+            q = truncate_probs(mx.softmax(logits_f32 * inv_t, axis=-1), top_p, top_k)
             # Sample against q's own index space, then move both onto the target's.
             nxt = self.to_target_ids(sample_probs(q).reshape(1))
             probs.append(self.widen_to_target(q))

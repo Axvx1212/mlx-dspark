@@ -167,7 +167,19 @@ def check_invariants(wt: Path, policy: dict) -> list[str]:
     return failures
 
 
-def verify_worktree(wt: Path, repo: Path, policy: dict, py_exe: Path, *, ci_mode: bool) -> tuple[bool, list[str]]:
+def _is_inkling_model(model: str | None) -> bool:
+    return "inkling-2-mini" in str(model or "").lower()
+
+
+def verify_worktree(
+    wt: Path,
+    repo: Path,
+    policy: dict,
+    py_exe: Path,
+    *,
+    ci_mode: bool,
+    skip_native_import: bool = False,
+) -> tuple[bool, list[str]]:
     errors: list[str] = []
 
     # 1. Check all local invariants
@@ -192,24 +204,39 @@ def verify_worktree(wt: Path, repo: Path, policy: dict, py_exe: Path, *, ci_mode
                 return False, errors
         return True, []
 
-    # 3. Local macOS mode: symlink compiled native .so & run real isolated import smoke test
+    # 3. Local macOS mode: symlink compiled native .so when present and compatible, then
+    # run an isolated import smoke test. Ornith / cmake-less installs do not require
+    # _inkling_turbo_moe*.so; Inkling-2-Mini installs still enforce it unless an MLX ABI
+    # rebuild is pending (verified immediately after rebuild_native_extension).
     live_sos = glob.glob(str(repo / "src" / "mlx_dspark" / "_inkling_turbo_moe*.so"))
-    if not live_sos:
-        errors.append("missing compiled _inkling_turbo_moe*.so in live repo; run --rebuild-native")
-        return False, errors
-    wt_so = wt / "src" / "mlx_dspark" / Path(live_sos[0]).name
-    if not wt_so.exists():
-        wt_so.symlink_to(live_sos[0])
-
-    smoke = (
-        "import mlx_dspark, mlx_dspark.inkling_turbo as T, mlx_dspark.tree_sampling as TS, "
-        "mlx_dspark._inkling_turbo_moe as TM, mlx_dspark.target as TG, "
-        "mlx_dspark.generate as G, mlx_dspark.server as S, mlx_dspark.cli as C; "
-        "assert mlx_dspark.__file__.startswith(r'" + str(wt) + "'), mlx_dspark.__file__; "
-        "assert T.turbo_enabled() and T.turbo_precision_mode() in ('qvgo8','head8','bf16'); "
-        "assert hasattr(TM, 'TurboMoELayer') and hasattr(TS, 'device_sampled_tree'); "
-        "print('SMOKE_OK', mlx_dspark.__file__)"
-    )
+    check_native = bool(live_sos) and not skip_native_import
+    if not live_sos and not skip_native_import:
+        h = fetch_json(policy["health_url"], timeout=2.0)
+        if h is not None and _is_inkling_model(h.get("model")):
+            errors.append("missing compiled _inkling_turbo_moe*.so in live repo; run --rebuild-native")
+            return False, errors
+    if check_native:
+        wt_so = wt / "src" / "mlx_dspark" / Path(live_sos[0]).name
+        if not wt_so.exists():
+            wt_so.symlink_to(live_sos[0])
+        smoke = (
+            "import mlx_dspark, mlx_dspark.inkling_turbo as T, mlx_dspark.tree_sampling as TS, "
+            "mlx_dspark._inkling_turbo_moe as TM, mlx_dspark.target as TG, "
+            "mlx_dspark.generate as G, mlx_dspark.server as S, mlx_dspark.cli as C; "
+            "assert mlx_dspark.__file__.startswith(r'" + str(wt) + "'), mlx_dspark.__file__; "
+            "assert T.turbo_enabled() and T.turbo_precision_mode() in ('qvgo8','head8','bf16'); "
+            "assert hasattr(TM, 'TurboMoELayer') and hasattr(TS, 'device_sampled_tree'); "
+            "print('SMOKE_OK', mlx_dspark.__file__)"
+        )
+    else:
+        smoke = (
+            "import mlx_dspark, mlx_dspark.inkling_turbo as T, mlx_dspark.tree_sampling as TS, "
+            "mlx_dspark.ane_prefill as AP, mlx_dspark.target as TG, "
+            "mlx_dspark.generate as G, mlx_dspark.server as S, mlx_dspark.cli as C; "
+            "assert mlx_dspark.__file__.startswith(r'" + str(wt) + "'), mlx_dspark.__file__; "
+            "assert hasattr(TS, 'device_sampled_tree') and hasattr(AP, 'get_ane_prefill'); "
+            "print('SMOKE_OK', mlx_dspark.__file__)"
+        )
     env = os.environ.copy()
     env["PYTHONPATH"] = str(wt / "src")
     env["HF_HUB_OFFLINE"] = "1"
@@ -308,15 +335,21 @@ def restart_and_verify_server(policy: dict, timeout_s: float = 90.0) -> tuple[bo
             st = h.get("status")
             last_status = f"status={st} loading={h.get('loading')}"
             if st == "ok" and not h.get("loading"):
-                turbo = h.get("turbo") or {}
-                if not turbo.get("enabled"):
-                    return False, f"/health reports turbo.enabled={turbo.get('enabled')} (expected True)"
-                if not turbo.get("mega_moe") or not turbo.get("drafter_turbo"):
-                    return False, f"/health reports degraded turbo state: {turbo}"
+                model_name = h.get("model")
+                if _is_inkling_model(model_name):
+                    turbo = h.get("turbo") or {}
+                    if not turbo.get("enabled"):
+                        return False, f"/health reports turbo.enabled={turbo.get('enabled')} (expected True)"
+                    if not turbo.get("mega_moe") or not turbo.get("drafter_turbo"):
+                        return False, f"/health reports degraded turbo state: {turbo}"
+                    m = fetch_json(policy["metrics_url"])
+                    if m is None or "active_requests" not in m:
+                        return False, "/metrics missing MLXMonitor active_requests hook"
+                    return True, f"healthy: turbo={turbo}"
                 m = fetch_json(policy["metrics_url"])
                 if m is None or "active_requests" not in m:
                     return False, "/metrics missing MLXMonitor active_requests hook"
-                return True, f"healthy: turbo={turbo}"
+                return True, f"healthy: model={model_name} mode={h.get('mode')}"
         time.sleep(2.0)
     return False, f"timed out after {timeout_s:.0f}s waiting for healthy server ({last_status})"
 
@@ -582,7 +615,9 @@ def cmd_upgrade(
             return 0
 
         print("Running pre-promotion verification gate in isolated worktree...", flush=True)
-        ok, errs = verify_worktree(wt_dir, repo, policy, py_exe, ci_mode=ci_mode)
+        ok, errs = verify_worktree(
+            wt_dir, repo, policy, py_exe, ci_mode=ci_mode, skip_native_import=abi_needs_rebuild,
+        )
         if not ok:
             print("VERIFICATION FAILED — aborting without modifying live branch:", file=sys.stderr)
             for e in errs:

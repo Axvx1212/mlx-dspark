@@ -255,4 +255,37 @@ final class MLXMonitorCoreTests: XCTestCase {
         XCTAssertNil(inkling16)
         XCTAssertEqual(qwen8?.fits, true)
     }
+
+    func testParallelSpawnConfigPortSelectionAndOrnithProfile() {
+        // Double-click port reservation: managedPorts prevents colliding on :18130.
+        XCTAssertEqual(
+            ParallelSpawnConfig.nextAvailablePort(usedPorts: [18129], managedPorts: []),
+            18130
+        )
+        XCTAssertEqual(
+            ParallelSpawnConfig.nextAvailablePort(usedPorts: [18129], managedPorts: [18130]),
+            18131
+        )
+        // Full parallel range returns nil instead of overwriting :18160.
+        let allOccupied = Set(18130...18160)
+        XCTAssertNil(
+            ParallelSpawnConfig.nextAvailablePort(usedPorts: allOccupied, managedPorts: [])
+        )
+
+        // Ornith parallel replicas inherit install.sh spill, persist, rungs, and sampling profile.
+        let ornithArgs = ParallelSpawnConfig.serveArguments(
+            repo: DefaultModel.repo,
+            mode: "dflash",
+            port: 18130,
+            homeDir: "/Users/tester"
+        )
+        XCTAssertTrue(ornithArgs.contains("--prefix-cache-slots"))
+        XCTAssertTrue(ornithArgs.contains("8192"))
+        XCTAssertTrue(ornithArgs.contains("/Users/tester/.cache/mlx_dspark/prefix_spill"))
+        XCTAssertTrue(ornithArgs.contains("512"))
+        XCTAssertTrue(ornithArgs.contains("/Users/tester/.cache/mlx_dspark/persistent_prefixes"))
+        XCTAssertTrue(ornithArgs.contains("0.6"))
+        XCTAssertTrue(ornithArgs.contains("0.95"))
+        XCTAssertFalse(ornithArgs.contains("--reasoning-effort"))
+    }
 }

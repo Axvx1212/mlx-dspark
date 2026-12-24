@@ -302,7 +302,9 @@ def _sample_arr(logits_row, temperature: float, top_p: float = 1.0, top_k: int =
     """Chosen token as a (lazy) mx scalar: argmax at temperature 0, else a temperature /
     top-p / top-k sample. No device sync — callers decide when to materialize."""
     if temperature > 0.0:
-        probs = truncate_probs(mx.softmax(logits_row / temperature, axis=-1), top_p, top_k)
+        logits_f32 = (logits_row if logits_row.dtype == mx.float32
+                      else logits_row.astype(mx.float32))
+        probs = truncate_probs(mx.softmax(logits_f32 / temperature, axis=-1), top_p, top_k)
         return sample_probs(probs)
     return mx.argmax(logits_row)
 
@@ -1250,7 +1252,8 @@ def dflash_generate(
                     cand_ids, q_rows, axis=1)
             else:
                 head = _dflash_head_logits(drafter, block, pending_ctx, dcache, cap)
-                q_probs = truncate_probs(mx.softmax(head / temperature, axis=-1), top_p, top_k)
+                head_f32 = head if head.dtype == mx.float32 else head.astype(mx.float32)
+                q_probs = truncate_probs(mx.softmax(head_f32 / temperature, axis=-1), top_p, top_k)
                 draft_arr = sample_probs(q_probs)
             if SAMPLED_ONE_SYNC:
                 # one graph, one sync, like the greedy round: the sampled draft stays on the
@@ -1655,19 +1658,23 @@ def _spec_sample_accept_arr(v_logits, draft, q_probs, temperature, top_p=1.0, to
     seed gives the same tokens."""
     idx = draft if isinstance(draft, mx.array) else mx.array(draft)
     L = int(idx.shape[0])
-    p = truncate_probs(mx.softmax(v_logits / temperature, axis=-1), top_p, top_k)  # [1+L, V]
+    v_f32 = v_logits if v_logits.dtype == mx.float32 else v_logits.astype(mx.float32)
+    q_f32 = q_probs if q_probs.dtype == mx.float32 else q_probs.astype(mx.float32)
+    p = truncate_probs(mx.softmax(v_f32 / temperature, axis=-1), top_p, top_k)  # [1+L, V]
     rows = mx.arange(L)
     pd = p[rows, idx]                                          # target prob of each drafted token
-    qd = q_probs[rows, idx]                                    # draft prob it was sampled from
+    qd = q_f32[rows, idx]                                      # draft prob it was sampled from
     u = mx.random.uniform(shape=(L,))
     accepted = u < mx.minimum(1.0, pd / mx.maximum(qd, 1e-9))
     # accepted-prefix length in-graph (cumprod stops at the first reject)
     n = mx.cumprod(accepted.astype(mx.int32)).sum()
     p_n = mx.take(p, n, axis=0)                                # the target's row at position n
-    resid = mx.maximum(p_n - mx.take(q_probs, mx.minimum(n, L - 1), axis=0), 0.0)
-    resid = resid / mx.maximum(resid.sum(), 1e-9)              # residual at the rejected position
-    # all accepted (n == L): the bonus comes from the (truncated) target row itself
-    repl = sample_probs(mx.where(n < L, resid, p_n))
+    resid = mx.maximum(p_n - mx.take(q_f32, mx.minimum(n, L - 1), axis=0), 0.0)
+    resid_sum = resid.sum()
+    resid_norm = resid / mx.maximum(resid_sum, 1e-9)           # residual at the rejected position
+    # all accepted (n == L), or degenerate resid_sum == 0: draw from target row p_n (never uniform)
+    use_resid = mx.logical_and(n < L, resid_sum > 0.0)
+    repl = sample_probs(mx.where(use_resid, resid_norm, p_n))
     return n, repl
 
 

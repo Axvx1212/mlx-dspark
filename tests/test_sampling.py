@@ -83,3 +83,38 @@ def test_small_rows_and_huge_k_fall_back_to_full_sort():
     p = mx.softmax(_rows(2, 30000, 4.0, seed=5).astype(mx.float32), axis=-1)
     for tk in (5000, 29999, 30000, 40000):
         assert mx.array_equal(truncate_probs(p, 0.95, tk), _reference(p, 0.95, tk))
+
+
+def test_top_p_zero_preserves_top1_and_fp16_no_nan():
+    """Regression for AUD-014 (F-C04) & AUD-013 (F-C03): top_p <= 0 keeps the top-1 token
+    (never zeroing all probs into uniform random sampling) and float16 never produces NaN."""
+    from mlx_dspark.sampling import sample_probs
+
+    for dtype in (mx.float32, mx.bfloat16, mx.float16):
+        p = mx.array([[0.7, 0.2, 0.08, 0.02]], dtype=dtype)
+        out = truncate_probs(p, top_p=0.0, top_k=0)
+        mx.eval(out)
+        assert not bool(mx.any(mx.isnan(out)).item())
+        assert float(out[0, 0].item()) == pytest.approx(1.0, abs=1e-3)
+        assert float(out[0, 1:].sum().item()) == 0.0
+        mx.random.seed(0)
+        draws = [int(sample_probs(out).item()) for _ in range(10)]
+        assert draws == [0] * 10
+
+
+def test_bf16_and_fp16_spec_sample_accept_promotes_fp32_no_oos_or_nan():
+    """Regression for AUD-013 (F-C03): _spec_sample_accept_arr promotes logits/probs to fp32
+    and falls back to target row p_n when resid.sum()==0, eliminating NaNs and OOS draws."""
+    from mlx_dspark.generate import _spec_sample_accept
+
+    # Support strictly on {5, 6}; zero mass everywhere else.
+    for dtype in (mx.float16, mx.bfloat16):
+        v_logits = mx.full((2, 128), -1e4, dtype=dtype)
+        v_logits = v_logits.at[:, 5].add(1e4 + 10.0).at[:, 6].add(1e4 + 10.0)
+        q_probs = mx.zeros((1, 128), dtype=dtype).at[0, 5].add(0.5).at[0, 6].add(0.5)
+        mx.eval(v_logits, q_probs)
+        for seed in range(25):
+            mx.random.seed(seed)
+            n, repl = _spec_sample_accept(v_logits, [5], q_probs, temperature=1.0, top_p=0.95, top_k=20)
+            assert n in (0, 1)
+            assert repl in (5, 6), f"Out-of-support token {repl} drawn for dtype={dtype}"

@@ -333,7 +333,9 @@ def _sample_rows(logits_last: mx.array, temperature: float, top_p: float, top_k:
     if temperature > 0.0:
         from .sampling import sample_probs, truncate_probs
 
-        probs = truncate_probs(mx.softmax(logits_last / temperature, axis=-1), top_p, top_k)
+        logits_f32 = (logits_last if logits_last.dtype == mx.float32
+                      else logits_last.astype(mx.float32))
+        probs = truncate_probs(mx.softmax(logits_f32 / temperature, axis=-1), top_p, top_k)
         return sample_probs(probs)
     return mx.argmax(logits_last, axis=-1)
 

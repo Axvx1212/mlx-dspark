@@ -587,5 +587,41 @@ class TestANESuspendWithFakeBridge(unittest.TestCase):
             self.eng.release_models()
 
 
+class TestPrefillFlashNesting(unittest.TestCase):
+    def test_prefill_sdpa_chunked_uses_flash_when_nested_in_sdpa_split_and_multirow(self):
+        """Regression for AUD-067 (F-D01): nesting prefill_sdpa_chunked inside sdpa_split
+        and multirow_attention (Ornith's live decode stack) must still invoke flash_prefill_sdpa."""
+        from mlx_dspark import multirow_attn as mr
+        from mlx_dspark import sdpa_split as ss
+
+        if not ss.FLASH_PREFILL_ENABLED:
+            self.skipTest("MLX_DSPARK_FLASH_PREFILL disabled")
+        sc = 256 ** -0.5
+        q = (mx.random.normal((1, 16, 128, 256)) * 0.2).astype(mx.bfloat16)
+        k = (mx.random.normal((1, 4, 1024, 256)) * 0.2).astype(mx.bfloat16)
+        v = (mx.random.normal((1, 4, 1024, 256)) * 0.2).astype(mx.bfloat16)
+        mx.eval(q, k, v)
+
+        calls = []
+        orig_flash = ss.flash_prefill_sdpa
+
+        def tracked_flash(*args, **kwargs):
+            calls.append(1)
+            return orig_flash(*args, **kwargs)
+
+        ss.flash_prefill_sdpa = tracked_flash
+        try:
+            split_cfg = ss.SplitConfig(min_q=9, max_q=15, min_kv=4096, max_chunk=8)
+            mr_cfg = mr.MultirowConfig(windows=(mr.Window(16, 4, 256, min_q=2, max_q=16, min_kv=1024),))
+            with ss.sdpa_split(split_cfg), mr.multirow_attention(mr_cfg), ss.prefill_sdpa_chunked(
+                block_size=64, min_scores=1,
+            ):
+                out = mx.fast.scaled_dot_product_attention(q, k, v, scale=sc, mask="causal")
+                mx.eval(out)
+            self.assertEqual(len(calls), 1)
+        finally:
+            ss.flash_prefill_sdpa = orig_flash
+
+
 if __name__ == "__main__":
     unittest.main()

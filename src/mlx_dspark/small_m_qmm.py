@@ -51,6 +51,7 @@ M8_MIN, M8_MAX = _sk.WINDOW[8]      # 8-bit rows served
 M_MIN, M_MAX = M8_MIN, M8_MAX       # (legacy names: the 8-bit window)
 
 _orig_call = nn.QuantizedLinear.__call__
+_prev_call = None                      # entry-time __call__ (preserves nested patches)
 _active_ids: frozenset | None = None   # None = patch inactive
 
 
@@ -69,15 +70,16 @@ def shape_key(mod) -> str:
 
 
 def _mma_call(self, x):
+    fallback = _prev_call or _orig_call
     if _active_ids is None or id(self) not in _active_ids or x.dtype != mx.bfloat16:
-        return _orig_call(self, x)
+        return fallback(self, x)
     M = 1
     for d in x.shape[:-1]:
         M *= d
     lo, hi = _sk.WINDOW[self.bits]
     if lo <= M <= hi:
         return _sk.call(self, x, M)
-    return _orig_call(self, x)
+    return fallback(self, x)
 
 
 @contextlib.contextmanager
@@ -92,18 +94,21 @@ def small_m_matmul(ids: frozenset | None):
     Class-level patch, one-MLX-thread rule applies (see NOTES); restores to the value found
     at entry so it nests with ``wide_matmul``.
     """
-    global _active_ids
+    global _active_ids, _prev_call
     if not ids or nn.QuantizedLinear.__call__ is _mma_call:
         yield
         return
     prev = nn.QuantizedLinear.__call__
+    prev_prev = _prev_call
     _active_ids = frozenset(ids)
+    _prev_call = prev
     nn.QuantizedLinear.__call__ = _mma_call
     try:
         yield
     finally:
         nn.QuantizedLinear.__call__ = prev
         _active_ids = None
+        _prev_call = prev_prev
 
 
 def active() -> bool:

@@ -806,3 +806,51 @@ public enum ParallelCapacity {
         return String(format: "%.0f GB", gb.rounded(.up))
     }
 }
+
+// MARK: - Parallel Spawn Port & Profile Args
+
+public enum ParallelSpawnConfig {
+    public static let portRange = 18130...18160
+
+    /// Lowest free parallel port in `18130...18160` not already discovered or reserved by
+    /// an in-flight spawn, or `nil` when every parallel port is occupied.
+    public static func nextAvailablePort(usedPorts: Set<Int>, managedPorts: Set<Int>) -> Int? {
+        let occupied = usedPorts.union(managedPorts)
+        return portRange.first { !occupied.contains($0) }
+    }
+
+    /// CLI arguments for `mlx-dspark serve` matching `scripts/install.sh` per-model profiles.
+    public static func serveArguments(repo: String, mode: String, port: Int, homeDir: String) -> [String] {
+        let lower = repo.lowercased()
+        if lower.contains("ornith") {
+            return [
+                "serve",
+                "--model", repo,
+                "--mode", mode,
+                "--host", "127.0.0.1",
+                "--port", String(port),
+                "--context-window", "32768",
+                "--prefix-cache-slots", "6",
+                "--prefix-cache-rungs", "8192",
+                "--prefix-cache-dir", "\(homeDir)/.cache/mlx_dspark/prefix_spill",
+                "--prefix-cache-max-ram-mb", "512",
+                "--prefix-cache-persist-dir", "\(homeDir)/.cache/mlx_dspark/persistent_prefixes",
+                "--max-batch", "1",
+                "--default-temperature", "0.6",
+                "--default-top-p", "0.95",
+                "--default-top-k", "20",
+            ]
+        }
+        return [
+            "serve",
+            "--model", repo,
+            "--mode", mode,
+            "--host", "127.0.0.1",
+            "--port", String(port),
+            "--context-window", "65536",
+            "--prefix-cache-rungs", "2048",
+            "--max-batch", "1",
+            "--reasoning-effort", "high",
+        ]
+    }
+}

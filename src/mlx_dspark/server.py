@@ -1219,6 +1219,8 @@ class Engine:
         self.ane_prefill = True
         self.ane_prefill_suspended = False
         self._ane_suspended_at = None
+        if hasattr(guard, "mark_ane_resumed"):
+            guard.mark_ane_resumed()
         print("[serve] memory guard: pressure normal — ANE co-prefill resumed",
               file=sys.stderr, flush=True)
         return True

@@ -214,21 +214,22 @@ class MemoryGuard:
                 dropped = self.prefix.shed(level)
             except Exception as e:  # noqa: BLE001 — never let a shed take the engine down
                 dropped = {"error": f"{type(e).__name__}: {e}"}
+        extra = None
+        if self._on_shed is not None:
+            # The engine's own pressure response (suspending CPU/ANE co-prefill, releasing
+            # ANE scratch/models). Run BEFORE _clear_cache() so MLX buffers released by the
+            # hook are immediately reclaimed back to macOS and counted in freed_bytes.
+            try:
+                extra = self._on_shed(level)
+            except Exception as e:  # noqa: BLE001 — never let a hook take the engine down
+                extra = {"on_shed_error": f"{type(e).__name__}: {e}"}
         self._clear_cache()
         after = self._allocator_bytes()
         now = self._clock()
         event = {"level": level, "at": time.time(), "freed_bytes": max(before - after, 0),
                  "allocator_before": before, "allocator_after": after, **dropped}
-        if self._on_shed is not None:
-            # The engine's own pressure response (today: suspending CPU co-prefill for the
-            # session, issue #31). Same thread as the shed, so it may flip generation knobs;
-            # whatever it returns is recorded on the event for /health and the log.
-            try:
-                extra = self._on_shed(level)
-            except Exception as e:  # noqa: BLE001 — never let a hook take the engine down
-                extra = {"on_shed_error": f"{type(e).__name__}: {e}"}
-            if extra:
-                event.update(extra)
+        if extra:
+            event.update(extra)
         with self._lock:
             self._last_shed_at, self._last_shed_level = now, level
             self.events.append(event)
@@ -253,6 +254,12 @@ class MemoryGuard:
         return {"enabled": True, "level": self._last_level, "pending": pending,
                 "last_shed": last, "sheds": len(self.events),
                 "rearm_s": self.rearm_s, "defer_s": self.defer_s}
+
+    def mark_ane_resumed(self) -> None:
+        """Clear stale ``ane_prefill: 'suspended'`` on the latest shed event once ANE resumes."""
+        with self._lock:
+            if self.events and self.events[-1].get("ane_prefill") == "suspended":
+                self.events[-1]["ane_prefill"] = "resumed"
 
     def warning(self, within_s: float = 600.0) -> dict | None:
         """A ``/health.warnings`` row for a recent shed, or None."""

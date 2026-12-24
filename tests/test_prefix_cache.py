@@ -1937,6 +1937,160 @@ def test_return_to_old_chat_after_diverged_spill_matches_greedy(tmp_path):
     )
 
     # 4. Fresh uncached greedy run must produce identical token IDs.
-    res_fresh = greedy_generate(target, tok, "", prompt_ids=chat_a_ext, max_new_tokens=16)
+    res_fresh = greedy_generate(
+        target, tok, "", prompt_ids=chat_a_ext, max_new_tokens=16,
+    )
     assert res_cached.token_ids == res_fresh.token_ids
     assert pc.spill_stats["reload_seconds"] >= 0.0
+
+
+def test_persistent_slot_with_rungs_spills_and_reloads_without_keyerror_or_leak(tmp_path):
+    """Regression for AUD-002 (F-A01): a persistent slot that acquires rungs and spills to L2
+    must reload its rungs cleanly from L2 and remove the L2 spill file (no KeyError/leak)."""
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    def mk():
+        return [KVCache(), ArraysCache(size=1)]
+
+    pdir = str(tmp_path / "persist")
+    sdir = str(tmp_path / "spill")
+    ident = {"model": "ornith-ai/Ornith-1.5-9B-MLX-4bit", "mode": "dflash"}
+    sys_p = list(range(100, 140))
+
+    pc1 = PrefixCache(
+        mk, min_reuse=8, checkpoint=True, slots=4,
+        persist_dir=pdir, min_persist_tokens=16, spill_ident=ident,
+    )
+    c1, _, _ = pc1.acquire(sys_p)
+    k = mx.arange(32 * 8, dtype=mx.bfloat16).reshape(1, 2, 32, 4)
+    c1[0].update_and_fetch(k, k)
+    c1[1][0] = mx.full((1, 2, 4), 7, dtype=mx.bfloat16)
+    mx.eval(_arrays([x.state for x in c1]))
+    assert pc1.persist_prefix(c1, None, 32, sys_p)
+
+    # Fresh cache with BOTH persist_dir and l2_dir + tight max_ram_bytes (Ornith install profile).
+    pc2 = PrefixCache(
+        mk, min_reuse=8, checkpoint=True, slots=4,
+        l2_dir=sdir, max_ram_bytes=1, persist_dir=pdir,
+        min_persist_tokens=16, spill_ident=ident,
+    )
+    got, _, reuse = pc2.acquire(sys_p[:32] + [999, 1000])
+    assert reuse == 32
+    # Attach an interior rung to the loaded persistent slot at exact boundary.
+    pc2.rung(got, 16, protected=True)
+    pc2.checkpoint(got, None, 32, sys_p[:32])
+    pers_slot = pc2._slots[0]
+    assert pers_slot.persistent and 16 in pers_slot.rungs
+
+    # A second conversation pushes the persistent+rungs slot to spill to L2.
+    other = list(range(500, 540))
+    co, _, _ = pc2.acquire(other)
+    co[0].update_and_fetch(k, k)
+    co[1][0] = mx.zeros((1, 2, 4), dtype=mx.bfloat16)
+    mx.eval(_arrays([x.state for x in co]))
+    pc2.checkpoint(co, None, 32, other)
+    assert pers_slot.spilled and pers_slot.spill_in_l2
+    spill_file = pc2._checkpoint_spill_path(pers_slot.sid)
+    assert os.path.isfile(spill_file)
+
+    # Acquire at the rung position (16) -> must reload from L2 cleanly without KeyError or leak!
+    got_r, _, reuse_r = pc2.acquire(sys_p[:16] + [777, 778, 779, 780])
+    assert reuse_r == 16
+    assert int(got_r[0].offset) == 16
+    assert not os.path.exists(spill_file)
+
+
+def test_persistent_slot_survives_critical_shed_and_folded_eviction(tmp_path):
+    """Regression for AUD-005 (F-A14): critical shed demotes loaded persistent slots to
+    spilled=True instead of dropping them, and folded persistent prefixes reload from
+    persist_dir after LRU eviction, critical shed, or reset()."""
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    def mk():
+        return [KVCache(), ArraysCache(size=1)]
+
+    pdir = str(tmp_path / "persist")
+    ident = {"model": "ornith-ai/Ornith-1.5-9B-MLX-4bit", "mode": "dflash"}
+    sys_p = list(range(100, 140))
+    k = mx.arange(32 * 8, dtype=mx.bfloat16).reshape(1, 2, 32, 4)
+
+    pc1 = PrefixCache(
+        mk, min_reuse=8, checkpoint=True, slots=2,
+        persist_dir=pdir, min_persist_tokens=16, spill_ident=ident,
+    )
+    c1, _, _ = pc1.acquire(sys_p)
+    c1[0].update_and_fetch(k, k)
+    c1[1][0] = mx.full((1, 2, 4), 3, dtype=mx.bfloat16)
+    mx.eval(_arrays([x.state for x in c1]))
+    assert pc1.persist_prefix(c1, None, 32, sys_p)
+
+    # Case 1: loaded persistent slot + critical shed -> demoted to spilled=True, reloads cleanly.
+    pc2 = PrefixCache(
+        mk, min_reuse=8, checkpoint=True, slots=2,
+        persist_dir=pdir, min_persist_tokens=16, spill_ident=ident,
+    )
+    _, _, r1 = pc2.acquire(sys_p[:32] + [1, 2])
+    assert r1 == 32 and not pc2._slots[0].spilled
+    shed_out = pc2.shed("critical")
+    assert shed_out["prefix_bytes_freed"] > 0
+    assert len(pc2._slots) == 1 and pc2._slots[0].spilled and pc2._slots[0].persistent
+    _, _, r2 = pc2.acquire(sys_p[:32] + [3, 4])
+    assert r2 == 32
+
+    # Case 2: fold persistent slot into a conversation, then evict by LRU & reset() -> still hits!
+    got, _, _ = pc2.acquire(sys_p[:32] + [5, 6, 7, 8, 9, 10])
+    got[0].update_and_fetch(mx.zeros((1, 2, 6, 4), dtype=mx.bfloat16),
+                            mx.zeros((1, 2, 6, 4), dtype=mx.bfloat16))
+    pc2.checkpoint(got, None, 38, sys_p[:32] + [5, 6, 7, 8, 9, 10])
+    for base in (1000, 2000):
+        seq = list(range(base, base + 32))
+        cx, _, _ = pc2.acquire(seq)
+        cx[0].update_and_fetch(k, k)
+        cx[1][0] = mx.zeros((1, 2, 4), dtype=mx.bfloat16)
+        mx.eval(_arrays([x.state for x in cx]))
+        pc2.checkpoint(cx, None, 32, seq)
+    # Folded slot was evicted by LRU; next acquire on sys_p must re-attach & reload from persist_dir.
+    _, _, r3 = pc2.acquire(sys_p[:32] + [99, 100])
+    assert r3 == 32
+    pc2.reset()
+    _, _, r4 = pc2.acquire(sys_p[:32] + [101, 102])
+    assert r4 == 32
+
+
+def test_borrowed_kv_ram_bytes_counted_during_decode_and_info_consistent(tmp_path):
+    """Regression for AUD-035 (F-A13): borrowed KV bytes must be counted by _slot_ram_bytes
+    so _maybe_spill spills older slots immediately during decode, and info() stays consistent."""
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    def mk():
+        return [KVCache(), ArraysCache(size=1)]
+
+    # Each 1024-token [1, 4, 1024, 64] bf16 K+V is 1 MB -> set max_ram_bytes=1.2 MB so 2 slots exceed it.
+    pc = PrefixCache(
+        mk, min_reuse=8, checkpoint=True, slots=3,
+        l2_dir=str(tmp_path / "spill"), max_ram_bytes=1_200_000,
+    )
+    k = mx.zeros((1, 4, 1024, 64), dtype=mx.bfloat16)
+    s1 = list(range(1000, 2024))
+    c1, _, _ = pc.acquire(s1)
+    c1[0].update_and_fetch(k, k)
+    c1[1][0] = mx.zeros((1, 2, 4), dtype=mx.bfloat16)
+    mx.eval(_arrays([x.state for x in c1]))
+    pc.checkpoint(c1, None, 1024, s1, borrow_kv=False)
+    slot1 = pc._slots[0]
+    assert not slot1.spilled
+
+    # Second slot borrows KV: _slot_ram_bytes must reflect live KV (~1 MB) so slot1 spills NOW.
+    s2 = list(range(3000, 4024))
+    c2, _, _ = pc.acquire(s2)
+    c2[0].update_and_fetch(k, k)
+    c2[1][0] = mx.zeros((1, 2, 4), dtype=mx.bfloat16)
+    mx.eval(_arrays([x.state for x in c2]))
+    pc.checkpoint(c2, None, 1024, s2, borrow_kv=True)
+    slot2 = pc._slots[0]
+    assert slot2.borrowed is not None
+    assert pc._slot_ram_bytes(slot2) >= 1_000_000
+    assert slot1.spilled is True
+    info = pc.info()
+    assert sum(1 for s in info["slots"] if s["spilled"]) == info["spill"]["spilled_slots"]
+    pc.commit_borrowed(c2)

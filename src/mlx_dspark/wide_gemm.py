@@ -85,6 +85,7 @@ import mlx.nn as nn
 CPU_SPLIT_FP32 = os.environ.get("MLX_DSPARK_CPU_SPLIT_FP32", "1") != "0"
 
 _orig_call = nn.QuantizedLinear.__call__
+_prev_call = None                   # entry-time __call__ (preserves nested small_m_matmul)
 _min_rows = 0                       # 0 = wide (dequant+GEMM) path inactive
 _shapes: frozenset | None = None    # None = every eligible shape; else an allowlist
 _cpu_split: dict | None = None      # {"min_rows": N, "fracs": {width: frac}} or None = off
@@ -173,8 +174,9 @@ def _split_call(self, x, rows: int, frac: float):
 
 
 def _wide_call(self, x):
+    fallback = _prev_call or _orig_call
     if not _eligible(self):
-        return _orig_call(self, x)
+        return fallback(self, x)
     if _ane is not None:
         y = _ane.matmul(self, x)
         if y is not None:
@@ -188,9 +190,9 @@ def _wide_call(self, x):
         if y is not None:
             return y
     if not _min_rows or rows < _min_rows:
-        return _orig_call(self, x)
+        return fallback(self, x)
     if _shapes is not None and shape_key(self) not in _shapes:
-        return _orig_call(self, x)      # this shape did not verify bit-identical
+        return fallback(self, x)        # this shape did not verify bit-identical
     w = mx.dequantize(self["weight"], self["scales"], self["biases"],
                       group_size=self.group_size, bits=self.bits)
     y = x @ w.T
@@ -245,7 +247,7 @@ def wide_matmul(min_rows: int | None, shapes=None, cpu_split: dict | None = None
     identity boundary is not negotiable by flag. ``shapes`` is the allowlist of
     :func:`shape_key` values that verified bit-identical; ``None`` allows every eligible
     shape (only correct when the caller has verified them some other way)."""
-    global _min_rows, _shapes, _cpu_split, _ane
+    global _min_rows, _shapes, _cpu_split, _ane, _prev_call
     split = cpu_split if (cpu_split and cpu_split.get("fracs")) else None
     if (not min_rows and split is None and ane is None) or nn.QuantizedLinear.__call__ is _wide_call:
         yield                       # disabled, or already active (nested call)
@@ -260,6 +262,7 @@ def wide_matmul(min_rows: int | None, shapes=None, cpu_split: dict | None = None
     prev = nn.QuantizedLinear.__call__   # restore to ENTRY value, not the import-time
     # original — this context nests inside small_m_matmul (prefill inside a decode
     # loop), and restoring _orig_call would silently strip that patch mid-generation.
+    _prev_call = prev
     nn.QuantizedLinear.__call__ = _wide_call
 
     mlp_cls = attn_cls = gdn_cls = None
@@ -431,13 +434,14 @@ def wide_matmul(min_rows: int | None, shapes=None, cpu_split: dict | None = None
         if mlp_cls is not None and prev_mlp is not None:
             mlp_cls.__call__ = prev_mlp
         nn.QuantizedLinear.__call__ = prev
-        if _ane is not None:
+        if ane is not None:
             with contextlib.suppress(Exception):
-                _ane.release_scratch()
+                ane.release_scratch()
         _min_rows = 0
         _shapes = None
         _cpu_split = None
         _ane = None
+        _prev_call = None
 
 
 def active() -> bool:

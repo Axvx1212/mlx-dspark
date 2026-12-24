@@ -57,7 +57,7 @@ def truncate_probs(probs: mx.array, top_p: float = 1.0, top_k: int = 0) -> mx.ar
     if top_p >= 1.0 and top_k <= 0:
         return probs
 
-    p = probs
+    p = probs.astype(mx.float32) if probs.dtype == mx.float16 else probs
     v = p.shape[-1]
     top = None
     if 0 < top_k < v:
@@ -78,8 +78,10 @@ def truncate_probs(probs: mx.array, top_p: float = 1.0, top_k: int = 0) -> mx.ar
         sorted_desc = -mx.sort(-src, axis=-1)                     # descending values per row
         csum = mx.cumsum(sorted_desc, axis=-1)
         # a token is in the nucleus if the cumulative mass *before* it is still < top_p
-        # (this always keeps at least the top-1 token)
+        # (always keep at least the top-1 token, including when top_p <= 0.0)
         in_nucleus = (csum - sorted_desc) < top_p
+        if top_p <= 0.0:
+            in_nucleus = mx.logical_or(in_nucleus, mx.arange(sorted_desc.shape[-1]) == 0)
         inf = mx.array(float("inf"), dtype=p.dtype)
         cutoff = mx.min(mx.where(in_nucleus, sorted_desc, inf), axis=-1, keepdims=True)
         p = mx.where(p >= cutoff, p, 0.0)
@@ -89,4 +91,5 @@ def truncate_probs(probs: mx.array, top_p: float = 1.0, top_k: int = 0) -> mx.ar
 
 def sample_probs(probs: mx.array) -> mx.array:
     """Categorical sample from a (possibly truncated) probability row/batch of rows."""
-    return mx.random.categorical(mx.log(probs + 1e-20))
+    p = probs if probs.dtype == mx.float32 else probs.astype(mx.float32)
+    return mx.random.categorical(mx.log(p + 1e-20))

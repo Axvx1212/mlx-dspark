@@ -452,6 +452,21 @@ _PREFILL_ACTIVE = False
 _PREFILL_PREV = None
 
 
+def _is_unwrapped_sdpa(fn) -> bool:
+    """True if ``fn`` is mlx's original SDPA or one of mlx_dspark's own decode-only SDPA
+    patches wrapping it (so ``flash_prefill_sdpa`` still runs when nested inside
+    ``sdpa_split`` / ``multirow_attention``, while user/test monkeypatches stay honored)."""
+    if fn is _ORIG_SDPA or fn is _patched_call:
+        return True
+    mod = getattr(fn, "__module__", "")
+    if mod == "mlx_dspark.multirow_attn" and getattr(fn, "__name__", "") == "_patched_call":
+        from . import multirow_attn as _mr
+
+        if fn is _mr._patched_call:
+            return _is_unwrapped_sdpa(_mr._PREV or _mr._ORIG_SDPA)
+    return False
+
+
 def _make_prefill_patched(prev, block_size: int, min_scores: int):
     def _prefill_patched_call(q, k, v, *, scale, mask=None, sinks=None, **kw):
         if (sinks is None and not kw
@@ -461,7 +476,7 @@ def _make_prefill_patched(prev, block_size: int, min_scores: int):
             kv_len = int(k.shape[2])
             if (kv_len > q_len > block_size
                     and int(q.shape[1]) * q_len * kv_len >= min_scores):
-                use_flash = prev is _ORIG_SDPA and flash_prefill_eligible(q, k, v)
+                use_flash = _is_unwrapped_sdpa(prev) and flash_prefill_eligible(q, k, v)
                 return prefill_sdpa(
                     q, k, v, scale=scale, mask=mask, block_size=block_size,
                     _orig=None if use_flash else prev,

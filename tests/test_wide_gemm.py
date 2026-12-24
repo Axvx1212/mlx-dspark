@@ -318,3 +318,40 @@ def test_pick_fraction_prefers_the_smaller_share_within_tolerance():
     # the smallest of several near-ties
     assert pick_fraction({0.20: 1.02, 0.25: 1.01, 0.30: 1.00})[0] == 0.20
     assert pick_fraction({}) == (0.0, float("inf"))
+
+
+def test_wide_matmul_preserves_nested_small_m_matmul_and_releases_ane_after_suspend(monkeypatch):
+    """Regression for AUD-122 (F-D12) and F-D08: wide_matmul nested inside small_m_matmul
+    must delegate small-M calls to prev (small_m_matmul) rather than import-time _orig_call,
+    and wide_matmul's finally block must release ANE scratch even after suspend_offload(ane=True)."""
+    from mlx_dspark import skinny_qmm as sk
+    from mlx_dspark import small_m_qmm as smm
+    from mlx_dspark import wide_gemm as wg
+
+    lin = _qlinear(out_features=256, in_features=256, bits=4)
+    x = mx.random.normal((1, 8, 256)).astype(mx.bfloat16)
+    mx.eval(x)
+
+    hits = []
+    orig_sk_call = sk.call
+
+    def spy_call(mod, inp, M):
+        hits.append(M)
+        return orig_sk_call(mod, inp, M)
+
+    monkeypatch.setattr(sk, "call", spy_call)
+
+    released = []
+
+    class _FakeANE:
+        def matmul(self, _mod, _x):
+            return None
+
+        def release_scratch(self):
+            released.append(True)
+
+    with smm.small_m_matmul(frozenset([id(lin)])), wg.wide_matmul(256, ane=_FakeANE()):
+        mx.eval(lin(x))
+        wg.suspend_offload(ane=True)
+    assert hits == [8]
+    assert released == [True]
