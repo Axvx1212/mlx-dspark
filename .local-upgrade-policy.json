@@ -10,6 +10,7 @@
     "src/mlx_dspark/inkling_turbo.py",
     "src/mlx_dspark/tree_sampling.py",
     "src/mlx_dspark/ane_prefill.py",
+    "src/mlx_dspark/draft_vocab.py",
     "src/mlx_dspark/data/ane_models/",
     "native/turbo_moe/",
     "native/ane_prefill/",
@@ -22,6 +23,7 @@
     "tests/test_selective_sync.py",
     "tests/test_doctor.py",
     "tests/test_ane_prefill.py",
+    "tests/test_draft_vocab.py",
     ".github/workflows/",
     ".local-upgrade-policy.json",
     "docs/ANE_PREFILL.md",
@@ -52,6 +54,10 @@
     "src/mlx_dspark/wide_gemm.py"
   ],
   "required_invariants": {
+    "src/mlx_dspark/tools.py": [
+      "def _xml_calls(",
+      "def naked_call_at("
+    ],
     "src/mlx_dspark/inkling_turbo.py": [
       "def install_turbo_precision(",
       "def install_turbo_target(",
@@ -78,7 +84,8 @@
       "sampled_tree_on =",
       "verify_sampled_tree_sparse_gpu(",
       "ane=ANE_PREFILL",
-      "ANE_PREFILL.end_chunk()"
+      "ANE_PREFILL.end_chunk()",
+      "draft_vocab.for_drafter(drafter, tokenizer)"
     ],
     "src/mlx_dspark/server.py": [
       "_turbo.install_turbo_drafter(",

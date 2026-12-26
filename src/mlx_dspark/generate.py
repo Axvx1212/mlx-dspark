@@ -26,6 +26,7 @@ from dataclasses import dataclass
 import mlx.core as mx
 from mlx.utils import tree_flatten
 
+from . import draft_vocab
 from .dflash_model import skip_ctx
 from .multirow_attn import multirow_attention as _multirow_scope
 from .sampling import sample_probs, truncate_probs
@@ -728,13 +729,17 @@ def _restore_dcache_from_snap(dcache, dsnap: dict, drafter) -> bool:
     return True
 
 
-def _dflash_head_logits(drafter, block, target_hidden, cache, cap: int):
+def _dflash_head_logits(drafter, block, target_hidden, cache, cap: int, vocab=None):
     """Non-selector DFlash 1 forward slicing hidden BEFORE ``lm_head`` so unused block slots
-    never pay the vocab projection (bit-identical to ``drafter(...)[0][:cap]``)."""
+    never pay the vocab projection (bit-identical to ``drafter(...)[0][:cap]``). With ``vocab``
+    (a :class:`~mlx_dspark.draft_vocab.DraftVocab`) only its rows are scored and returned."""
     h = drafter.forward_hidden(block, target_hidden, cache, logits_start=1)[:, :cap]
-    logits = drafter.lm_head(h)
-    if getattr(drafter, "valid_vocab", None) is not None:
-        logits = logits[..., : drafter.vocab_out]
+    if vocab is not None:
+        logits = vocab.logits(h)
+    else:
+        logits = drafter.lm_head(h)
+        if getattr(drafter, "valid_vocab", None) is not None:
+            logits = logits[..., : drafter.vocab_out]
     sc = drafter.config.final_logit_softcapping
     if sc is not None:
         logits = mx.tanh(logits / sc) * sc
@@ -1113,6 +1118,10 @@ def dflash_generate(
         index.extend(ids + [pending])
         lk_gate = LongDraftGate()
 
+    # score only the head rows the recent text draws from (see draft_vocab.py); None = all
+    narrow = draft_vocab.for_drafter(drafter, tokenizer)
+    recent = draft_vocab.Recent(narrow, ids) if narrow is not None else None
+
     st.update(out_ids)
     while len(out_ids) < max_new_tokens and pending not in eos_ids and not st.stopped:
         # ---- free copy draft (a high-confidence suffix match extends an earlier occurrence):
@@ -1180,6 +1189,7 @@ def dflash_generate(
         else:
             width = drafter.draft_width(cap) if hasattr(drafter, "draft_width") else bs
         block = mx.array([[pending] + [mask_id] * (width - 1)])
+        dv = recent.pick(out_ids) if recent is not None else None
         paths = bool(getattr(drafter, "selects_paths", False))   # DFlash 2 / DSpine lattice path
         tree_path = None                                 # set by a tree round (tree.py)
         branched = False
@@ -1251,10 +1261,12 @@ def dflash_generate(
                     mx.zeros((cap, getattr(drafter, "vocab_out", drafter.config.vocab_size))),
                     cand_ids, q_rows, axis=1)
             else:
-                head = _dflash_head_logits(drafter, block, pending_ctx, dcache, cap)
+                head = _dflash_head_logits(drafter, block, pending_ctx, dcache, cap, vocab=dv)
                 head_f32 = head if head.dtype == mx.float32 else head.astype(mx.float32)
                 q_probs = truncate_probs(mx.softmax(head_f32 / temperature, axis=-1), top_p, top_k)
                 draft_arr = sample_probs(q_probs)
+                if dv is not None:
+                    draft_arr, q_probs = dv.ids(draft_arr), dv.widen(q_probs)
             if SAMPLED_ONE_SYNC:
                 # one graph, one sync, like the greedy round: the sampled draft stays on the
                 # GPU, the drafter launches while Python builds the verify graph, and the
@@ -1325,8 +1337,10 @@ def dflash_generate(
                 draft_arr = drafter.select_block(
                     block, pending_ctx, dcache, cap=cap, anchor_id=pending)[0]
             else:
-                head = _dflash_head_logits(drafter, block, pending_ctx, dcache, cap)
+                head = _dflash_head_logits(drafter, block, pending_ctx, dcache, cap, vocab=dv)
                 draft_arr = mx.argmax(head, axis=-1)
+                if dv is not None:
+                    draft_arr = dv.ids(draft_arr)
             # Launch the drafter now: the GPU drafts (~12 ms on a 27B pair) while Python builds
             # the verify graph (~3.4 ms of graph construction the GPU used to sit idle for —
             # measured +4.2% decode on Qwen3.8-27B-4bit, token-identical). Pure scheduling.

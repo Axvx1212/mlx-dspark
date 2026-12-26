@@ -114,6 +114,16 @@ at runtime from their publisher.
 
 ---
 
+oMLX (credits; no third-party code included)
+--------------------------------------------
+
+Two parts of mlx-dspark follow ideas from oMLX (https://github.com/jundot/omlx, Apache License
+2.0): `src/mlx_dspark/draft_vocab.py`, which drafts from the part of the vocabulary the recent
+text uses, and the XML tool-call scanner in `src/mlx_dspark/tools.py`, which finds where a value
+ends by the structure around it. Both are independent implementations.
+
+---
+
 Target models (Gemma-4, Qwen3) are downloaded at runtime from their respective
 publishers and are subject to their own licenses (e.g. the Gemma Terms of Use and the
 Qwen license).

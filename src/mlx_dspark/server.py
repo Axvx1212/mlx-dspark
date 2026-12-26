@@ -932,6 +932,12 @@ class Engine:
                 draft, _ = load_dflash(drafter_repo, quantize=drafter_bits > 0,
                                        bits=max(drafter_bits, 2))
                 draft.bind(tgt.model)
+                from . import draft_vocab
+
+                dv = draft_vocab.for_drafter(draft, tok)
+                if dv is not None:
+                    print(f"  draft vocabulary: {dv.rows:,} of {dv.vocab:,} head rows, all of "
+                          "them when the text leaves Latin script", flush=True)
                 if getattr(tgt, "_inkling", False):
                     from . import inkling_turbo as _turbo
                     if _turbo.turbo_enabled() and _turbo.install_turbo_drafter(draft):
