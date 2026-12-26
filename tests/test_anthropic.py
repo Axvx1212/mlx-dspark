@@ -1266,3 +1266,39 @@ def test_stream_splitter_unterminated_thinking():
     """Token cap mid-thought: everything is reasoning, nothing lost at the final flush."""
     reasoning, answer = _split_stream(["<think>cut ", "off mid"])
     assert (reasoning, answer) == ("cut off mid", "")
+
+
+# --------------------------------------------------------------------------- a call without its wrapper
+
+
+def test_gate_trips_on_a_naked_xml_call_but_not_on_a_quoted_one():
+    g = A._ToolGate()
+    assert g.feed("On it.\n<func") == "On it.\n"
+    assert g.feed("tion=bash>\n<parameter=command>\nls") == "" and g.tripped
+    g = A._ToolGate()
+    out = g.feed("Calls look like `<function=bash>` here, ") + g.feed("and go on.")
+    assert not g.tripped and out == "Calls look like `<function=bash>` here, and go on."
+
+
+def test_stream_naked_xml_call_becomes_tool_use():
+    st = A.MessageStream(model="m", input_tokens=1, schemas={"bash": {"command": "string"}})
+    ev = st.start()
+    for piece in ("On it.\n<function=ba", "sh>\n<parameter=command>\nls\n</parameter>\n</function>"):
+        ev += st.delta(piece)
+    ev += st.finish(finish_reason="stop", output_tokens=5)
+    assert _streamed_text(ev).strip() == "On it."
+    (js,) = [d["delta"]["partial_json"] for n, d in ev
+             if n == "content_block_delta" and d["delta"]["type"] == "input_json_delta"]
+    assert json.loads(js) == {"command": "ls"}
+
+
+def test_stream_marker_in_prose_loses_no_text():
+    """A marker that turns out to be prose is sent at the end, also when the text already sent
+    starts with the newlines that follow a think block."""
+    st = A.MessageStream(model="m", input_tokens=1, schemas={"bash": {"command": "string"}})
+    text = "\n\nThe tag <function=bash> opens a call."
+    ev = st.start()
+    for i in range(0, len(text), 7):
+        ev += st.delta(text[i:i + 7])
+    ev += st.finish(finish_reason="stop", output_tokens=5)
+    assert _streamed_text(ev).strip() == text.strip()

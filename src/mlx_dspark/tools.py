@@ -31,6 +31,11 @@ loaded — it also covers any model that borrows one of these conventions):
     only touch short single-line scalars, since a multi-line value is essentially always a
     string (file contents, code) and mis-coercing one would corrupt it.
 
+    The syntax has no escaping, so a value that itself contains ``</parameter>`` or a whole
+    call (a file about tool calls, an XML file) can only be told apart from the call's own tags
+    by structure: see :func:`_xml_calls`, which also accepts the slips quantized models make
+    (no ``<tool_call>`` wrapper, a missing ``</parameter>``).
+
   * **ATEM** (Meta's muse_glimmer "Onyx ATEM" harmony format)::
 
         <atem:function_calls>
@@ -79,17 +84,26 @@ import contextlib
 import json
 import re
 import uuid
+import warnings
 
 _HERMES = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 _GEMMA = re.compile(r"<\|tool_call>\s*call:\s*([^\{]+?)\s*\{(.*?)\}\s*<tool_call\|>", re.DOTALL)
 _GEMMA_STR = '<|"|>'
 _GEMMA_FIELD = re.compile(r'([A-Za-z_]\w*)\s*:\s*(<\|"\|>.*?<\|"\|>|[^,]*)', re.DOTALL)
 # XML form: <tool_call><function=NAME><parameter=KEY>value</parameter>…</function></tool_call>.
-# The closing </tool_call> is optional — models truncated at max_tokens routinely omit it, and
-# a call we can parse is better than one dropped for a missing suffix.
-_XML = re.compile(r"<tool_call>\s*<function=\s*([^>\s]+?)\s*>(.*?)</function>\s*(?:</tool_call>)?",
-                  re.DOTALL)
-_XML_PARAM = re.compile(r"<parameter=\s*([^>\s]+?)\s*>\n?(.*?)\n?</parameter>", re.DOTALL)
+# Scanned by _xml_calls, not matched whole: values are unescaped, so a regex over the call ends
+# a value at the first tag-lookalike inside it and hands the client a silently truncated file.
+XML_NAKED = "<function="           # the opener of a call that lost its <tool_call> wrapper
+_XML_OPEN = re.compile(r"(<tool_call>\s*)?<function=\s*([^>\s]+?)\s*>")
+_XML_PARAM_OPEN = re.compile(r"<parameter=\s*([^>\s]+?)\s*>")
+_XML_PARAM_TAG = re.compile(r"<parameter=[^>\s]|</parameter>")
+_XML_FN_TAG = re.compile(r"<function=[^>\s]|</function>")
+_XML_ANY_TAG = re.compile(r"<parameter=|</function>|<function=|</?tool_call>")
+_XML_PARAM_CLOSE, _XML_FN_CLOSE, _XML_WRAP_CLOSE = "</parameter>", "</function>", "</tool_call>"
+_WS = re.compile(r"\s*")
+# How many tags a value's end is searched through before it counts as unclosed. Real calls need
+# a handful; without a bound, output that repeats an unclosed parameter costs quadratic time.
+_XML_MAX_TAGS = 400
 # ATEM (muse_glimmer): <atem:invoke name="NAME">…<atem:parameter name="K">V</atem:parameter>…
 # </atem:invoke>. The regexes are the tokenizer's own (response_template.fields.tool_calls);
 # the closing </atem:invoke> is optional so a call truncated at max_tokens still parses.
@@ -159,6 +173,31 @@ def schema_types(tools) -> dict[str, dict[str, str]]:
     return out
 
 
+def _loads_lenient(raw: str, kind: type):
+    """``raw`` as JSON; failing that, as the near-JSON models write for list / object arguments:
+    literal newlines inside strings, a trailing comma, Python quoting (``[{'old': 'x'}]``). A
+    repaired value must be a ``kind`` that serializes back to JSON, else ``raw`` is returned."""
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, TypeError, RecursionError):
+        pass
+
+    def python_literal(text):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")          # "\\d" in a string: kept, not worth a warning
+            return ast.literal_eval(text.strip())
+
+    for load in (lambda t: json.loads(t, strict=False), python_literal):
+        try:
+            value = load(raw)
+            json.dumps(value)
+        except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+            continue
+        if isinstance(value, kind):
+            return value
+    return raw
+
+
 def _coerce_typed(raw: str, jtype: str | None):
     """A raw XML parameter value -> its declared JSON type. Unparseable values stay strings
     rather than raising: a wrong-typed argument is recoverable by the client, a 500 isn't."""
@@ -172,10 +211,7 @@ def _coerce_typed(raw: str, jtype: str | None):
         except ValueError:
             return raw
     if jtype in ("object", "array"):
-        try:
-            return json.loads(raw)
-        except (json.JSONDecodeError, TypeError):
-            return raw
+        return _loads_lenient(raw, list if jtype == "array" else dict)
     # No schema for this parameter: only touch short single-line scalars. A multi-line value
     # is essentially always a string (file contents, code) and coercing it would corrupt it.
     if "\n" not in raw and len(raw) <= 32:
@@ -183,9 +219,140 @@ def _coerce_typed(raw: str, jtype: str | None):
     return raw
 
 
-def _parse_xml_args(body: str, types: dict[str, str] | None) -> dict:
-    return {m.group(1): _coerce_typed(m.group(2), (types or {}).get(m.group(1)))
-            for m in _XML_PARAM.finditer(body)}
+def _skip_ws(text: str, i: int) -> int:
+    return _WS.match(text, i).end()
+
+
+def _trim_newlines(value: str) -> str:
+    """The one newline the format puts on each side of a value; the rest is the value's own."""
+    return value.removeprefix("\n").removesuffix("\n")
+
+
+def _closed_value(text: str, start: int) -> tuple[str, int] | None:
+    """``(value, position after its </parameter>)`` for a value that is properly closed.
+
+    The value's own close is the first ``</parameter>`` that is not paired with a ``<parameter=``
+    inside the value and that is followed by what can only come after a value: another parameter,
+    the end of the function or of the wrapper, or the end of the text. ``None`` = no such close."""
+    depth, pos = 0, start
+    for _ in range(_XML_MAX_TAGS):
+        tag = _XML_PARAM_TAG.search(text, pos)
+        if tag is None:
+            return None
+        pos = tag.end()
+        if tag.group() != _XML_PARAM_CLOSE:
+            depth += 1
+        elif depth:
+            depth -= 1
+        else:
+            after = _skip_ws(text, pos)
+            if after == len(text) or text.startswith(
+                    ("<parameter=", _XML_FN_CLOSE, _XML_WRAP_CLOSE), after):
+                return text[start:tag.start()], pos
+    return None
+
+
+def _unclosed_value(text: str, start: int, seen, types) -> tuple[str, int] | None:
+    """The same pair for a value whose ``</parameter>`` is missing (or buried under unbalanced
+    tags): it runs to the next parameter this tool really has and hasn't been given yet, else to
+    the function's own ``</function>`` (one that doesn't close a ``<function=`` in the value).
+    ``None`` when the function never closes: the call was cut off mid-value, and writing half a
+    file or running half a command is worse than dropping the call."""
+    depth = 0
+    for tag in _XML_FN_TAG.finditer(text, start):
+        if tag.group() != _XML_FN_CLOSE:
+            depth += 1
+        elif depth:
+            depth -= 1
+        else:
+            end = tag.start()
+            break
+    else:
+        return None
+    for m in _XML_PARAM_OPEN.finditer(text, start, end):
+        key = m.group(1)
+        if text[m.start() - 1] == "\n" and key not in seen and (not types or key in types):
+            end = m.start()
+            break
+    value = text[start:end]
+    if value.rstrip().endswith(_XML_PARAM_CLOSE):
+        value = value.rstrip().removesuffix(_XML_PARAM_CLOSE)
+    return value, end
+
+
+def _xml_call(text: str, pos: int, types: dict[str, str] | None) -> tuple[dict | None, int] | None:
+    """``(args, end)`` of the call whose ``<function=NAME>`` ends at ``pos``. ``None`` = the text
+    stops inside a value, so all of it belongs to this call; ``(None, pos)`` = not a call."""
+    args: dict = {}
+    while True:
+        at = _skip_ws(text, pos)
+        param = _XML_PARAM_OPEN.match(text, at)
+        if param is None:
+            if text.startswith(_XML_FN_CLOSE, at):
+                end = at + len(_XML_FN_CLOSE)
+                break
+            if args and text.startswith(_XML_WRAP_CLOSE, at):
+                end = at                            # </function> dropped, the wrapper closed
+                break
+            # stray text between the elements: carry on from the next one of this function
+            tag = _XML_ANY_TAG.search(text, at)
+            if tag is None or tag.group() not in ("<parameter=", _XML_FN_CLOSE):
+                return None, pos
+            pos = tag.start()
+            if pos == at:                           # `<parameter=` that isn't a whole tag
+                return None, pos
+            continue
+        key = param.group(1)
+        got = (_closed_value(text, param.end())
+               or _unclosed_value(text, param.end(), {*args, key}, types))
+        if got is None:
+            return None
+        args[key] = _coerce_typed(_trim_newlines(got[0]), (types or {}).get(key))
+        pos = got[1]
+    wrap = _skip_ws(text, end)
+    if text.startswith(_XML_WRAP_CLOSE, wrap):
+        end = wrap + len(_XML_WRAP_CLOSE)
+    return args, end
+
+
+def naked_call_at(text: str, i: int) -> bool:
+    """Whether the ``<function=`` at ``i`` can open a call that lost its ``<tool_call>`` wrapper
+    (Qwen3.5-family models drop it now and then), rather than be mentioned: not right after a
+    quote or backtick, and not inside an open code fence."""
+    before = text[:i].rstrip(" \t")
+    if before.endswith(("`", '"', "'")):
+        return False
+    return sum(line.lstrip().startswith("```") for line in before.split("\n")) % 2 == 0
+
+
+def _xml_calls(text: str, schemas: dict[str, dict[str, str]] | None
+               ) -> tuple[list[tuple[str, dict]], str]:
+    """The XML-form calls in ``text`` and the text without them. A call with no wrapper counts
+    only if it names one of the request's tools and goes straight on to a parameter or a close."""
+    calls: list[tuple[str, dict]] = []
+    kept: list[str] = []
+    pos = done = 0
+    while (m := _XML_OPEN.search(text, pos)) is not None:
+        name, pos = m.group(2), m.end()
+        if m.group(1) is None:
+            after = _skip_ws(text, pos)
+            if (schemas and name not in schemas) or not naked_call_at(text, m.start()):
+                continue
+            if after < len(text) and not text.startswith(("<parameter=", _XML_FN_CLOSE), after):
+                continue
+        got = _xml_call(text, pos, (schemas or {}).get(name))
+        if got is None:                             # cut off mid-value: the rest is that value
+            kept.append(text[done:m.start()])
+            done = len(text)
+            break
+        args, pos = got
+        if args is None:
+            continue
+        calls.append((name, args))
+        kept.append(text[done:m.start()])
+        done = pos
+    kept.append(text[done:])
+    return calls, "".join(kept)
 
 
 def _parse_minicpm_args(body: str, types: dict[str, str] | None) -> dict:
@@ -297,10 +464,7 @@ def parse_tool_calls(text: str, schemas: dict[str, dict[str, str]] | None = None
     # XML first: its body can contain '{', and Hermes requires a '{' immediately after the
     # opening tag, so the two can't be confused — but parse the stricter shape first anyway.
     if "<function=" in text:
-        for m in _XML.finditer(text):
-            name = m.group(1)
-            calls.append((name, _parse_xml_args(m.group(2), (schemas or {}).get(name))))
-        cleaned = _XML.sub("", cleaned)
+        calls, cleaned = _xml_calls(text, schemas)
     if "<function name=" in cleaned:
         for m in _MINICPM.finditer(cleaned):
             name = m.group(1)

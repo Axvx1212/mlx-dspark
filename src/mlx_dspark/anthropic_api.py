@@ -51,15 +51,17 @@ import json
 import re
 import uuid
 
-from .tools import parse_tool_calls
+from .tools import XML_NAKED, naked_call_at, parse_tool_calls
 
 # Native tool-call openers we must not stream to the client as prose. Only the *opening*
 # markers matter: once one appears, everything after it is buffered for `parse_tool_calls`.
 # muse_glimmer wraps its calls in `<atem:function_calls>` then `<atem:invoke …>`; gate on both
 # so a call is caught whichever the round boundary lands on. `<|tool_call_start|>` is LFM2's;
 # `<function name=` is MiniCPM5's (no wrapper tag — the function element itself is the opener).
+# `<function=` is the Qwen3.5 / Ornith form with its wrapper dropped; it counts only where a call
+# can open (`naked_call_at`), so prose that quotes the syntax keeps streaming.
 _TOOL_MARKERS = ("<tool_call>", "<|tool_call>", "<atem:function_calls>", "<atem:invoke",
-                 "<|tool_call_start|>", "<function name=")
+                 "<|tool_call_start|>", "<function name=", XML_NAKED)
 _MAX_MARKER = max(len(m) for m in _TOOL_MARKERS)
 
 
@@ -706,6 +708,8 @@ class _ToolGate:
         hit = -1
         for m in _TOOL_MARKERS:
             i = self.buf.find(m, self.scan)
+            while i != -1 and m == XML_NAKED and not naked_call_at(self.buf, i):
+                i = self.buf.find(m, i + 1)
             if i != -1:
                 hit = i if hit == -1 else min(hit, i)
         if hit != -1:
@@ -889,8 +893,8 @@ class MessageStream:
             # own round), and every streamed answer lost its final _MAX_MARKER - 1 characters
             # while still reporting a clean stop and an accurate output_tokens.
             tail = self.gate.buf[self.gate.sent:]
-        elif cleaned.startswith(sent):
-            tail = cleaned[len(sent):]
+        elif cleaned.startswith(sent.lstrip()):     # `cleaned` is stripped, `sent` is raw
+            tail = cleaned[len(sent.lstrip()):]
         else:
             tail = ""
         if tail and self.open is not None and self.open[0] == "text":
