@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import sys
 import urllib.error
@@ -658,6 +659,12 @@ def _probe_health(base: str, api_key: str | None, timeout: float = 3.0) -> dict:
         return json.loads(r.read().decode("utf-8"))
 
 
+# A key or provider selection left in the environment would override or bypass the base URL.
+_STALE_CLAUDE_VARS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+                      "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_MANTLE",
+                      "CLAUDE_CODE_USE_ANTHROPIC_AWS")
+
+
 def claude_env(base: str, health: dict, api_key: str | None) -> dict:
     """The environment that points one Claude Code process at this server.
 
@@ -683,11 +690,7 @@ def claude_env(base: str, health: dict, api_key: str | None) -> dict:
     label = f"{model} (mlx-dspark)"
     desc = f"Local {health.get('mode', 'dspark')} on Apple Silicon via mlx-dspark"
     env = dict(os.environ)
-    # A stale key/provider selection in the ambient environment would otherwise override or
-    # bypass the base URL we just set. Drop them for this child only.
-    for stale in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
-                  "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_MANTLE",
-                  "CLAUDE_CODE_USE_ANTHROPIC_AWS"):
+    for stale in _STALE_CLAUDE_VARS:                # for this child only
         env.pop(stale, None)
     env["ANTHROPIC_BASE_URL"] = base.rstrip("/")
     env["ANTHROPIC_AUTH_TOKEN"] = api_key or "mlx-dspark"
@@ -756,8 +759,14 @@ def cmd_claude(argv: list[str]) -> None:
                                   if k.startswith(("ANTHROPIC_", "CLAUDE_CODE_"))}}, indent=2))
         return
     if args.print_env:
+        # Made to be eval'ed, with values that come from the server and the command line: quote
+        # for the shell. repr() is no substitute, it turns to double quotes around a value with
+        # a ' in it, and inside those the shell runs $(...).
+        for k in _STALE_CLAUDE_VARS:
+            if k in os.environ:
+                print(f"unset {k}")
         for k, v in sorted(added.items()):
-            print(f"export {k}={v!r}")
+            print(f"export {k}={shlex.quote(v)}")
         return
 
     exe = shutil.which("claude")

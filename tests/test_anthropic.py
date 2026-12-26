@@ -1021,6 +1021,30 @@ def test_claude_env_drops_conflicting_provider_selection(monkeypatch):
     assert "CLAUDE_CODE_USE_BEDROCK" not in env
 
 
+@pytest.mark.parametrize("shell", ["sh", "bash", "zsh"])
+@pytest.mark.parametrize("value", [
+    "plain", "k'$(echo RAN)", "k'`echo RAN`", 'a "quoted" one', "$HOME", "two words; echo RAN",
+    "back\\slash", "line\nbreak"])
+def test_print_env_survives_eval_whatever_the_values_are(shell, value, monkeypatch, capsys):
+    """Its output is pasted or eval'ed, and the values come from the server and the command line.
+    repr() put a value with a ' in double quotes, where the shell runs $(...)."""
+    import shutil
+    import subprocess
+
+    from mlx_dspark import cli
+
+    if shutil.which(shell) is None:
+        pytest.skip(f"no {shell} here")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-a-real-account")
+    monkeypatch.setattr(cli, "_probe_health", lambda *a, **k: {**HEALTH, "model": value})
+    cli.cmd_claude(["--api-key", value, "--print-env"])
+    script = ('eval "$1"; printf "%s\\0%s\\0%s" "$ANTHROPIC_AUTH_TOKEN" "$ANTHROPIC_MODEL" '
+              '"${ANTHROPIC_API_KEY-unset}"')
+    out = subprocess.run([shell, "-c", script, shell, capsys.readouterr().out],
+                         capture_output=True, text=True, check=True).stdout
+    assert out.split("\0") == [value, value, "unset"]      # a leftover key would win over ours
+
+
 def test_claude_env_skips_an_auto_compact_window_claude_code_would_clamp():
     from mlx_dspark.cli import claude_env
 
