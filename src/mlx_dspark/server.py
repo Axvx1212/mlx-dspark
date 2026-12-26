@@ -44,6 +44,7 @@ from urllib.parse import urlsplit
 
 from . import anthropic_api as A
 from . import responses_api as R
+from . import thinking_budget as TB
 from .generate import (
     GenResult,
     StopStreaming,
@@ -494,6 +495,7 @@ class Engine:
         sampling_defaults: dict | None = None,
         default_max_tokens: int = 2048,
         max_tokens_cap: int = 32768,
+        thinking_budget: int | None = None,      # tokens a reply may spend thinking (None = no limit)
         prefix_cache_slots: int = 2,
         prefix_cache_rungs: int = 8192,
         lookup_drafts: bool = True,
@@ -532,6 +534,7 @@ class Engine:
         self.sampling_defaults = dict(sampling_defaults or {})
         self.default_max_tokens = default_max_tokens
         self.max_tokens_cap = max_tokens_cap
+        self.thinking_budget = int(thinking_budget or 0) or None
         self.prefix_cache_slots = max(1, prefix_cache_slots)
         self.prefix_cache_rungs = max(0, prefix_cache_rungs)  # interior-snapshot spacing
         #   (tokens) for checkpoint-mode prefix caching; 0 disables rungs (see prefix_cache)
@@ -846,6 +849,7 @@ class Engine:
         prefix_cache_persist_max_gb: float = 2.0,
         default_max_tokens: int = 2048,
         max_tokens_cap: int = 32768,
+        thinking_budget: int | None = None,      # tokens a reply may spend thinking (None = no limit)
         default_temperature: float | None = None,
         default_top_p: float | None = None,
         default_top_k: int | None = None,
@@ -1104,6 +1108,7 @@ class Engine:
                   cap_controller=cap_controller,
                   sampling_defaults=sampling_defaults,
                   default_max_tokens=default_max_tokens, max_tokens_cap=max_tokens_cap,
+                  thinking_budget=thinking_budget,
                   prefix_cache_slots=prefix_cache_slots,
                   prefix_cache_rungs=prefix_cache_rungs, lookup_drafts=lookup_drafts,
                   lookup_long_draft=lookup_long_draft,
@@ -1256,6 +1261,7 @@ class Engine:
         seed: int | None,
         on_text=None,
         system_boundary: int = 0,
+        thinking_budget: int | None = None,
     ) -> GenResult:
         # hop onto the single generation thread (keeps all MLX/cache work same-thread)
         with self._inflight_lock:
@@ -1264,7 +1270,7 @@ class Engine:
             return self._executor.submit(
                 self._generate_impl, prompt_ids, max_tokens, temperature, top_p, top_k,
                 stop, seed, on_text, presence_penalty, frequency_penalty, logprobs,
-                system_boundary).result()
+                system_boundary, thinking_budget).result()
         finally:
             with self._inflight_lock:
                 self._inflight = max(0, self._inflight - 1)
@@ -1320,7 +1326,11 @@ class Engine:
 
     def _generate_impl_inner(self, prompt_ids, max_tokens, temperature, top_p, top_k, stop,
                              seed, on_text, presence_penalty=0.0, frequency_penalty=0.0,
-                             logprobs=None, system_boundary: int = 0) -> GenResult:
+                             logprobs=None, system_boundary: int = 0,
+                             thinking_budget: int | None = None) -> GenResult:
+        think = TB.for_request(
+            self.tokenizer, prompt_ids,
+            TB.combine(getattr(self, "thinking_budget", None), thinking_budget))
         run = self._begin_request(prompt_ids, on_text, system_boundary=system_boundary,
                                   borrow_kv=True)
         cache, ctx, reuse_len = run.cache, run.ctx, run.reuse_len
@@ -1340,7 +1350,7 @@ class Engine:
                     presence_penalty=presence_penalty, frequency_penalty=frequency_penalty,
                     logprobs=logprobs, seed=seed, stop=stop, on_text=on_text,
                     on_round=on_round, on_prefill=on_prefill, prefill_marks=prefill_marks,
-                    on_prefill_chunk=on_prefill_chunk, tree=self.tree_nodes,
+                    on_prefill_chunk=on_prefill_chunk, tree=self.tree_nodes, think=think,
                 )
             elif self.mode == "dflash":
                 res = dflash_generate(
@@ -1353,7 +1363,7 @@ class Engine:
                     temperature=temperature, top_p=top_p, top_k=top_k,
                     seed=seed, stop=stop, on_text=on_text, on_round=on_round,
                     on_prefill=on_prefill, prefill_marks=prefill_marks,
-                    on_prefill_chunk=on_prefill_chunk, tree=self.tree_nodes,
+                    on_prefill_chunk=on_prefill_chunk, tree=self.tree_nodes, think=think,
                 )
             elif self.mode == "lookup":
                 res = lookup_generate(
@@ -1364,7 +1374,7 @@ class Engine:
                     temperature=temperature, top_p=top_p, top_k=top_k,
                     seed=seed, stop=stop, on_text=on_text, on_round=on_round,
                     on_prefill=on_prefill, prefill_marks=prefill_marks,
-                    on_prefill_chunk=on_prefill_chunk,
+                    on_prefill_chunk=on_prefill_chunk, think=think,
                 )
             else:
                 res = greedy_generate(
@@ -1375,7 +1385,7 @@ class Engine:
                     frequency_penalty=frequency_penalty, logprobs=logprobs, seed=seed,
                     stop=stop, on_text=on_text, on_round=on_round,
                     on_prefill=on_prefill, prefill_marks=prefill_marks,
-                    on_prefill_chunk=on_prefill_chunk,
+                    on_prefill_chunk=on_prefill_chunk, think=think,
                 )
         except BaseException:                     # never leave a desynced cache behind
             if self.prefix is not None:
@@ -1391,6 +1401,7 @@ class Engine:
         borrowed_committed = False
         if self.prefix is not None and cache is not None:
             borrowed_committed = self.prefix.commit_borrowed(cache)
+        res.thinking_capped = think is not None and think.capped
         return self._finish_request(run, res, store=not borrowed_committed)
 
     def _begin_request(self, prompt_ids, on_text, *, system_boundary: int = 0,
@@ -1615,7 +1626,9 @@ class Engine:
                   f"prompt={res.prompt_tokens} (cached={res.reused_tokens}) · "
                   f"out={res.num_tokens} · prefill={res.prefill_seconds:.2f}s · "
                   f"decode={res.decode_seconds:.2f}s ({res.decode_tokens_per_sec:.1f} tok/s) · "
-                  f"finish={res.finish_reason}{self._spill_note(run)}",
+                  f"finish={res.finish_reason}"
+                  f"{' · thinking budget used up' if res.thinking_capped else ''}"
+                  f"{self._spill_note(run)}",
                   file=sys.stderr, flush=True)
         return res
 
@@ -1753,6 +1766,8 @@ class Engine:
             #                                          after any depth-aware refinement
         if res.lookup_rounds:
             info["lookup_rounds"] = res.lookup_rounds
+        if getattr(res, "thinking_capped", False):
+            info["thinking_capped"] = True           # --thinking-budget ended the reasoning
         if getattr(res, "batched_tokens", 0):
             # tokens decoded in a step shared with other requests (--max-batch): why this
             # request's own rate is under the single-stream one while the server's total is over
@@ -2321,13 +2336,15 @@ class BatchEngine:
 
     def generate(self, prompt_ids, *, max_tokens, temperature, top_p=1.0, top_k=0,
                  presence_penalty=0.0, frequency_penalty=0.0, logprobs=None, stop=None,
-                 seed=None, on_text=None, system_boundary: int = 0) -> GenResult:
+                 seed=None, on_text=None, system_boundary: int = 0,
+                 thinking_budget: int | None = None) -> GenResult:
         job = _Job(prompt_ids,
                    {"max_tokens": max_tokens, "temperature": temperature,
                     "top_p": top_p, "top_k": top_k, "presence_penalty": presence_penalty,
                     "frequency_penalty": frequency_penalty, "logprobs": logprobs,
                     "stop": stop or [], "seed": seed,
-                    "system_boundary": system_boundary}, on_text)
+                    "system_boundary": system_boundary,
+                    "thinking_budget": thinking_budget}, on_text)
         with self._inflight_lock:
             self._inflight += 1
         try:
@@ -2395,8 +2412,9 @@ class BatchEngine:
         groups: dict = {}
         for j in batch:
             p = j.params
-            if p["presence_penalty"] or p["frequency_penalty"] or p["logprobs"] is not None:
-                self._run_serial(j)           # penalties/logprobs: serial (batched kernels lack them)
+            if (p["presence_penalty"] or p["frequency_penalty"] or p["logprobs"] is not None
+                    or p.get("thinking_budget") or getattr(self.engine, "thinking_budget", None)):
+                self._run_serial(j)           # serial: the batched kernels lack these
                 continue
             key = (p["temperature"], p["top_p"], p["top_k"])
             groups.setdefault(key, []).append(j)
@@ -2675,7 +2693,7 @@ class BatchEngine:
             job.result = self.engine._generate_impl(
                 job.prompt_ids, p["max_tokens"], p["temperature"], p["top_p"], p["top_k"],
                 p["stop"], p["seed"], job.on_text, p["presence_penalty"], p["frequency_penalty"],
-                p["logprobs"], int(p.get("system_boundary") or 0))
+                p["logprobs"], int(p.get("system_boundary") or 0), p.get("thinking_budget"))
             self.batch_stats["serial_requests"] += 1
         except BaseException as e:  # noqa: BLE001
             job.error = e
@@ -3193,6 +3211,8 @@ def _health_ok_payload(engine) -> dict:
         # serve --no-memory-guard / the /admin/load "memory_guard" override
         "memory_guard": guard.info() if guard is not None else {"enabled": False},
         "max_output_tokens": engine.max_tokens_cap,
+        # tokens a reply may spend thinking before the server closes the block; 0 = no limit
+        "thinking_budget": int(getattr(engine, "thinking_budget", None) or 0),
         # Whether the loaded template reads `reasoning_effort`, and the server's
         # default when one was configured — so a client only offers the control
         # for models where it does something.
@@ -3990,6 +4010,12 @@ def make_handler(engine: Engine, api_key: str | None):
             # emit it — silently discarding model output is the worse failure.
             th = req.get("thinking")
             want_thinking = not (isinstance(th, dict) and th.get("type") == "disabled")
+            if want_thinking and isinstance(th, dict):
+                # Anthropic's own field, as a ceiling: clients send it with every request, so a
+                # value we can't use is ignored rather than refused
+                with contextlib.suppress(ValueError):
+                    if budget := TB.requested(th.get("budget_tokens")):
+                        params["thinking_budget"] = budget
             # tool schemas type the XML tool-call form, whose values are raw text
             schemas = schema_types(req.get("tools"))
             if req.get("stream"):
@@ -4115,6 +4141,12 @@ def make_handler(engine: Engine, api_key: str | None):
             sys_b = _system_prefix_boundary(engine.tokenizer, norm_msgs, prompt_ids, tkw)
             if sys_b > 0 and getattr(engine, "_supports_system_boundary", False):
                 params["system_boundary"] = sys_b
+            try:
+                budget = TB.requested(req.get("thinking_budget"))
+            except ValueError as e:
+                return self._send_json(400, R.error_body(str(e)))
+            if budget:
+                params["thinking_budget"] = budget
             model = req.get("model") or engine.model_id
             resp_id = "resp_" + uuid.uuid4().hex
             created = int(time.time())
@@ -4222,6 +4254,12 @@ def make_handler(engine: Engine, api_key: str | None):
             }
             if system_boundary > 0 and getattr(engine, "_supports_system_boundary", False):
                 params["system_boundary"] = system_boundary
+            try:
+                budget = TB.requested(req.get("thinking_budget"))
+            except ValueError as e:
+                return self._send_error(400, str(e))
+            if budget:
+                params["thinking_budget"] = budget
             # logprobs: chat sends {logprobs: bool, top_logprobs: int}; completions {logprobs: int}
             if chat:
                 params["logprobs"] = (int(req.get("top_logprobs") or 0)

@@ -120,7 +120,8 @@ oMLX (credits; no third-party code included)
 Two parts of mlx-dspark follow ideas from oMLX (https://github.com/jundot/omlx, Apache License
 2.0): `src/mlx_dspark/draft_vocab.py`, which drafts from the part of the vocabulary the recent
 text uses, and the XML tool-call scanner in `src/mlx_dspark/tools.py`, which finds where a value
-ends by the structure around it. Both are independent implementations.
+ends by the structure around it. Both are independent implementations. The closing sentence in
+`src/mlx_dspark/thinking_budget.py` is the one Qwen publishes for thinking budgets.
 
 ---
 

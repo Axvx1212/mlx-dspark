@@ -118,6 +118,7 @@ class GenResult:
     decay_ratio: float | None = None   # late/early decode rate within this request (RoundLog)
     swap_delta_bytes: int | None = None  # macOS swap growth during this request
     cold: bool = False            # first request since load with warmup off (kernel compile)
+    thinking_capped: bool = False  # the thinking budget closed this reply's reasoning block
     batched_tokens: int = 0       # of num_tokens, decoded in a step shared with other requests
 
     @property
@@ -559,6 +560,16 @@ class _Streamer:
             self.streamed = emit_to
 
 
+def _forced_round(target_model, cache, tap, pending: int, forced: list[int], pick):
+    """Commit ``forced`` tokens the model did not choose (a thinking budget's closing text) after
+    ``pending``, in one verify forward that accepts them all. ``pick(rows)`` chooses the token that
+    follows from the target's logits at those positions. Returns ``(that token, fused, logits)``."""
+    logits, fused = target_model.verify(mx.array([[pending] + forced]), cache, tap)
+    nxt = pick(logits[0])
+    target_model.rollback(cache, 0, forced)
+    return nxt, fused, logits
+
+
 def _finish_reason(out_ids: list[int], max_new_tokens: int, last_tok: int,
                    eos_ids: set[int], streamer: _Streamer) -> str:
     """'stop' if a stop string / eos ended it, else 'length' if we hit the token cap."""
@@ -590,6 +601,7 @@ def greedy_generate(
     on_prefill=None,
     prefill_marks=None,
     on_prefill_chunk=None,
+    think=None,
 ) -> GenResult:
     """Plain decoding of the target (no drafter, no hidden-state capture) — the fair
     'run the model normally' baseline. ``temperature`` 0 = greedy, > 0 = sampling (matches
@@ -622,6 +634,7 @@ def greedy_generate(
     out_ids: list[int] = []
     pen = _Penalizer(presence_penalty, frequency_penalty)
     lp_list: list | None = [] if logprobs is not None else None
+    forced: list[int] = []                   # closing text of a spent thinking budget, one a step
 
     if pen.active or logprobs is not None:
         # Sequential decode: needed when penalties are on (penalty state must include the just-
@@ -631,7 +644,8 @@ def greedy_generate(
         while True:
             pen0 = (pen.block_penalty(logits_row.shape[-1], [], logits_row.dtype)[0]
                     if pen.active else 0.0)
-            nxt = int(_sample_arr(logits_row - pen0, temperature, top_p, top_k).item())
+            nxt = (forced.pop(0) if forced else
+                   int(_sample_arr(logits_row - pen0, temperature, top_p, top_k).item()))
             out_ids.append(nxt)
             pen.add([nxt])
             if on_round is not None:
@@ -641,6 +655,8 @@ def greedy_generate(
             st.update(out_ids)
             if len(out_ids) >= max_new_tokens or nxt in eos_ids or st.stopped:
                 break
+            if think is not None and not forced:
+                forced = think.due(out_ids)
             logits_row = target_model.plain(mx.array([[nxt]]), cache)[0, -1]
     else:
         # Pipelined decode (mlx-lm style): schedule step t+1 on the GPU *before* syncing on
@@ -663,7 +679,10 @@ def greedy_generate(
             st.update(out_ids)
             if len(out_ids) >= max_new_tokens or nxt in eos_ids or st.stopped:
                 break
-            y = y_next
+            if think is not None and not forced:
+                forced = think.due(out_ids)
+            # the token after `nxt` is already chosen, but nothing has read it yet
+            y = mx.array(forced.pop(0)) if forced else y_next
     st.flush()
 
     secs = time.time() - t0
@@ -777,6 +796,7 @@ def dflash_generate(
     prefill_marks=None,
     on_prefill_chunk=None,
     tree: int | None = None,
+    think=None,
     _streamer=None,
 ) -> GenResult:
     """Speculative decoding with a **z-lab DFlash** (block-diffusion) drafter.
@@ -822,6 +842,8 @@ def dflash_generate(
     that round — the win on grounded re-emission that DFlash's learned drafter can't guarantee.
     A copy round skips the draft call, so its committed ctx rides ``pending_ctx`` (concatenated)
     for the next drafter round to append. Lossless (the target verifies every copied token).
+
+    ``think``: the request's :class:`~mlx_dspark.thinking_budget.ThinkingBudget`, or ``None``.
 
     ``_streamer``: a batched session (``inkling_batch.Session``) runs one request's lone
     stretches through this loop and passes the streamer it keeps across them; when it asks the
@@ -1124,6 +1146,22 @@ def dflash_generate(
 
     st.update(out_ids)
     while len(out_ids) < max_new_tokens and pending not in eos_ids and not st.stopped:
+        forced = think.due(out_ids) if think is not None else []
+        if forced:
+            nxt, v_fused, _ = _forced_round(target_model, cache, tap, pending, forced, lambda rows:
+                                            _pick(rows[-1], temperature, top_p, top_k))
+            committed = (forced + [nxt])[: max_new_tokens - len(out_ids)]
+            target_forwards += 1
+            accept_lengths.append(len(committed))
+            if on_round is not None:
+                on_round(drafted=0, accepted=0, committed=len(committed), cap=cap, source="plain")
+            pending_ctx = mx.concatenate([pending_ctx, v_fused], axis=1)
+            out_ids += committed
+            if index is not None:
+                index.extend(committed)
+            pending = out_ids[-1]
+            st.update(out_ids)
+            continue
         # ---- free copy draft (a high-confidence suffix match extends an earlier occurrence):
         # verify that continuation instead of running the DFlash drafter this round. Lossless:
         # the target verifies every copied token; a bad copy just costs acceptance.
@@ -1729,6 +1767,7 @@ def speculative_generate(
     on_prefill_chunk=None,
     verbose: bool = False,
     _streamer=None,
+    think=None,
 ) -> GenResult:
     """Speculative decoding (batch=1).
 
@@ -1866,6 +1905,29 @@ def speculative_generate(
 
     st.update(out_ids)
     while len(out_ids) < max_new_tokens and pending not in eos_ids and not st.stopped:
+        forced = think.due(out_ids) if think is not None else []
+        if forced:
+            nxt, v_fused, v_logits = _forced_round(
+                target_model, cache, tap, pending, forced, lambda rows, f=forced:
+                _pick(pen.apply(rows, f)[-1], temperature, top_p, top_k))
+            drafter.update_context(v_fused, ctx_offset=n_cached, ctx_caches=ctx_caches)
+            n_cached += 1 + len(forced)
+            mx.async_eval([c.k for c in ctx_caches])
+            committed = (forced + [nxt])[: max_new_tokens - len(out_ids)]
+            target_forwards += 1
+            accept_lengths.append(len(committed))
+            if on_round is not None:
+                on_round(drafted=0, accepted=0, committed=len(committed), cap=cap, source="plain")
+            pen.add(committed)
+            if lp_list is not None:
+                lp_list.extend(_logprobs_for_block(v_logits[0][:len(committed)], committed, logprobs))
+            out_ids += committed
+            if index is not None:
+                index.extend(committed)
+            pending = out_ids[-1]
+            st.update(out_ids)
+            _rt = time.perf_counter()
+            continue
         lk_draft = []
         tree_path = None                                 # set by a tree round (tree.py)
         branched = False

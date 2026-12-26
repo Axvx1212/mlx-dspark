@@ -414,6 +414,12 @@ def cmd_serve(argv: list[str]) -> None:
     ap.add_argument("--max-tokens-cap", type=int, default=32768,
                     help="hard ceiling on per-request max_tokens (default 32768 — thinking "
                          "models routinely need >8k)")
+    ap.add_argument("--thinking-budget", type=int, default=0,
+                    help="most tokens a reply may spend thinking (default 0 = no limit). When a "
+                         "reasoning block has used them, the server closes it and the model goes "
+                         "on to its answer or tool call. A request can ask for less "
+                         "(thinking_budget, or Anthropic's thinking.budget_tokens). With "
+                         "--max-batch, requests that have a budget decode one at a time")
     ap.add_argument("--default-temperature", type=float, default=None,
                     help="temperature for requests that don't send one (overrides the model's "
                          "generation_config; note many mlx-community repos ship none, in which "
@@ -592,6 +598,7 @@ def cmd_serve(argv: list[str]) -> None:
         "prefix_cache_persist_max_gb": args.prefix_cache_persist_max_gb,
         "default_max_tokens": args.default_max_tokens,
         "max_tokens_cap": args.max_tokens_cap,
+        "thinking_budget": args.thinking_budget,
         "default_temperature": args.default_temperature,
         "default_top_p": args.default_top_p,
         "default_top_k": args.default_top_k,

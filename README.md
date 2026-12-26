@@ -109,6 +109,7 @@ Each model gets its own defaults. Ornith uses the 16 GB configuration below. Oth
 | `--prefix-cache-max-ram-mb <MB>` | `512` | Spill once the cache exceeds this RAM limit |
 | `--no-spill` | off | Keep the prefix cache in RAM only |
 | `--reasoning-effort <LVL>` | unset | `low`, `medium`, or `high` |
+| `--thinking-budget <N>` | `4096` | Most tokens a reply may spend thinking before the server closes the block and the model answers (`0` = no limit) |
 | `--verify` / `--wait` | off | Wait for download and warmup, then run `mlx-dspark-doctor` |
 | `--wait-timeout <SEC>` | `900` | How long `--verify` waits |
 | `--port <PORT>` / `--host <HOST>` | `18129` / `127.0.0.1` | Server address |

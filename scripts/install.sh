@@ -36,6 +36,7 @@ PERSIST_DIR=""
 NO_SPILL=0
 NO_PERSIST=0
 REASONING_EFFORT=""
+THINKING_BUDGET=""
 INSTALL_UI=1
 INSTALL_ROUTER=1
 INSTALL_AUTO_UPGRADE=1
@@ -50,6 +51,7 @@ while [[ $# -gt 0 ]]; do
     --host) HOST="$2"; shift 2 ;;
     --context-window) CONTEXT_WINDOW="$2"; shift 2 ;;
     --reasoning-effort) REASONING_EFFORT="$2"; shift 2 ;;
+    --thinking-budget) THINKING_BUDGET="$2"; shift 2 ;;
     --precision) PRECISION="$2"; shift 2 ;;
     --mode) MODE="$2"; shift 2 ;;
     --kv-bits) KV_BITS="$2"; shift 2 ;;
@@ -76,7 +78,7 @@ while [[ $# -gt 0 ]]; do
       echo "       --kv-bits 0|4|8 --prefix-cache-slots N --prefix-cache-rungs N --prefix-cache-dir DIR"
       echo "       --prefix-cache-max-ram-mb MB --prefix-cache-persist-dir DIR --no-spill --no-persist"
       echo "       --precision qvgo8|head8|bf16 (Inkling-2-Mini only)"
-      echo "       --reasoning-effort low|medium|high --no-ui --no-router --sync-pi-agent|--no-sync-pi-agent"
+      echo "       --reasoning-effort low|medium|high --thinking-budget N (0 = no limit) --no-ui --no-router --sync-pi-agent|--no-sync-pi-agent"
       echo "       --no-auto-upgrade --verify [--wait-timeout SEC] --offline"
       exit 0
       ;;
@@ -99,6 +101,8 @@ case "$PROFILE" in
     : "${MODE:=dflash}" "${KV_BITS:=0}" "${PREFIX_SLOTS:=6}" "${PREFIX_RUNGS:=8192}"
     : "${SPILL_DIR:=$HOME/.cache/mlx_dspark/prefix_spill}" "${SPILL_RAM_MB:=512}"
     : "${PERSIST_DIR:=$HOME/.cache/mlx_dspark/persistent_prefixes}"
+    # One runaway <think> block took all 16,384 output tokens, 13 minutes, and never answered.
+    : "${THINKING_BUDGET:=4096}"
     DEFAULT_SAMPLING=(--default-temperature 0.6 --default-top-p 0.95 --default-top-k 20)
     ;;
   inkling)
@@ -130,6 +134,7 @@ fi
 SERVE_ARGS+=(--prefix-cache-rungs "$PREFIX_RUNGS" --max-batch 1)
 [[ ${#DEFAULT_SAMPLING[@]} -gt 0 ]] && SERVE_ARGS+=("${DEFAULT_SAMPLING[@]}")
 [[ -n "$REASONING_EFFORT" ]] && SERVE_ARGS+=(--reasoning-effort "$REASONING_EFFORT")
+[[ -n "$THINKING_BUDGET" && "$THINKING_BUDGET" != "0" ]] && SERVE_ARGS+=(--thinking-budget "$THINKING_BUDGET")
 
 xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 ARGS_XML="		<string>$(xml_escape "$VENV_DIR/bin/mlx-dspark")</string>"

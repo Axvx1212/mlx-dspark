@@ -31,6 +31,7 @@ import mlx.core as mx
 from .generate import (
     GenResult,
     _finish_reason,
+    _forced_round,
     _make_target_cache,
     _pick,
     _prefill_plain,
@@ -164,6 +165,7 @@ def lookup_generate(
     on_prefill=None,
     prefill_marks=None,
     on_prefill_chunk=None,
+    think=None,
 ) -> GenResult:
     """Prompt-lookup speculative decoding (batch=1) — no drafter model.
 
@@ -210,6 +212,20 @@ def lookup_generate(
 
     st.update(out_ids)
     while len(out_ids) < max_new_tokens and pending not in eos_ids and not st.stopped:
+        forced = think.due(out_ids) if think is not None else []
+        if forced:                              # close a thinking block that used its budget
+            nxt, _, _ = _forced_round(target_model, cache, None, pending, forced, lambda rows:
+                                      _pick(rows[-1], temperature, top_p, top_k))
+            committed = (forced + [nxt])[:max_new_tokens - len(out_ids)]
+            target_forwards += 1
+            accept_lengths.append(len(committed))
+            if on_round is not None:
+                on_round(drafted=0, accepted=0, committed=len(committed), cap=0, source="plain")
+            out_ids += committed
+            index.extend(committed)
+            pending = out_ids[-1]
+            st.update(out_ids)
+            continue
         # clamp to the remaining budget: no verify width wasted past max_new_tokens
         draft = index.propose(
             long_draft=long_draft_tokens if gate.allowed else None,

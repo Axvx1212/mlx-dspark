@@ -11,6 +11,7 @@
     "src/mlx_dspark/tree_sampling.py",
     "src/mlx_dspark/ane_prefill.py",
     "src/mlx_dspark/draft_vocab.py",
+    "src/mlx_dspark/thinking_budget.py",
     "src/mlx_dspark/data/ane_models/",
     "native/turbo_moe/",
     "native/ane_prefill/",
@@ -24,6 +25,7 @@
     "tests/test_doctor.py",
     "tests/test_ane_prefill.py",
     "tests/test_draft_vocab.py",
+    "tests/test_thinking_budget.py",
     ".github/workflows/",
     ".local-upgrade-policy.json",
     "docs/ANE_PREFILL.md",
@@ -85,7 +87,8 @@
       "verify_sampled_tree_sparse_gpu(",
       "ane=ANE_PREFILL",
       "ANE_PREFILL.end_chunk()",
-      "draft_vocab.for_drafter(drafter, tokenizer)"
+      "draft_vocab.for_drafter(drafter, tokenizer)",
+      "think.due(out_ids)"
     ],
     "src/mlx_dspark/server.py": [
       "_turbo.install_turbo_drafter(",
@@ -109,6 +112,7 @@
     ],
     "src/mlx_dspark/cli.py": [
       "--sync-load",
+      "--thinking-budget",
       "holder.start_initial_load("
     ],
     "src/mlx_dspark/prefix_cache.py": [

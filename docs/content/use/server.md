@@ -32,6 +32,9 @@ The speedup is transparent. Clients don't need to know speculation is happening,
 `--reasoning-effort low|medium|high|xhigh`
 : A default reasoning depth for templates that support it (the Qwen3.8 class). Requests can override it. `/health` reports whether the loaded model supports it.
 
+`--thinking-budget N`
+: The most tokens a reply may spend thinking (default: no limit). Small reasoning models sometimes never stop; when a block has used its budget the server closes it and the model goes on to its answer or tool call. The budget is checked between rounds, so a block can run a few tokens over. Requests can ask for less. It needs a model that ends its reasoning with a single marker token (`</think>`, as the Qwen family does); on others it does nothing. With `--max-batch`, requests that have a budget decode one at a time.
+
 `--context-window N`
 : Cap the prompt length below the model's own maximum, mainly to keep the KV cache inside your RAM. Over-long requests get the "prompt is too long" error that agent clients compact on.
 

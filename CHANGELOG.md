@@ -11,6 +11,7 @@ All notable changes to `mlx-dspark`. Versions follow [SemVer](https://semver.org
 - **Upgrade policy guards the prefix-cache, memory-guard, calibrate and wide-gemm hooks.** `AGENTS.md` shows how to run the pytest suites without touching the live venv.
 
 ### Added
+- **`--thinking-budget N`: a reply can no longer think forever.** One Ornith-1.5-9B request spent all 16,384 of its output tokens, 13 minutes on an M4, inside a single `<think>` block and never answered. Once a reasoning block has used N tokens the server closes it, with the sentence Qwen publishes for this, and the model goes on to its answer or tool call; drafting and the prefix cache carry on as if the model had written it. `install.sh` sets 4096 for Ornith (`--thinking-budget 0` for no limit); elsewhere it is off. A request can ask for less with `thinking_budget`, or `thinking.budget_tokens` on `/v1/messages`. The log says when a budget was used up, and `/health` reports the setting. It works in every mode, for models that end their reasoning with a single marker token.
 - **`install_router.sh` / `install.sh --sync-pi-agent`:** opt-in merge of the `inkling-local` provider into `~/.pi/agent/models.json`; `--dry-run` prints the router plist.
 - **serve:** the L2 spill identity (model, kv-bits, mode), per-request spill/reload counts in the log, and spill-file cleanup on SIGTERM.
 
