@@ -10,7 +10,8 @@ Generates into ``src/mlx_dspark/data/ane_models/``:
     (K > 8192 is split into 4096-wide tiles inside MIL so CoreML stays on ANE.)
   * ``mlp_{M}_4096_12288.mlmodelc`` — fused tiled SwiGLU MLP
     ``sum_t (silu(x @ wg_t^T) * (x @ wu_t^T)) @ wd_t^T`` with 2048-wide intermediate
-    tiles (6 tiles), keeping intermediates in ANE SRAM (~7.2 TF on M4).
+    tiles (6 tiles), keeping intermediates in ANE SRAM (~7.2 TF on M4). SiLU is spelled
+    with ``tanh``, see ``_silu``.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import tempfile
 from pathlib import Path
 
 import coremltools as ct
+import numpy as np
 from coremltools.converters.mil import Builder as mb
 from coremltools.converters.mil.mil import types
 
@@ -102,6 +104,17 @@ def build_mm(m: int, k: int, n: int, tmp: Path, dst: Path) -> None:
     _compile(prog, name, tmp, dst)
 
 
+def _silu(g):
+    """``g * (0.5 * tanh(0.5 * g) + 0.5)``, which is SiLU exactly. Not ``mb.silu``: the ANE
+    evaluates that (and ``g * sigmoid(g)``, to the same bits) from a coarse table, off by up to
+    0.015 near ``g = +-0.5``. That was most of the ANE prefill's drift from float32: mean KL at
+    12k tokens 0.0074, against 0.0032 like this and 0.0013 on the GPU (docs/ANE_PREFILL.md).
+    tests/test_ane_prefill.py holds the compiled bundles to it."""
+    half = np.float16(0.5)
+    t = mb.tanh(x=mb.mul(x=g, y=half))
+    return mb.mul(x=g, y=mb.add(x=mb.mul(x=t, y=half), y=half))
+
+
 def build_mlp(m: int, h: int, inter: int, tile: int, tmp: Path, dst: Path) -> None:
     name = f"mlp_{m}_{h}_{inter}"
 
@@ -122,7 +135,7 @@ def build_mlp(m: int, h: int, inter: int, tile: int, tmp: Path, dst: Path) -> No
             wdt = mb.slice_by_size(x=wd, begin=[0, 0, off], size=[1, h, tile])
             g = mb.matmul(x=x, y=wgt, transpose_x=False, transpose_y=True)
             u = mb.matmul(x=x, y=wut, transpose_x=False, transpose_y=True)
-            s = mb.mul(x=mb.silu(x=g), y=u)
+            s = mb.mul(x=_silu(g), y=u)
             y = mb.matmul(x=s, y=wdt, transpose_x=False, transpose_y=True)
             acc = y if acc is None else mb.add(x=acc, y=y)
         return mb.identity(x=acc, name="out")
@@ -164,24 +177,25 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, default=OUT_DIR)
     ap.add_argument("--skip-existing", action="store_true")
+    ap.add_argument("--only", choices=("mm", "mlp", "sdpa"), help="build one bundle family")
     args = ap.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ane-models-") as td:
         tmp = Path(td)
-        for m in DEFAULT_MM_M:
+        for m in DEFAULT_MM_M if args.only in (None, "mm") else ():
             for k, n in DEFAULT_MM_KN:
                 target = args.out_dir / f"mm_{m}_{k}_{n}.mlmodelc"
                 if args.skip_existing and target.is_dir():
                     continue
                 print(f"compiling mm_{m}_{k}_{n}...", flush=True)
                 build_mm(m, k, n, tmp, args.out_dir)
-        for m in DEFAULT_MLP_M:
+        for m in DEFAULT_MLP_M if args.only in (None, "mlp") else ():
             target = args.out_dir / f"mlp_{m}_{MLP_H}_{MLP_I}.mlmodelc"
             if args.skip_existing and target.is_dir():
                 continue
             print(f"compiling mlp_{m}_{MLP_H}_{MLP_I} (tile={MLP_TILE})...", flush=True)
             build_mlp(m, MLP_H, MLP_I, MLP_TILE, tmp, args.out_dir)
-        for kv_len in DEFAULT_SDPA_KV:
+        for kv_len in DEFAULT_SDPA_KV if args.only in (None, "sdpa") else ():
             target = args.out_dir / f"sdpa_{SDPA_NQ}q{SDPA_NKV}kv_{SDPA_Q}_{kv_len}.mlmodelc"
             if args.skip_existing and target.is_dir():
                 continue

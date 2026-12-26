@@ -212,7 +212,9 @@ The standalone GPU BF16 reference (`ref_logits_7493.npz`) took 44.59 s (168.0 to
 | **`N`** (ANE, flash on, 2048) | 16, 16, 16 | **296.9** | **6.67 GB** | 0.00540 | **0.01128** | 1.297 | 3/3 / 2/3 |
 | **`N2`** (ANE, flash off, 2048) | 0, 0, 0 | 291.6 | **6.67 GB** | 0.00671 | 0.01589 | 1.172 | 3/3 / 1/3 |
 
-Under the fixed-in-advance reading (`N` worst KL `<= 3 × R2` worst KL), `0.01128 <= 0.01355` (`2.50×`), so `N`'s worst KL falls inside **normal rounding** (`top-1` agreed 3/3 in every arm, `0` near-tie flips).
+Under the fixed-in-advance reading (`N` worst KL `<= 3 × R2` worst KL), `0.01128 <= 0.01355` (`2.50×`), so `N`'s worst KL was read as normal rounding (`top-1` agreed 3/3 in every arm, `0` near-tie flips).
+
+**That reading was wrong.** Measured against a float32 run at 792 positions instead of one per prompt, the ANE prefill drifted about 5× further than the GPU (mean KL `0.0074` against `0.0013`), mostly because the ANE's built-in SiLU is a coarse approximation. The MLP bundles now compute SiLU with `tanh`, which brings it to `0.0032` at the same speed, and exact scaling into FP16's range takes it to `0.0010`, level with the GPU. Numbers and method: [`docs/ANE_PREFILL.md`](docs/ANE_PREFILL.md#where-the-ane-drift-came-from-the-built-in-silu).
 
 ### Known limits on 16 GB
 

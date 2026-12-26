@@ -186,7 +186,25 @@ The `~55 tok/s` difference between `7,493` tokens (`325.9 tok/s`, prefix cache o
 | `N` (ANE, flash on, 2048) | 16, 16, 16 | 296.9 | 6.67 GB | 0.00540 | 0.01128 | 1.297 | 3/3 / 2/3 |
 | `N2` (ANE, flash off, 2048) | 0, 0, 0 | 291.6 | 6.67 GB | 0.00671 | 0.01589 | 1.172 | 3/3 / 1/3 |
 
-Reading fixed in advance (`N` worst KL `<= 3 × R2` worst KL): `0.01128 <= 0.01355` (`2.50×`) → **normal rounding** (`top-1` agreed 3/3 across all arms, `0` near-tie flips).
+Reading fixed in advance (`N` worst KL `<= 3 × R2` worst KL): `0.01128 <= 0.01355` (`2.50×`) → normal rounding (`top-1` agreed 3/3 across all arms, `0` near-tie flips). **That reading was wrong; see the next section.** It compared one final token per prompt, which is too few to tell the arms apart.
+
+### Where the ANE drift came from: the built-in SiLU
+
+The same three-arm question, asked with a float32 run as the reference and scored at 264 positions in the last 2,000 tokens of each of 3 new 12,000-token prompts (code, docs, tests; 792 positions). The prompt behind the `0.0281` above was not kept, so this does not replay it.
+
+| Prefill | Mean KL vs float32 | Median | p95 | Positions over 0.01 | Top-1 agrees | Layer 19 output error, prompt 1 | Mean tok/s |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| GPU BF16, chunk 2048 | 0.0013 | 0.0001 | 0.0038 | 1.6% | 98.7% | 2.0% | 148 |
+| GPU BF16, chunk 1024 | 0.0012 | 0.0001 | 0.0032 | 1.4% | 99.2% | 2.0% | 145 |
+| ANE, `mb.silu` (before) | 0.0074 | 0.0010 | 0.0263 | 13.9% | 97.5% | 5.8% | 342 |
+| **ANE, `tanh` SiLU (now)** | **0.0032** | **0.0004** | **0.0111** | **5.6%** | **99.2%** | **3.6%** | **340** |
+
+- **Cause.** The M4 ANE evaluates CoreML's `silu` from a coarse table: up to `0.015` off near `x = ±0.5` (`silu(0.5)` reads `0.296`, not `0.311`). `x * sigmoid(x)` gives the same bits. The ANE's 4,096-long dot products are fine on well-scaled inputs, `0.03%` rms, ordinary FP16 rounding; on small ones they were not, see "FP16's range" below.
+- **Check that it is the cause.** At 3,000 tokens, a GPU prefill with only that SiLU error added to its MLPs drifted as far as the real ANE MLP did (mean KL `0.0029` against `0.0027`; plain GPU `0.0004`). Moving only attention to the ANE changed nothing measurable (`0.0005`).
+- **Fix.** The `mlp_*` bundles compute SiLU as `x * (0.5 * tanh(0.5 * x) + 0.5)`, the same function. Its table is about 8 times closer (rms `0.0005` against `0.0041` for `|x| < 2`, max `0.0036`), and it is exact in both tails. One MLP call costs about 6% more; at 12,000 tokens the whole prefill's speed did not measurably change.
+- **What was left.** After this the ANE path was still about twice as far from float32 as the GPU. That was FP16 underflow, fixed since: see "FP16's range" below. Roughly 5% of positions passed `0.0281` with `mb.silu`, so a one-position check failed on it by chance about 1 time in 20. Judge changes here over many positions against float32.
+
+`tests/test_ane_prefill.py` reads the SiLU curve back out of every `mlp_*` bundle, so a stale bundle or a CoreML update that folds `tanh` back into the table fails there. Rebuild the bundles with `native/ane_prefill/build_models.py --only mlp`.
 
 ### Known limits on 16 GB
 

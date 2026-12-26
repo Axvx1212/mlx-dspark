@@ -344,6 +344,53 @@ class TestANEPrefill(unittest.TestCase):
         self.assertIsNone(eng.mlp(mlp, x_big))
         eng.release_scratch()
 
+    def test_compiled_mlp_silu_is_accurate_in_every_bundle(self):
+        """The ANE's own SiLU is a coarse table, off by up to 0.015 near +-0.5, and that was
+        most of the ANE prefill's drift (docs/ANE_PREFILL.md). The bundles spell SiLU with
+        tanh instead; this fails if one is stale, or if a CoreML / macOS update folds that
+        back into the table. Selector weights make the graph return ``silu(x) * 1``."""
+        import numpy as np
+
+        from mlx_dspark.ane_prefill import _ptr_of
+
+        eng = self._require_ane()
+        shapes = sorted(eng._mlp_paths)
+        if not eng._has_mlp_fn or not shapes:
+            self.skipTest("no fused MLP bundles on this host")
+        self.addCleanup(eng.release_models)
+        self.assertEqual({(h, inter) for _, h, inter in shapes}, {(4096, 12288)})
+        h, inter = 4096, 12288
+        n = 4000                                    # x columns swept; the last one feeds `up`
+        one = mx.array(1.0, dtype=mx.float16)
+        i = mx.arange(n)
+        wg = mx.zeros((inter, h), dtype=mx.float16)
+        wu = mx.zeros((inter, h), dtype=mx.float16)
+        wd = mx.zeros((h, inter), dtype=mx.float16)
+        wg[i, i] = one
+        wu[i, h - 1] = one
+        wd[i, i] = one
+        mx.eval(wg, wu, wd)
+        for m, _, _ in shapes:
+            with self.subTest(rows=m):
+                v = np.linspace(-12, 12, m * n).reshape(m, n).astype(np.float16)
+                x = np.zeros((m, h), dtype=np.float16)
+                x[:, :n] = v
+                x[:, h - 1] = 1.0
+                x16 = mx.contiguous(mx.array(x))
+                out = mx.zeros((m, h), dtype=mx.float16)
+                mx.eval(x16, out)
+                rc = eng._lib.ane_mlp_fp16(
+                    eng._get_mlp_handle(m, h, inter),
+                    _ptr_of(x16), _ptr_of(wg), _ptr_of(wu), _ptr_of(wd), _ptr_of(out),
+                    m, h, inter,
+                )
+                self.assertEqual(rc, 0)
+                v = v.astype(np.float64)
+                err = np.array(out)[:, :n].astype(np.float64) - v / (1.0 + np.exp(-v))
+                near = np.abs(v) < 2.0
+                self.assertLess(np.abs(err).max(), 0.005)
+                self.assertLess(np.sqrt(np.mean(err[near] ** 2)), 0.0015)
+
     def test_hybrid_sdpa_accuracy_and_non_multiple_q_len(self):
         eng = self._require_ane()
         sc = 256 ** -0.5
