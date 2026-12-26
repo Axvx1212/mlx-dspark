@@ -77,6 +77,7 @@ Do not repeat these approaches on a base M4 MacBook Air:
 | CoreML ANE without K-split on `(1408, 12288, 4096)` | 74.5 ms, 1.9 TFLOPs | CoreML routed `K > 8192` to the CPU. Splitting into three 4096-wide matrix multiplications brought latency to 24.17 ms at 5.86 TFLOPs. |
 | Pure ANE at 2048 rows with idle GPU | 37.41 s, 25.52 s ANE plus 11.71 s prep | Leaving the GPU idle wasted 2.8 TFLOPs. Splitting 1408 rows to ANE and 640 rows to GPU with async weight dequantization cut standalone time to 25.61 s. |
 | Live server ANE+GPU with per-layer `mx.eval(y)`, synchronous `xg16`, and `_cpu_split` fallthrough | 30.64 s, then 30.58 s on repeat | The 736 synchronous GPU flushes and CPU fallback on small projections added 3.4 to 5 seconds. Switching to the 2-slot ring, async GPU tail, and GPU-only small layers brought live TTFT to 27.28 s and 26.97 s. |
+| `in_proj_qkv` on the GPU while the ANE runs `in_proj_z` (oMLX keeps it off the ANE) | 9 to 12 percent slower prefill, drift from float32 +8 percent (95 percent interval -11 to +32) | The projection was never the problem: scaled right, it is as exact on the ANE as on the GPU. oMLX's finding is for INT8 ANE programs, these run in FP16. |
 
 ## Verification runs
 
@@ -193,3 +194,30 @@ Reading fixed in advance (`N` worst KL `<= 3 × R2` worst KL): `0.01128 <= 0.013
 - **GPU-only prefill at 56k tokens:** The GPU-only arm of `ane_vs_gpu_56000` reached `11.21 GB` active+cache (`11.13 + 0.08 GB`, `3.94 GB` swap) at `53,248 / 56,000` tokens.
 - **Flash prefill skipped in GPU-only mode while `sdpa_split` is on:** `_make_prefill_patched` in `src/mlx_dspark/sdpa_split.py` checks `prev is _ORIG_SDPA`, so GPU-only mode falls back to stock chunked SDPA when `sdpa_split` / `multirow` patches are installed.
 
+### FP16's range: scaling the ANE's inputs
+
+FP16 holds nothing above 65,504 and loses precision below 0.00006, and the ANE multiplies and adds in it. Two things went wrong, both measured on real activations as the median error of a projection's output rows against float32:
+
+| Where | GPU BF16 | ANE before | ANE now |
+| :--- | :---: | :---: | :---: |
+| MLP, layer 0 (values around 0.01) | 0.42% | 5.26% | 0.31% |
+| MLP, layer 5 | 0.47% | 1.13% | 0.18% |
+| `out_proj`, layer 1 (input peak 1.9) | 0.17% | 1.71% | 0.15% |
+| `in_proj_qkv`, layer 5 (input peak 48) | 0.20% | 0.28% | 0.17% |
+
+- **Small values underflowed.** The products of small activations and small weights fell under FP16's normal range. Linear projections now scale their input so that its peak lands in [64, 128). The fused MLP can't, since SiLU is not linear, so it scales `down_proj` by 16 and divides the output.
+- **Large inputs were rounded twice more.** Inputs peaking above 32 were divided by `peak / 32` in BF16. Every scale is now a power of two, which is exact.
+
+Prefill of the same three kinds of 12,000-token prompt, scored against a float32 run at 792 positions, with the `tanh` SiLU bundles:
+
+| Prefill | Mean KL vs float32 | p95 | Positions over 0.01 | Top-1 agrees |
+| :--- | :---: | :---: | :---: | :---: |
+| GPU BF16, chunk 2048 | 0.0013 | 0.0038 | 1.6% | 98.7% |
+| ANE before | 0.0032 | 0.0111 | 5.6% | 99.2% |
+| **ANE now** | **0.0010** | **0.0030** | **1.4%** | **99.0%** |
+
+That is 67% less drift (95% interval 57% to 75%), lower on each prompt, and level with the GPU. Prefill is 1.0% slower (old and new alternated, 3 runs each at 4,096 tokens), which is the overflow check below. With the older `silu` bundles the gain is smaller, since their SiLU error then dominates: 0.0039 to 0.0024 on one 3,000-token prompt.
+
+- **Overflow is caught.** Scaling up brings the upper limit closer, and nothing checked for it before. A matrix product that overflows on the ANE shows as inf, or far past the limit as rows of zeros; either now sends that product to the GPU. 82 of the 88 linear projections can't overflow whatever their input (row norm of the input times row norm of the weights stays below the limit), so only the other 6 and the MLPs are checked. No product overflowed in 12,000 tokens.
+- **An elementwise product is different:** the ANE clips it at 65,504 without a trace. That is why the MLP's gain is on `down_proj` and not on `up_proj`, which would be as exact.
+- Saved system prompts carry the prefill's version (`NUMERICS` in `ane_prefill.py`), so those computed before this are computed once more.

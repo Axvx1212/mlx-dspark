@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import unittest
 
 import mlx.core as mx
@@ -492,7 +493,7 @@ class TestANEPrefill(unittest.TestCase):
 
 
 class _FakeLib:
-    """Stands in for libane_mm.dylib: counts CoreML model handles, computes nothing."""
+    """Stands in for libane_mm.dylib: counts CoreML model handles, writes made-up numbers."""
 
     class _Fn:
         def __init__(self, fn):
@@ -505,7 +506,12 @@ class _FakeLib:
         self.live, self.loads, self._next = set(), 0, 1000
         self.ane_load_model = self._Fn(self._load)
         self.ane_free_model = self._Fn(self.live.discard)
-        self.ane_matmul_fp16 = self._Fn(lambda *a: 0)
+        self.ane_matmul_fp16 = self._Fn(self._matmul)
+
+    @staticmethod
+    def _matmul(_handle, _x, _w, out, rows, _k, n):
+        ctypes.memset(out, 0x3C, rows * n * 2)       # any numbers: all zeros would be an overflow
+        return 0
 
     def _load(self, path):
         self._next += 1

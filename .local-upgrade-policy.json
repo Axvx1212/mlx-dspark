@@ -24,6 +24,7 @@
     "tests/test_selective_sync.py",
     "tests/test_doctor.py",
     "tests/test_ane_prefill.py",
+    "tests/test_ane_scaling.py",
     "tests/test_draft_vocab.py",
     "tests/test_thinking_budget.py",
     ".github/workflows/",
@@ -105,7 +106,8 @@
       "def _output_budget(",
       "A.context_overflow_error(",
       "extra[\"spill_ident\"] = {",
-      "def _remove_disk_state_on_sigterm("
+      "def _remove_disk_state_on_sigterm(",
+      "\"ane_prefill\": NUMERICS"
     ],
     "src/mlx_dspark/load.py": [
       "on_progress=None"

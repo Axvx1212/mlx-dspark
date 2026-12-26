@@ -629,6 +629,9 @@ class Engine:
             drafter_quant = {"drafter_bits": self.drafter_bits}
         tmpl = str(getattr(self.tokenizer, "chat_template", "") or "")
         tmpl_sha = hashlib.sha256(tmpl.encode("utf-8")).hexdigest() if tmpl else None
+        from . import generate as _gen
+        from .ane_prefill import NUMERICS
+
         return {
             "model": self.target_repo,
             "target_revision": _weights_revision(self.target_repo),
@@ -641,6 +644,7 @@ class Engine:
             "drafter_quant": drafter_quant,
             "chat_template_sha256": tmpl_sha,
             "template_defaults": dict(self.template_defaults),
+            "ane_prefill": NUMERICS if _gen.ANE_PREFILL is not None else 0,
         }
 
     def _build_prefix_cache(self, enabled, l2_dir, max_ram_mb, persist_dir=None,

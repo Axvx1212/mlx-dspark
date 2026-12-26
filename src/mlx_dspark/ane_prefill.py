@@ -9,8 +9,10 @@ Metal kernel, and overlaps independent GDN/attention work (``in_proj_z``, ``q_pr
 
 Key behaviors:
   * Decode steps (rows < 512) bypass ANE and run on stock GPU kernels.
-  * Linear projections with max(|x|) > 32 scale down before FP16 conversion and scale
-    back in the model's native dtype to prevent FP16 overflow.
+  * FP16's range is narrow at both ends, so inputs are moved to its middle by a power of two,
+    which rounds nothing (``_pow2_scale``; the fused MLP does it with ``_MLP_DOWN_GAIN``).
+    Without it the products of small activations and small weights underflow: that was most
+    of the ANE's drift. An output that overflowed anyway is caught and redone on the GPU.
   * Fused SwiGLU MLP falls back to the scaled 3-call matmul path if max(|x|) > 80.
   * Shapes with K > 8192 (such as 12288 to 4096 down_proj) split K into 4096-wide
     tiles inside the compiled ``.mlmodelc`` graph so CoreML stays on ANE.
@@ -30,13 +32,26 @@ from pathlib import Path
 
 import mlx.core as mx
 import mlx.nn as nn
+import numpy as np
 
 ANE_PREFILL_ENABLED = os.environ.get("MLX_DSPARK_ANE_PREFILL", "1").strip().lower() not in (
     "0", "false", "off", "no",
 )
 
-_FP16_SAFE_MAX = 32.0
+# A linear projection's input is scaled so that its largest value lands in [64, 128). On
+# Ornith-1.5-9B the largest row of weights sums to 604 in absolute value, so an output reaches
+# FP16's 65504 only if every input sits at that peak with matching signs.
+_PEAK_LOG2 = 7
 _MLP_FP16_SAFE_MAX = 80.0
+# The fused MLP is not linear in its input, but it is in `down_proj`, so the products that underflow
+# there are lifted by scaling those weights and dividing the output. The largest output over 9,000
+# tokens was 282, times 16 a fourteenth of what FP16 holds. Scaling `up_proj` would be as exact but
+# not safe: the ANE clips an elementwise product at 65504 without a trace, whereas a matrix product
+# that overflows can be seen (``_overflowed``).
+_MLP_DOWN_GAIN = 16.0
+# Bump when a change moves what this path computes. Prefixes saved to disk carry it, so one written
+# by a less exact version is computed again instead of being reused for as long as it lives.
+NUMERICS = 2
 _DEFAULT_ANE_FRAC = 0.82
 _MM_RE = re.compile(r"^mm_(\d+)_(\d+)_(\d+)\.mlmodelc$")
 _MLP_RE = re.compile(r"^mlp_(\d+)_(\d+)_(\d+)\.mlmodelc$")
@@ -133,13 +148,65 @@ def _can_fast_deq4(mod) -> bool:
     )
 
 
-def _deq_fp16(mod) -> mx.array:
+def _deq_fp16(mod, gain: float = 1.0) -> mx.array:
+    """``mod``'s weights in FP16, times ``gain`` (a power of two)."""
+    scales, biases = mod["scales"], mod["biases"]
+    if gain != 1.0:
+        scales, biases = scales * gain, biases * gain
     if _can_fast_deq4(mod):
-        return fast_deq4_fp16(mod["weight"], mod["scales"], mod["biases"])
+        return fast_deq4_fp16(mod["weight"], scales, biases)
     return mx.dequantize(
-        mod["weight"], mod["scales"], mod["biases"],
+        mod["weight"], scales, biases,
         group_size=mod.group_size, bits=mod.bits, dtype=mx.float16,
     )
+
+
+def _pow2_scale(x: mx.array) -> tuple[mx.array, mx.array]:
+    """``(s, 1/s)`` in ``x``'s dtype, with ``s`` the power of two that brings ``max(|x|)`` into
+    ``[2**(_PEAK_LOG2 - 1), 2**_PEAK_LOG2)``.
+
+    A power of two only moves the exponent, so ``x * s`` and the way back are exact. Dividing by
+    ``max(|x|) / 32``, as this did, rounded every value of a BF16 input and output once more.
+    Built from the exponent bits because ``mx.power`` need not return an exact power. ``s`` stays
+    within ``[2**-14, 2**15]``, which FP16 holds too."""
+    peak = mx.max(mx.abs(x)).astype(mx.float32).reshape(1)
+    exponent = mx.bitwise_and(mx.right_shift(peak.view(mx.int32), 23), 255)
+    e = mx.clip(253 + _PEAK_LOG2 - exponent, 127 - 14, 127 + 15)      # biased exponent of s
+    return (mx.left_shift(e, 23).view(mx.float32).astype(x.dtype),
+            mx.left_shift(254 - e, 23).view(mx.float32).astype(x.dtype))
+
+
+def _overflowed(buf: mx.array) -> bool:
+    """Whether a matrix product the ANE wrote to ``buf`` (``[rows, n]``, FP16) went past 65504.
+
+    It shows in one of two ways. Entries that overflow, if only in a partial sum, are inf, and the
+    others stay exact; far past the limit a row's infs cancel and the ANE writes the whole row as
+    zeros. The first is two integer maxima over the raw bits (positive inf and NaN start at 0x7C00,
+    negative ones at 0xFC00), the second a look at every 64th column. Reading 16 MB costs a core
+    2 ms while the GPU is busy, 3% of a prefill if done for every product: hence
+    :func:`_cannot_overflow`."""
+    raw = memoryview(buf)
+    bits = np.frombuffer(raw, np.uint16)
+    if int(bits.max()) >= 0xFC00 or int(np.frombuffer(raw, np.int16).max()) >= 0x7C00:
+        return True
+    return bool(((bits.reshape(buf.shape[0], -1)[:, ::64] & 0x7FFF) == 0).all(axis=1).any())
+
+
+def _cannot_overflow(mod: nn.QuantizedLinear) -> bool:
+    """Whether no input that :func:`_pow2_scale` lets through can overflow ``mod``'s product.
+
+    By Cauchy-Schwarz every partial sum, in any order, is at most the norm of the input row times
+    the norm of the weight row; the scaled input's is below ``2**_PEAK_LOG2 * sqrt(in_k)``. The
+    weights' is first bounded from the scales alone, and computed only if that isn't enough."""
+    bits, group = int(mod.bits), int(mod.group_size)
+    in_k, _ = _shape_kn(mod)
+    limit = 60000.0 / (2.0**_PEAK_LOG2 * in_k**0.5)
+    s, b = mod["scales"].astype(mx.float32), mod["biases"].astype(mx.float32)
+    largest = mx.maximum(mx.abs(b), mx.abs(b + (2**bits - 1) * s))
+    if float(mx.sqrt(mx.max(mx.sum(group * mx.square(largest), axis=-1))).item()) <= limit:
+        return True
+    w = mx.dequantize(mod["weight"], s, b, group_size=group, bits=bits)
+    return float(mx.sqrt(mx.max(mx.sum(mx.square(w), axis=-1))).item()) <= limit
 
 
 def _qmm(mod: nn.QuantizedLinear, x: mx.array) -> mx.array:
@@ -278,14 +345,16 @@ class ANEPrefillEngine:
         )
         self._next_mod: dict[int, nn.QuantizedLinear] = {}
         self._next_prefetch: dict[int, tuple[nn.QuantizedLinear, ...]] = {}
-        self._prefetched: dict[int, mx.array] = {}
+        self._down_gain: dict[int, float] = {}       # id(down_proj of a fused MLP) -> weight gain
+        self._unchecked: set[int] = set()            # id(mod) of linears that _cannot_overflow
+        self._prefetched: dict[int, tuple[mx.array, float]] = {}      # id(mod) -> (weights, gain)
         self._out_bufs: dict[tuple[int, int], tuple[mx.array, mx.array]] = {}
         self._out_idx: dict[tuple[int, int], int] = {}
         self._sdpa_out_bufs: dict[int, tuple[mx.array, mx.array]] = {}
         self._sdpa_out_idx: dict[int, int] = {}
         self._sdpa_kv_bufs: dict[int, tuple[mx.array, mx.array]] = {}
         self._pending_out: dict[tuple, mx.array] = {}
-        # (id(x), x_ref, x16_buf, cached_m, scale)
+        # (id(x), x_ref, x16_buf, cached_m, 1 / scale)
         self._last_inp_cache: tuple[int, mx.array, mx.array, int, mx.array] | None = None
         # Optional tuned prefill chunk size (2048 on <=24 GB Macs, 4096 above).
         self.preferred_chunk: int = _default_preferred_chunk()
@@ -421,6 +490,7 @@ class ANEPrefillEngine:
         inner = getattr(model, "model", model)
         ordered: list[nn.QuantizedLinear] = []
         prefetch: dict[int, tuple[nn.QuantizedLinear, ...]] = {}
+        self._down_gain = {}
 
         # Walk layers in execution order when available (standard mlx-lm text/vlm layout).
         lm = getattr(inner, "language_model", inner)
@@ -461,6 +531,7 @@ class ANEPrefillEngine:
                             ordered.append(m)
                             mlp_mods.append(m)
                     if self._eligible_mlp(mlp) is not None and len(mlp_mods) == 3:
+                        self._down_gain[id(mlp.down_proj)] = _MLP_DOWN_GAIN
                         if layer_attn:
                             prefetch[id(layer_attn[-1])] = (mlp.gate_proj, mlp.up_proj, mlp.down_proj)
                         prev_mlp_id = id(mlp)
@@ -476,6 +547,8 @@ class ANEPrefillEngine:
 
         self._next_mod = {id(ordered[i]): ordered[i + 1] for i in range(len(ordered) - 1)}
         self._next_prefetch = prefetch
+        in_mlp = {id(m) for tup in prefetch.values() if len(tup) == 3 for m in tup}
+        self._unchecked = {id(m) for m in ordered if id(m) not in in_mlp and _cannot_overflow(m)}
         self.release_scratch()
         self.suspended = False           # a new model is a new session
         return bool(ordered)
@@ -589,9 +662,15 @@ class ANEPrefillEngine:
             nid = id(nm)
             if nid in self._prefetched:
                 continue
-            nw16 = _deq_fp16(nm)
-            self._prefetched[nid] = nw16
+            gain = self._down_gain.get(nid, 1.0)
+            nw16 = _deq_fp16(nm, gain)
+            self._prefetched[nid] = (nw16, gain)
             gpu_tasks.append(nw16)
+
+    def _weights(self, mod: nn.QuantizedLinear, gain: float = 1.0) -> mx.array:
+        """``mod``'s FP16 weights times ``gain``: the prefetched ones if they carry that gain."""
+        w16, have = self._prefetched.pop(id(mod), (None, None))
+        return w16 if have == gain else _deq_fp16(mod, gain)
 
     def matmul(
         self,
@@ -621,26 +700,20 @@ class ANEPrefillEngine:
         mid = id(mod)
         x2 = x.reshape(rows, in_k)
 
-        # Reuse (x16_buf, scale) across sibling projections sharing the same input (gate/up, qkv/z).
+        # Reuse (x16_buf, 1/scale) across sibling projections sharing the same input (gate/up, qkv/z).
         need_m = rows if cache_full_input else m_ane
         cached = self._last_inp_cache
         if cached is not None and cached[0] == id(x) and cached[3] >= m_ane:
-            _, _, x16_buf, _, scale = cached
-            w16 = self._prefetched.pop(mid, None)
-            if w16 is None:
-                w16 = _deq_fp16(mod)
+            _, _, x16_buf, _, unscale = cached
+            w16 = self._weights(mod)
             mx.eval(w16)
         else:
             x_slice = x2[:need_m]
-            max_x = mx.max(mx.abs(x_slice))
-            scale = mx.where(max_x > _FP16_SAFE_MAX, max_x / _FP16_SAFE_MAX,
-                             mx.array(1.0, dtype=x2.dtype))
-            x16_buf = mx.contiguous((x_slice / scale).astype(mx.float16))
-            w16 = self._prefetched.pop(mid, None)
-            if w16 is None:
-                w16 = _deq_fp16(mod)
-            mx.eval(x16_buf, w16, scale)
-            self._last_inp_cache = (id(x), x, x16_buf, need_m, scale)
+            scale, unscale = _pow2_scale(x_slice)
+            x16_buf = mx.contiguous((x_slice * scale).astype(mx.float16))
+            w16 = self._weights(mod)
+            mx.eval(x16_buf, w16, unscale)
+            self._last_inp_cache = (id(x), x, x16_buf, need_m, unscale)
 
         slot_key, out_buf = self._get_out_buf(m_ane, out_n)
 
@@ -662,14 +735,14 @@ class ANEPrefillEngine:
             _ptr_of(x16_buf), _ptr_of(w16), _ptr_of(out_buf),
             m_ane, in_k, out_n,
         )
-        if rc != 0:
+        if rc != 0 or (mid not in self._unchecked and _overflowed(out_buf)):
             if yg is not None:
                 mx.eval(yg)
             return None
 
         # Return lazy concat/cast so GPU fuses post-processing into the next op's eval;
         # the 2-slot buffer ring + _pending_out check prevents any buffer aliasing.
-        ya = out_buf.astype(x.dtype) * scale
+        ya = out_buf.astype(x.dtype) * unscale
         y = mx.concatenate([ya, yg], axis=0) if yg is not None else ya
         if "bias" in mod:
             y = y + mod["bias"]
@@ -706,15 +779,7 @@ class ANEPrefillEngine:
         lead = x.shape[:-1]
         x2 = x.reshape(rows, h_dim)
 
-        wg16 = self._prefetched.pop(id(g), None)
-        wu16 = self._prefetched.pop(id(u), None)
-        wd16 = self._prefetched.pop(id(d), None)
-        if wg16 is None:
-            wg16 = _deq_fp16(g)
-        if wu16 is None:
-            wu16 = _deq_fp16(u)
-        if wd16 is None:
-            wd16 = _deq_fp16(d)
+        wg16, wu16, wd16 = self._weights(g), self._weights(u), self._weights(d, _MLP_DOWN_GAIN)
 
         x_ane = x2[:m_ane]
         max_x = mx.max(mx.abs(x_ane))
@@ -722,10 +787,10 @@ class ANEPrefillEngine:
         mx.eval(x16_a, max_x, wg16, wu16, wd16)
 
         if float(max_x.item()) > _MLP_FP16_SAFE_MAX:
-            # Put weights back so the scaled 3-call matmul fallback reuses them.
-            self._prefetched[id(g)] = wg16
-            self._prefetched[id(u)] = wu16
-            self._prefetched[id(d)] = wd16
+            # Put weights back so the scaled 3-call matmul fallback reuses them (it needs
+            # `down_proj` without the gain, so that one is dequantized again).
+            self._prefetched[id(g)] = (wg16, 1.0)
+            self._prefetched[id(u)] = (wu16, 1.0)
             return None
 
         slot_key, out_buf = self._get_out_buf(m_ane, h_dim)
@@ -745,12 +810,12 @@ class ANEPrefillEngine:
             _ptr_of(x16_a), _ptr_of(wg16), _ptr_of(wu16), _ptr_of(wd16), _ptr_of(out_buf),
             m_ane, h_dim, inter,
         )
-        if rc != 0:
+        if rc != 0 or _overflowed(out_buf):
             if yg is not None:
                 mx.eval(yg)
             return None
 
-        ya = out_buf.astype(x.dtype)
+        ya = out_buf.astype(x.dtype) * (1.0 / _MLP_DOWN_GAIN)
         y = mx.concatenate([ya, yg], axis=0) if yg is not None else ya
         self._pending_out[slot_key] = y
         return y.reshape(*lead, h_dim)
