@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 import mlx.core as mx
+import pytest
 
 from mlx_dspark.prefix_cache import PrefixCache, _lcp, target_cache_reusable
 
@@ -2094,3 +2095,111 @@ def test_borrowed_kv_ram_bytes_counted_during_decode_and_info_consistent(tmp_pat
     info = pc.info()
     assert sum(1 for s in info["slots"] if s["spilled"]) == info["spill"]["spilled_slots"]
     pc.commit_borrowed(c2)
+
+
+# -- found by tests/test_prefix_cache_stateful.py --------------------------------------------
+
+
+def _persist_turn(pc, prompt, persist_at=0):
+    """One hybrid request (all-zero KV), persisting ``prompt[:persist_at]`` on the way."""
+    cache, _, reuse = pc.acquire(prompt)
+    at, end = reuse, len(prompt) - 1
+    for pos in sorted({p for p in (persist_at, end) if p > reuse}):
+        z = mx.zeros((1, 1, pos - at, 4))
+        cache[0].update_and_fetch(z, z)
+        cache[1][0] = mx.full((1, 1, 4), float(pos))
+        if pos == persist_at and pc.can_persist(pos, prompt):
+            assert pc.persist_prefix(cache, None, pos, prompt)
+        at = pos
+    pc.checkpoint(cache, None, end, prompt)
+    return reuse
+
+
+def _persisting(tmp_path, **kw):
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    return PrefixCache(lambda: [KVCache(), ArraysCache(size=1)], min_reuse=8, checkpoint=True,
+                       slots=2, persist_dir=str(tmp_path / "persist"), min_persist_tokens=16,
+                       min_slot_tokens=0, log=lambda msg: None, **kw)
+
+
+def test_a_corrupt_persisted_prefix_is_rewritten_not_retried_forever(tmp_path):
+    """A truncated persist file used to stay indexed: every new session failed to load it, paid
+    a cold prefill, and never replaced it because the file still existed."""
+    system = list(range(100, 140))
+    _persist_turn(_persisting(tmp_path), [*system, 1, 2], persist_at=40)
+    [path] = (tmp_path / "persist").glob("*.safetensors")
+    with open(path, "r+b") as f:
+        f.truncate(50)
+    pc = _persisting(tmp_path)
+    assert pc.acquire([*system, 3, 4])[2] == 0                         # aborted before a rewrite:
+    assert not list((tmp_path / "persist").iterdir())                  # the dead files are gone,
+    pc = _persisting(tmp_path)                                         # so a restart is clean
+    assert not pc._persist_index
+    assert _persist_turn(pc, [*system, 3, 4], persist_at=40) == 0      # a miss, and a rewrite
+    pc.shed("critical")
+    assert _persist_turn(pc, [*system, 5, 6]) == 40
+
+
+def test_running_out_of_memory_does_not_delete_a_good_persisted_prefix(tmp_path, monkeypatch):
+    """MLX raises RuntimeError for a corrupt file and for a failed allocation alike. Only the
+    first may cost the file: a restart after the second must still find the prefix."""
+    system = list(range(100, 140))
+    _persist_turn(_persisting(tmp_path), [*system, 1, 2], persist_at=40)
+
+    def no_memory(*a, **k):
+        raise RuntimeError("[metal::malloc] Unable to allocate 490977732 bytes.")
+
+    pc = _persisting(tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr(mx, "load", no_memory)
+        assert pc.acquire([*system, 3, 4])[2] == 0                     # a miss, not an error
+    assert len(list((tmp_path / "persist").iterdir())) == 2
+    assert _persist_turn(_persisting(tmp_path), [*system, 5, 6]) == 40
+
+
+@pytest.mark.parametrize("damage,intact", [
+    (lambda b: b, True), (lambda b: b[:-1], False), (lambda b: b + b"x", False),
+    (lambda b: b[:50], False), (lambda b: b"", False), (lambda b: b"\xff" * len(b), False)])
+def test_safetensors_intact(tmp_path, damage, intact):
+    from mlx_dspark.prefix_cache import _safetensors_intact
+
+    path = tmp_path / "a.safetensors"
+    mx.save_safetensors(str(path), {"a": mx.zeros((8, 8)), "b": mx.zeros((3,), dtype=mx.bfloat16)},
+                        metadata={"manifest": "{}"})
+    assert _safetensors_intact(str(path))
+    path.write_bytes(damage(path.read_bytes()))
+    assert _safetensors_intact(str(path)) is intact
+    assert not _safetensors_intact(str(tmp_path / "missing.safetensors"))
+
+
+def test_a_pruned_persistent_slot_does_not_hide_a_shorter_persisted_prefix(tmp_path):
+    """max_persist_slots deletes the files under a live disk-backed slot; the request that
+    finds out must still get the persisted prefix that is left."""
+    system = list(range(100, 140))
+    _persist_turn(_persisting(tmp_path, max_persist_slots=1), [*system, 1, 2], persist_at=40)
+    pc = _persisting(tmp_path, max_persist_slots=1)                    # re-attaches the 40
+    _persist_turn(pc, [*system[:30], *[7] * 9], persist_at=30)         # prunes its files
+    pc.shed("critical")
+    assert _persist_turn(pc, [*system, 5, 6]) == 30
+
+
+def test_a_trim_slot_that_lost_only_its_drafter_file_is_a_miss(tmp_path):
+    """The target KV alone used to come back as a full hit with an empty drafter context."""
+    from mlx_lm.models.cache import KVCache
+
+    from mlx_dspark.model import CtxCache
+
+    pc = PrefixCache(lambda: [KVCache()], lambda: [CtxCache()], min_reuse=4, slots=2,
+                     l2_dir=str(tmp_path / "spill"), max_ram_bytes=1, min_slot_tokens=0,
+                     log=lambda msg: None)
+    for conv in (1, 2):                                                # 2 pushes 1 to SSD
+        cache, ctx, _ = pc.acquire([conv] * 20)
+        z = mx.zeros((1, 1, 20, 4))
+        cache[0].update_and_fetch(z, z)
+        ctx[0].append(z, z)
+        pc.store(cache, ctx, [conv] * 20, [0])
+    [path] = (tmp_path / "spill").rglob("ctx_cache_*.safetensors")
+    path.unlink()
+    _, _, reuse = pc.acquire([1] * 20 + [5])
+    assert reuse == 0 and pc.spill_stats["reload_failures"] == 1

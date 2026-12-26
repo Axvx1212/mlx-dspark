@@ -84,10 +84,12 @@ For T3 Code / T3-Voice integration, the router automatically updates `$HOME/.loc
 - **Tests to run after modifying the server, prefix cache, memory guard, ANE/CPU co-prefill or the generate loops.** Most of `tests/` (including `test_server.py`, `test_prefix_cache.py`, `test_memory_guard.py`) is pytest-style, and the live venv has no pytest. **Do not `pip install` anything into the live venv.** Run them through `uv`, which layers a throwaway pytest over the live venv's interpreter and packages (the venv itself is left unchanged). Set `PYTHONPATH` to the checkout's `src` so the code under test is imported, not the live editable install:
   ```bash
   PY="$HOME/.local/share/inkling-mlx/venv/bin/python"
-  PYTHONPATH="$PWD/src" uv run --no-project --python "$PY" --with pytest -- \
+  PYTHONPATH="$PWD/src" uv run --no-project --python "$PY" --with pytest --with hypothesis -- \
     python -m pytest -q -p no:cacheprovider tests/test_server.py tests/test_prefix_cache.py \
-    tests/test_memory_guard.py tests/test_engine_requests.py tests/test_ane_prefill.py \
+    tests/test_prefix_cache_stateful.py tests/test_memory_guard.py tests/test_engine_requests.py tests/test_ane_prefill.py \
     tests/test_anthropic.py tests/test_responses.py tests/test_generate_helpers.py
   # or the whole suite: ... python -m pytest -q -p no:cacheprovider tests
   ```
+  `tests/test_prefix_cache_stateful.py` runs random request/shed/spill/restart histories against `PrefixCache` and is skipped without `hypothesis`. After changing `prefix_cache.py`, also run it once with `MLX_DSPARK_HYPOTHESIS_EXAMPLES=2000` (about a minute).
+
   Check the import path once with `... -- python -c "import mlx_dspark; print(mlx_dspark.__file__)"`. Server tests bind ephemeral ports (`127.0.0.1:0`) and never touch `:18128`/`:18129`. The real-bridge ANE tests load CoreML models when `src/mlx_dspark/libane_mm.dylib` (a gitignored build artefact) exists in the checkout, and skip otherwise. The whole suite has known failures on `main` (e.g. a stale `docs/data/cli.json` snapshot and some Inkling/DSpine numerics tests): run it on `main` too before blaming a change.

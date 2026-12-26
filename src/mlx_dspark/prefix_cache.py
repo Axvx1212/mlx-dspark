@@ -423,6 +423,21 @@ def _default_log(msg: str) -> None:
     print(f"[serve] {msg}", file=sys.stderr, flush=True)
 
 
+def _safetensors_intact(path: str) -> bool:
+    """Whether a safetensors file has a readable header and exactly the bytes it describes."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            n = int.from_bytes(f.read(8), "little")
+            if n > size - 8:
+                return False
+            header = json.loads(f.read(n))
+        ends = [v["data_offsets"][1] for k, v in header.items() if k != "__metadata__"]
+        return size == 8 + n + max(ends, default=0)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
 class _SpillMismatch(Exception):
     """A spill file that is readable but is not this slot's (see PrefixCache._spill_header)."""
 
@@ -707,9 +722,11 @@ class PrefixCache:
         and drops any rungs a failed previous generation left pending."""
         self._pending_rungs = {}
         self._pending_protected = set()
-        if self.checkpoint_mode and self.persist_dir and self._persist_index:
-            self._ensure_matching_persistent_slot(prompt_ids)
         while True:                    # again only after dropping a slot whose reload failed
+            # inside the loop: a dropped slot may have hidden a shorter persisted prefix. Ends
+            # because a persisted entry that fails to load leaves the index.
+            if self.checkpoint_mode and self.persist_dir and self._persist_index:
+                self._ensure_matching_persistent_slot(prompt_ids)
             best, best_len, best_rung, best_lcp = self._best_match(prompt_ids)
             self._anchor = 0
             if (self.checkpoint_mode and best_lcp >= self.min_reuse
@@ -1776,6 +1793,18 @@ class PrefixCache:
                               [(k, v) for k, v, _, _ in dsnap["layers"]], dsnap["tail_proj"])])
             _eval_tree(used)
         except Exception as e:  # noqa: BLE001
+            # Out of the index, so it is not tried again and can_persist() lets the next prefill
+            # of this prefix rewrite it; a corrupt file used to cost every session a cold one.
+            with self._state_lock:
+                self._persisted_keys.discard(slot.persist_key)
+                self._persist_index.pop(slot.persist_key, None)
+            passing = isinstance(e, (OSError, MemoryError)) or (
+                isinstance(e, RuntimeError) and _safetensors_intact(spath))
+            if not passing:
+                # Bad content: left on disk it would be indexed again by the next start and
+                # count against the persist_dir limits. MLX raises RuntimeError for that and for
+                # running out of memory alike, so the file itself is asked.
+                self._remove_spill_files(mpath, spath)
             self._spill_failed("reload", e, "treating persistent prefix as a miss")
             return False
         with contextlib.suppress(OSError):
@@ -1805,6 +1834,7 @@ class PrefixCache:
             for i, c in enumerate(slot.ctx or ()):
                 if c.k is not None:
                     arrs[f"{i}.k"], arrs[f"{i}.v"] = c.k, c.v
+            meta["has_ctx"] = "1" if arrs else "0"      # so a reload notices it went missing
             self._spill.ensure()
             save_prompt_cache(tpath, slot.cache, metadata=meta)
             os.chmod(tpath, 0o600)
@@ -1840,7 +1870,7 @@ class PrefixCache:
             ctx = None
             if self.make_ctx is not None:
                 ctx = self.make_ctx()
-                if os.path.exists(cpath):
+                if meta.get("has_ctx") == "1":
                     arrs, cmeta = mx.load(cpath, return_metadata=True)
                     self._check_header(json.loads(cmeta["manifest"]), slot, "trim")
                     for i, c in enumerate(ctx):
